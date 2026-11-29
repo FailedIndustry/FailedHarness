@@ -689,31 +689,23 @@ const make = Effect.gen(function* () {
     const started = yield* checkoutLocks
       .withLock(
         context.checkout,
-        Effect.gen(function* () {
-          // A branch that changed since the worktree was made is built before it is played.
-          yield* runVerb({
-            context,
-            env,
-            args: ["prepare"],
-            timeout: VERB_TIMEOUTS.prepare,
-            schema: Schema.Unknown,
-          });
-          return yield* runVerb({
-            context,
-            env,
-            args: [
-              "session",
-              "start",
-              "--by",
-              input.by,
-              ...(streamed ? ["--streamed"] : []),
-              "--net",
-              net,
-              record ? "--record" : "--no-record",
-            ],
-            timeout: VERB_TIMEOUTS.sessionStart,
-            schema: HarnessSessionOutput,
-          });
+        // prepare ran when the worktree was created. Start does not run it again.
+        // The lock still waits out a prepare that has not finished.
+        runVerb({
+          context,
+          env,
+          args: [
+            "session",
+            "start",
+            "--by",
+            input.by,
+            ...(streamed ? ["--streamed"] : []),
+            "--net",
+            net,
+            record ? "--record" : "--no-record",
+          ],
+          timeout: VERB_TIMEOUTS.sessionStart,
+          schema: HarnessSessionOutput,
         }),
       )
       .pipe(

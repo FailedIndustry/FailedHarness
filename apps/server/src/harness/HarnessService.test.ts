@@ -334,78 +334,84 @@ describe("HarnessService", () => {
       ),
   );
 
-  it.effect("runs prepare then a session, marks only a recorded one, and stops it", () =>
-    withHarness(({ fixture: { checkouts }, harness, approve, calls }) =>
-      Effect.gen(function* () {
-        yield* approve("harness/gw");
-        const [checkout] = checkouts as [string];
-        const person = yield* harness.start({
-          projectId,
-          worktreePath: checkout,
-          by: "person",
-          net: "direct",
-          projectCommands: "permitted",
-        });
-        expect(person).toMatchObject({
-          phase: "running",
-          by: "person",
-          net: "direct",
-          outbound: true,
-          streamed: true,
-          viewable: true,
-          recorded: false,
-        });
-        expect((yield* calls(checkout)).map((call) => call.args.join(" "))).toEqual([
-          "prepare",
-          "session start --by person --streamed --net direct --no-record",
-        ]);
+  it.effect(
+    "starts a session without preparing again, marks only a recorded one, and stops it",
+    () =>
+      withHarness(({ fixture: { checkouts }, harness, approve, calls }) =>
+        Effect.gen(function* () {
+          yield* approve("harness/gw");
+          const [checkout] = checkouts as [string];
+          const person = yield* harness.start({
+            projectId,
+            worktreePath: checkout,
+            by: "person",
+            net: "direct",
+            projectCommands: "permitted",
+          });
+          expect(person).toMatchObject({
+            phase: "running",
+            by: "person",
+            net: "direct",
+            outbound: true,
+            streamed: true,
+            viewable: true,
+            recorded: false,
+          });
+          expect((yield* calls(checkout)).map((call) => call.args.join(" "))).toEqual([
+            "session start --by person --streamed --net direct --no-record",
+          ]);
 
-        const twice = yield* harness
-          .start({ projectId, worktreePath: checkout, by: "person", projectCommands: "permitted" })
-          .pipe(Effect.exit);
-        expect(failureOf(twice)).toMatchObject({ reason: "session-running" });
+          const twice = yield* harness
+            .start({
+              projectId,
+              worktreePath: checkout,
+              by: "person",
+              projectCommands: "permitted",
+            })
+            .pipe(Effect.exit);
+          expect(failureOf(twice)).toMatchObject({ reason: "session-running" });
 
-        const unrecorded = yield* harness
-          .mark({ sessionId: person.id, note: "flicker" })
-          .pipe(Effect.exit);
-        expect(failureOf(unrecorded)?.detail).toContain("the session is not recorded");
+          const unrecorded = yield* harness
+            .mark({ sessionId: person.id, note: "flicker" })
+            .pipe(Effect.exit);
+          expect(failureOf(unrecorded)?.detail).toContain("the session is not recorded");
 
-        const stopped = yield* harness.stop({ sessionId: person.id });
-        expect(stopped).toMatchObject({ phase: "stopped", viewable: false });
-        expect(stopped.endedAt).not.toBeNull();
+          const stopped = yield* harness.stop({ sessionId: person.id });
+          expect(stopped).toMatchObject({ phase: "stopped", viewable: false });
+          expect(stopped.endedAt).not.toBeNull();
 
-        const agent = yield* harness.start({
-          projectId,
-          worktreePath: checkout,
-          by: "agent",
-          projectCommands: "permitted",
-        });
-        expect(agent).toMatchObject({
-          net: "isolated",
-          outbound: false,
-          streamed: false,
-          recorded: true,
-        });
-        const marked = yield* harness.mark({
-          sessionId: agent.id,
-          note: "-starts with a dash",
-          lastSeconds: 10,
-        });
-        expect(marked.markCount).toBe(1);
-        expect((yield* calls(checkout)).at(-1)!.args).toEqual([
-          "mark",
-          "--last",
-          "10",
-          "--",
-          "-starts with a dash",
-        ]);
-        const final = yield* harness.stop({ sessionId: agent.id });
-        expect(final).toMatchObject({ phase: "stopped", markCount: 1 });
-        expect((yield* harness.snapshot).sessions.map((session) => session.phase)).toEqual([
-          "stopped",
-        ]);
-      }),
-    ),
+          const agent = yield* harness.start({
+            projectId,
+            worktreePath: checkout,
+            by: "agent",
+            projectCommands: "permitted",
+          });
+          expect(agent).toMatchObject({
+            net: "isolated",
+            outbound: false,
+            streamed: false,
+            recorded: true,
+          });
+          const marked = yield* harness.mark({
+            sessionId: agent.id,
+            note: "-starts with a dash",
+            lastSeconds: 10,
+          });
+          expect(marked.markCount).toBe(1);
+          expect((yield* calls(checkout)).at(-1)!.args).toEqual([
+            "mark",
+            "--last",
+            "10",
+            "--",
+            "-starts with a dash",
+          ]);
+          const final = yield* harness.stop({ sessionId: agent.id });
+          expect(final).toMatchObject({ phase: "stopped", markCount: 1 });
+          expect((yield* harness.snapshot).sessions.map((session) => session.phase)).toEqual([
+            "stopped",
+          ]);
+        }),
+      ),
   );
 
   it.effect(
@@ -546,11 +552,7 @@ describe("HarnessService", () => {
         .trim()
         .split("\n")
         .map((line) => (JSON.parse(line) as Call).args.join(" "));
-      expect(calls).toEqual([
-        "prepare",
-        "session start --by agent --net isolated --record",
-        "session stop",
-      ]);
+      expect(calls).toEqual(["session start --by agent --net isolated --record", "session stop"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

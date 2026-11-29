@@ -8,7 +8,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   HARNESS_MARK_NOTE_MAX_CHARS,
-  type HarnessNetwork,
   type HarnessPacketOutcome,
   type HarnessSession,
   type HarnessSessionId,
@@ -36,14 +35,14 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Radio, RadioGroup } from "../ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
-import { Switch } from "../ui/switch";
 import {
+  harnessPlayLaunch,
   harnessViewerUrl,
   MARK_LAST_SECONDS_CHOICES,
   type HarnessCheckout,
+  type HarnessPlayMode,
 } from "./harnessPlay.logic";
 import { closeHarnessPlay, useHarnessPlayStore } from "./harnessPlayStore";
 
@@ -103,11 +102,8 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
   const collect = useAtomCommand(harnessEnvironment.packet, { reportFailure: false });
   const [sessionId, setSessionId] = useState<HarnessSessionId | null>(null);
   const [started, setStarted] = useState<HarnessSession | null>(null);
-  const [net, setNet] = useState<HarnessNetwork>("direct");
-  // Null follows the network: recorded when isolated, not when direct.
-  const [recordChoice, setRecordChoice] = useState<boolean | null>(null);
-  const record = recordChoice ?? net === "isolated";
   const [busy, setBusy] = useState<"start" | "stop" | "packet" | null>(null);
+  const [startingMode, setStartingMode] = useState<HarnessPlayMode | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [collected, setCollected] = useState<HarnessPacketOutcome | null>(null);
 
@@ -125,13 +121,17 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
       : (snapshot?.sessions.find((entry) => entry.id === sessionId) ??
         (started?.id === sessionId ? started : null));
 
-  const startSession = async () => {
+  const startSession = async (mode: HarnessPlayMode) => {
+    if (busy !== null) return;
+    const { net, record } = harnessPlayLaunch(mode);
     setBusy("start");
+    setStartingMode(mode);
     setError(null);
     setCollected(null);
     const approval = await ensureHarnessApproved(checkout);
     if (approval.status !== "proceed") {
       setBusy(null);
+      setStartingMode(null);
       if (approval.status === "blocked") setError(approval.message);
       return;
     }
@@ -147,6 +147,7 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
       },
     });
     setBusy(null);
+    setStartingMode(null);
     if (result._tag === "Failure") {
       setError(failureMessage(result));
       return;
@@ -215,17 +216,10 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
       <DialogPanel>
         {session === null ? (
           <StartForm
-            net={net}
-            onNetChange={(next) => {
-              setNet(next);
-              setRecordChoice(null);
-            }}
-            record={record}
-            onRecordChange={setRecordChoice}
             disabled={!canOperate || busy !== null}
-            starting={busy === "start"}
+            startingMode={startingMode}
             canOperate={canOperate}
-            onStart={() => void startSession()}
+            onStart={(mode) => void startSession(mode)}
           />
         ) : (
           <>
@@ -331,72 +325,25 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
 }
 
 function StartForm(props: {
-  net: HarnessNetwork;
-  onNetChange: (net: HarnessNetwork) => void;
-  record: boolean;
-  onRecordChange: (record: boolean) => void;
   disabled: boolean;
-  starting: boolean;
+  startingMode: HarnessPlayMode | null;
   canOperate: boolean;
-  onStart: () => void;
+  onStart: (mode: HarnessPlayMode) => void;
 }) {
-  const gt = useGT();
   return (
     <div className="flex flex-col gap-3">
-      <RadioGroup
-        aria-label={gt("Network")}
-        disabled={props.disabled}
-        value={props.net}
-        onValueChange={(value) => {
-          if (value === "direct" || value === "isolated") props.onNetChange(value);
-        }}
-      >
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-3 text-sm">
-          <Radio value="direct" />
-          <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="font-medium">
-              <T>Direct</T>
-            </span>
-            <span className="text-xs text-muted-foreground">
-              <T>
-                The game and the stream can reach the internet. Fastest; not recorded unless you
-                turn recording on.
-              </T>
-            </span>
-          </span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-3 text-sm">
-          <Radio value="isolated" />
-          <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="font-medium">
-              <T>Isolated</T>
-            </span>
-            <span className="text-xs text-muted-foreground">
-              <T>No outbound network. Recorded unless you turn recording off. A bit slower.</T>
-            </span>
-          </span>
-        </label>
-      </RadioGroup>
-      <label className="flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-3 text-sm">
-        <Switch
-          checked={props.record}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={props.disabled} onClick={() => props.onStart("recorded")}>
+          {props.startingMode === "recorded" ? <Spinner /> : null}
+          <T context="harness session on a direct network">Recorded</T>
+        </Button>
+        <Button
+          variant="outline"
           disabled={props.disabled}
-          onCheckedChange={(checked) => props.onRecordChange(Boolean(checked))}
-          aria-label={gt("Record the session")}
-        />
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="font-medium">
-            <T>Record</T>
-          </span>
-          <span className="text-xs text-muted-foreground">
-            <T>Marks need a recording. Recording costs the game some frames.</T>
-          </span>
-        </span>
-      </label>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button disabled={props.disabled} onClick={props.onStart}>
-          {props.starting ? <Spinner /> : null}
-          <T>Start session</T>
+          onClick={() => props.onStart("isolated")}
+        >
+          {props.startingMode === "isolated" ? <Spinner /> : null}
+          <T context="harness session with no outbound network">Isolated</T>
         </Button>
         {props.canOperate ? null : (
           <span className="text-xs text-muted-foreground">
@@ -404,6 +351,13 @@ function StartForm(props: {
           </span>
         )}
       </div>
+      <p className="text-xs text-muted-foreground">
+        <T>
+          Recorded uses a direct network, so starting and stopping stay quick, and you can mark what
+          you see. The game can reach the internet. Isolated allows no outbound network and takes
+          longer to start. Both record.
+        </T>
+      </p>
     </div>
   );
 }
@@ -609,10 +563,7 @@ function MarkForm({
       </div>
       {session.recorded ? null : (
         <p className="text-xs text-muted-foreground">
-          <T>
-            Marks need a recording, and this session is not recorded. Start a session with Record on
-            to mark what you see.
-          </T>
+          <T>Marks need a recording, and this session is not recorded.</T>
         </p>
       )}
       {error ? (

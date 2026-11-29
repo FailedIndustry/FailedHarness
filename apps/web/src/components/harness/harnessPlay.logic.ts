@@ -2,6 +2,7 @@ import { environmentEndpointUrl } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentId,
   HarnessDescription,
+  HarnessNetwork,
   ProjectId,
   RuntimeMode,
   ThreadId,
@@ -24,6 +25,21 @@ export const PLAYTEST_PROMPT =
   "Run a playtest of this branch with the project's harness: call harness_session_start (it runs hidden and recorded), play each claim of the change through the harness's own commands, mark what you see with harness_mark, then call harness_session_stop, which stores the review packet. Report each claim as seen or not.";
 
 export const MARK_LAST_SECONDS_CHOICES = [10, 30, 60] as const;
+
+/** The two ways a person starts a session. There is no separate recording switch. */
+export type HarnessPlayMode = "recorded" | "isolated";
+
+/**
+ * Recorded stays on the direct network, so start and stop skip isolation.
+ * Isolated allows no outbound network and takes longer to start.
+ * Both record, because marks need a recording.
+ */
+export function harnessPlayLaunch(mode: HarnessPlayMode): {
+  readonly net: HarnessNetwork;
+  readonly record: true;
+} {
+  return mode === "isolated" ? { net: "isolated", record: true } : { net: "direct", record: true };
+}
 
 /** A checkout offers play only when its `t3.json` declares a harness. */
 export const offersHarness = (

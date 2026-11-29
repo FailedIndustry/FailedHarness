@@ -24,10 +24,10 @@ The harness keeps installed tools and downloads in a cache folder shared by the 
 
 ## Play a branch
 
-On a thread with its own worktree, or on a pull request whose branch has one, choose **Play this branch**. T3 Code readies the checkout, starts a session and shows its stream beside a **Mark** button, a note field and **Stop**.
+On a thread with its own worktree, or on a pull request whose branch has one, choose **Play this branch**, then **Recorded** or **Isolated**. T3 Code starts a session and shows its stream beside a **Mark** field and **Stop**.
 
-- **Network.** _Direct_ (the default) is the fastest, but the game, its server and the stream server can make outbound connections, and T3 Code says so while it runs. _Isolated_ allows no outbound network.
-- **Record.** Off by default for Direct and on for Isolated; turn it on or off before you start. Recording costs the game some frames.
+- **Recorded** uses a direct network, so the session starts and stops quickly. It records, so you can mark what you see. Recording costs the game some frames. The game, its server and the stream server can make outbound connections, and T3 Code says so while it runs.
+- **Isolated** allows no outbound network. It records too, and it takes longer to start.
 - **Marks.** A mark notes a moment, or with **last N seconds** what just happened, so it becomes evidence in the packet. Only recorded sessions take marks.
 - **Keyboard and pointer.** When T3 Code is served over HTTPS (for example with Tailscale Serve), the stream gets Escape and the clipboard. Over plain HTTP, Escape releases the pointer instead of reaching the game. Use the fullscreen button for keyboard lock.
 - **Network reach.** The video goes straight from the machine to your browser, so your device must be able to reach the machine's address, such as over your tailnet.
@@ -42,15 +42,15 @@ On a thread with its own worktree, or on a pull request whose branch has one, ch
 
 T3 Code runs the harness in the checkout with a verb and reads one JSON document from its standard output. The exit code reports the outcome, and a failure prints `{"ok": false, "error": "..."}`.
 
-| Verb                                                                                         | Runs                                                                                                                           |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `doctor --json`                                                                              | Lists dependencies with their state and instructions.                                                                          |
-| `setup`                                                                                      | Installs what `doctor` reports missing.                                                                                        |
-| `prepare`                                                                                    | Readies a checkout. T3 Code runs it when a worktree is created and before each session, so make it quick when nothing changed. |
-| `session start --by person\|agent [--streamed] --net isolated\|direct --record\|--no-record` | Starts a session and answers with how to attach and the recording path.                                                        |
-| `session status`, `session stop`                                                             | Report on and end the running session.                                                                                         |
-| `mark [--last <seconds>] -- <note>`                                                          | Marks the running session. Fail if the session is not recorded.                                                                |
-| `packet`                                                                                     | Assembles the packet folder (`packet.json` and its media).                                                                     |
+| Verb                                                                                         | Runs                                                                                             |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `doctor --json`                                                                              | Lists dependencies with their state and instructions.                                            |
+| `setup`                                                                                      | Installs what `doctor` reports missing.                                                          |
+| `prepare`                                                                                    | Readies a checkout. T3 Code runs it when a worktree is created, not again when a session starts. |
+| `session start --by person\|agent [--streamed] --net isolated\|direct --record\|--no-record` | Starts a session and answers with how to attach and the recording path.                          |
+| `session status`, `session stop`                                                             | Report on and end the running session.                                                           |
+| `mark [--last <seconds>] -- <note>`                                                          | Marks the running session. Fail if the session is not recorded.                                  |
+| `packet`                                                                                     | Assembles the packet folder (`packet.json` and its media).                                       |
 
 A verb that leaves something running, such as a session, must start it in its own process session, so it outlives the verb.
 
