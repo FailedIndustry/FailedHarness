@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId,
+  ProjectId,
   ThreadId,
   type ReviewCommentThread,
   type ReviewPacket,
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
   create: vi.fn(),
   send: vi.fn(),
   reply: vi.fn(),
+  start: vi.fn(),
 }));
 
 vi.mock("~/assets/assetUrls", () => ({
@@ -40,6 +42,28 @@ vi.mock("~/state/threads", async () => {
 });
 vi.mock("~/state/use-atom-command", () => ({
   useAtomCommand: (command: { run: (value: unknown) => Promise<unknown> }) => command.run,
+}));
+vi.mock("~/state/sourceControlActions", () => ({
+  usePreparePullRequestThreadAction: () => ({
+    isAllowed: true,
+    run: async () => AsyncResult.success({ worktreePath: "/worktree", isOnPullRequestHead: true }),
+  }),
+}));
+vi.mock("~/state/harness", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const allowed = Atom.make(true);
+  const snapshot = Atom.make(AsyncResult.success({ sessions: [], setups: [] }));
+  return {
+    harnessSnapshotAtom: () => snapshot,
+    harnessEnvironment: {
+      start: { permissionAtom: () => allowed, run: (value: unknown) => state.start(value) },
+      stop: {},
+      packet: {},
+    },
+  };
+});
+vi.mock("~/worktreeLayoutApproval", () => ({
+  ensureHarnessApproved: async () => ({ status: "proceed" }),
 }));
 vi.mock("~/state/reviewComments", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
@@ -92,6 +116,9 @@ import { CommentThreadList, PacketCommentsProvider, usePacketComments } from "./
 import { PacketMediaRow } from "./PacketMedia";
 import { PacketMediaViewer } from "./PacketMediaViewer";
 import { PacketSendBar } from "./PacketSendBar";
+import { PullRequestPacketTab } from "./PullRequestPacketTab";
+import { HarnessPlayDialogHost } from "../../harness/HarnessPlayDialog";
+import { closeHarnessPlay } from "../../harness/harnessPlayStore";
 import { packetVisuals } from "@t3tools/client-runtime/review-packet";
 
 const packet = {
@@ -145,7 +172,63 @@ function setup(threads: ReadonlyArray<ReviewCommentThread>) {
   state.create.mockReset();
   state.send.mockReset();
   state.reply.mockReset();
+  state.start.mockReset();
+  closeHarnessPlay();
 }
+
+it("starts the selected playable claim as an isolated recording", async () => {
+  setup([]);
+  state.start.mockResolvedValue(AsyncResult.success({ id: "session" }));
+  const claim = packet.claims[0]!;
+  const review = {
+    ...packet,
+    claims: [
+      { ...claim, playable: true },
+      { ...claim, id: "unplayable", title: "Another claim", evidence: [] },
+    ],
+  };
+  const view = (head: string) => (
+    <>
+      <PullRequestPacketTab
+        environmentId={EnvironmentId.make("env")}
+        projectId={ProjectId.make("project")}
+        pullRequestUrl="https://github.com/acme/app/pull/1"
+        pullRequestHeadSha={head}
+        change={change}
+        packet={review}
+        scrollerRef={() => {}}
+        checkout={null}
+        onOpenCode={null}
+      />
+      <HarnessPlayDialogHost />
+    </>
+  );
+  await using screen = await render(view("c".repeat(40)));
+  const play = screen.getByRole("button", { name: "Play this", exact: true });
+  await expect.element(play).not.toBeInTheDocument();
+  await screen.rerender(view(HEAD));
+  expect(await play.all()).toHaveLength(1);
+  await play.click();
+  const dialog = page.getByRole("dialog", { name: "Bag panel" });
+  await expect.element(dialog.getByRole("button", { name: "Start session" })).toBeVisible();
+  await expect.element(dialog.getByRole("button", { name: "Recorded" })).not.toBeInTheDocument();
+  await expect.element(dialog.getByRole("button", { name: "Isolated" })).not.toBeInTheDocument();
+  await dialog.getByRole("button", { name: "Start session" }).click();
+  await vi.waitFor(() =>
+    expect(state.start).toHaveBeenCalledWith({
+      environmentId: "env",
+      input: {
+        projectId: "project",
+        worktreePath: "/worktree",
+        by: "person",
+        net: "isolated",
+        record: true,
+        claim: { id: "bag", head: HEAD },
+      },
+    }),
+  );
+  closeHarnessPlay();
+});
 
 function Packet() {
   const visuals = packetVisuals(packet.claims[0]!.evidence, packet.media);

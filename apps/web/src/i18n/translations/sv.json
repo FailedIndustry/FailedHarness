@@ -6031,6 +6031,8 @@
   "336b1b976c876286": "Tråden tog inte emot meddelandet.",
   "52f915127a4bc741": "Speltestet skickades till trådens agent",
   "0cbc39658590f6d2": "Det startar efter en pågående tur och sparar ett granskningspaket.",
+  "852b000a02a51bf2": "Det gick inte att förbereda arbetskopian",
+  "686808e0aa8650d1": "Arbetskopian är på en annan revision.",
   "683dc8c4b42d1a89": "Harness",
   "7e1727edc023a13d": "Spela den här grenen",
   "22f6bb778e661029": "Kör speltest",
@@ -6065,6 +6067,10 @@
       }
     }
   ],
+  "316cd113d8d9e02a": "Stoppa den pågående sessionen för att spela det här scenariot.",
+  "d3f6164f8c060c3e": "Starta sessionen",
+  "117845d77b9f1bb4": "Sessionen är isolerad från nätverket och spelas in för markeringar.",
+  "7391cd76f624b262": "Den här anslutningen kan inte starta harness-sessioner.",
   "2eb54b287b36c796": "Den här sessionen kan öppna utgående nätverksanslutningar: spelet, dess server och strömningsservern delar maskinens nätverk.",
   "d9b86b5380979f9a": "Direkt nätverk",
   "bfa449db6b4ddc11": "Isolerat nätverk",
@@ -6076,10 +6082,6 @@
   "bf4e30b3eeddc2d5": "Samla in paketet igen",
   "6a33b3b66c6e7b3a": "Starta igen",
   "6fb219086cf5925b": "Om du stänger fortsätter sessionen; dess tråd visar den i sidofältet. Bilden kommer via WebRTC direkt från maskinen, så den här enheten behöver en nätverksväg dit.",
-  "d9351918b45ca4b3": "Recorded",
-  "924f1c4d676d2ff8": "Isolated",
-  "7391cd76f624b262": "Den här anslutningen kan inte starta harness-sessioner.",
-  "85c89bfbc4107dba": "Recorded uses a direct network, so starting and stopping stay quick, and you can mark what you see. The game can reach the internet. Isolated allows no outbound network and takes longer to start. Both record.",
   "cd0f25fa2916d9bd": "Den här sessionen körs dold, så det finns inget att titta på. Den spelar in för paketet.",
   "5b65f5b73c03da90": "Startar harness…",
   "0d4aaf726b609726": "Ansluter till strömmen…",
@@ -13361,6 +13363,7 @@
   "5efd3809e7507f96": "{count, plural, one {Anteckning} other {Anteckningar}}",
   "2b8e4b16af2b3f45": "Blockerare",
   "be8b8f5db99fa7d0": "Det här paketet gör inga påståenden.",
+  "a287b28df2a12a4c": "Spela det här scenariot",
   "f5eef3e534c40410": [
     "Kommentarerna kunde inte läsas in: ",
     {

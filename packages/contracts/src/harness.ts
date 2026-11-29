@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ReviewClaimId, ReviewCommitSha } from "./reviewPacket.ts";
 
 /**
  * What a project's harness verbs print (one JSON document each), read tolerantly: unknown fields
@@ -142,6 +143,7 @@ export const HarnessSession = Schema.Struct({
   projectId: ProjectId,
   worktreePath: Schema.String,
   threadId: Schema.NullOr(ThreadId),
+  claimId: Schema.optionalKey(ReviewClaimId),
   by: HarnessSessionBy,
   net: HarnessNetwork,
   phase: HarnessSessionPhase,
@@ -212,6 +214,7 @@ export const HarnessStartInput = Schema.Struct({
   projectId: ProjectId,
   worktreePath: TrimmedNonEmptyString,
   threadId: Schema.optional(ThreadId),
+  claim: Schema.optionalKey(Schema.Struct({ id: ReviewClaimId, head: ReviewCommitSha })),
   by: HarnessSessionBy,
   net: Schema.optional(HarnessNetwork),
   /** Record the session, so it takes marks. Defaults to on for isolated, off for direct. */
@@ -275,6 +278,7 @@ export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessErr
     ...HarnessBlock.literals,
     "session-not-found",
     "session-running",
+    "wrong-revision",
     "not-streamed",
     "slots-exhausted",
     "verb-failed",

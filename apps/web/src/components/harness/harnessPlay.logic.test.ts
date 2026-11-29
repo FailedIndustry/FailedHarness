@@ -2,7 +2,6 @@ import { ProjectId, type HarnessDescription } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  harnessPlayLaunch,
   harnessViewerUrl,
   offersHarness,
   pickBranchCheckoutThread,
@@ -72,13 +71,6 @@ describe("playtestDisabledReason", () => {
     expect(playtestDisabledReason({ ...base, runtimeMode: "approval-required" })).toBe(
       "The agent can run the harness only from a thread in Full access. Switch it first.",
     );
-  });
-});
-
-describe("harnessPlayLaunch", () => {
-  it("records on a direct network, and isolates without dropping the recording", () => {
-    expect(harnessPlayLaunch("recorded")).toEqual({ net: "direct", record: true });
-    expect(harnessPlayLaunch("isolated")).toEqual({ net: "isolated", record: true });
   });
 });
 

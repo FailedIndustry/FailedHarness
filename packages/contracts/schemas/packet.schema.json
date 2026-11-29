@@ -138,6 +138,9 @@
             "type": "string",
             "minLength": 1
           },
+          "playable": {
+            "type": "boolean"
+          },
           "result": {
             "type": "string",
             "enum": [

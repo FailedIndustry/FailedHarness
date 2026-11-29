@@ -6030,6 +6030,8 @@
   "336b1b976c876286": "El hilo no aceptó el mensaje.",
   "52f915127a4bc741": "Prueba de juego enviada al agente del hilo",
   "0cbc39658590f6d2": "Empieza después de cualquier turno en curso y guarda un paquete de revisión.",
+  "852b000a02a51bf2": "No se pudo preparar la copia de trabajo",
+  "686808e0aa8650d1": "La copia de trabajo está en otra revisión.",
   "683dc8c4b42d1a89": "Harness",
   "7e1727edc023a13d": "Jugar esta rama",
   "22f6bb778e661029": "Ejecutar prueba de juego",
@@ -6064,6 +6066,10 @@
       }
     }
   ],
+  "316cd113d8d9e02a": "Detén la sesión actual para jugar este escenario.",
+  "d3f6164f8c060c3e": "Iniciar sesión de juego",
+  "117845d77b9f1bb4": "La sesión está aislada de la red y se graba para poder añadir marcas.",
+  "7391cd76f624b262": "Esta conexión no puede iniciar sesiones del harness.",
   "2eb54b287b36c796": "Esta sesión puede abrir conexiones de red salientes: el juego, su servidor y el servidor de transmisión comparten la red de esta máquina.",
   "d9b86b5380979f9a": "Red directa",
   "bfa449db6b4ddc11": "Red aislada",
@@ -6075,10 +6081,6 @@
   "bf4e30b3eeddc2d5": "Recopilar el paquete de nuevo",
   "6a33b3b66c6e7b3a": "Empezar de nuevo",
   "6fb219086cf5925b": "Al cerrar, la sesión sigue en marcha; su hilo la muestra en la barra lateral. La imagen llega por WebRTC directamente desde esa máquina, así que este dispositivo necesita una ruta de red hasta ella.",
-  "d9351918b45ca4b3": "Recorded",
-  "924f1c4d676d2ff8": "Isolated",
-  "7391cd76f624b262": "Esta conexión no puede iniciar sesiones del harness.",
-  "85c89bfbc4107dba": "Recorded uses a direct network, so starting and stopping stay quick, and you can mark what you see. The game can reach the internet. Isolated allows no outbound network and takes longer to start. Both record.",
   "cd0f25fa2916d9bd": "Esta sesión se ejecuta oculta, así que no hay nada que ver. Graba para el paquete.",
   "5b65f5b73c03da90": "Iniciando el harness…",
   "0d4aaf726b609726": "Conectando con la transmisión…",
@@ -13349,6 +13351,7 @@
   "5efd3809e7507f96": "{count, plural, one {Nota} other {Notas}}",
   "2b8e4b16af2b3f45": "Bloqueo",
   "be8b8f5db99fa7d0": "Este paquete no hace ninguna afirmación.",
+  "a287b28df2a12a4c": "Jugar este escenario",
   "f5eef3e534c40410": [
     "No se pudieron cargar los comentarios: ",
     {

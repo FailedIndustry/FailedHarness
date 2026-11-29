@@ -9,14 +9,19 @@ import {
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -121,10 +126,13 @@ const fixture = Effect.gen(function* () {
   return { root: project, checkouts: [first, second] } satisfies Fixture;
 });
 
-const harnessLayer = (
-  projectRoot: string,
-  options: { readonly policy?: ManagedPolicyDocument; readonly env?: NodeJS.ProcessEnv } = {},
-) =>
+interface HarnessTestOptions {
+  readonly policy?: ManagedPolicyDocument;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly processRunner?: Layer.Layer<ProcessRunner.ProcessRunner>;
+}
+
+const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
   HarnessService.layer.pipe(
     Layer.provideMerge(LayoutCommandApprovalWrites.layer),
     Layer.provide(LayoutCommandApprovals.layer),
@@ -139,7 +147,7 @@ const harnessLayer = (
           ),
       }),
     ),
-    Layer.provide(ProcessRunner.layer),
+    Layer.provide(options.processRunner ?? ProcessRunner.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-harness-state-" })),
     Layer.provide(
@@ -158,7 +166,7 @@ const withHarness = <A, E>(
       checkout: string,
     ) => Effect.Effect<ReadonlyArray<Call>, PlatformError.PlatformError>;
   }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
-  options?: { readonly policy?: ManagedPolicyDocument; readonly env?: NodeJS.ProcessEnv },
+  options?: HarnessTestOptions,
 ) =>
   Effect.gen(function* () {
     const made = yield* fixture;
@@ -435,6 +443,91 @@ describe("HarnessService", () => {
           expect(marked.markCount).toBe(1);
         }),
       ),
+  );
+
+  it.effect("opens the claim's viewer before session start returns", () =>
+    Effect.gen(function* () {
+      const launching = yield* Deferred.make<ReadonlyArray<string>>();
+      const ready = yield* Deferred.make<void>();
+      const head = "a".repeat(40);
+      const output = (stdout: string): ProcessRunner.ProcessRunOutput => ({
+        stdout,
+        code: ChildProcessSpawner.ExitCode(0),
+        stderr: "",
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutInvalidUtf8: false,
+        stderrInvalidUtf8: false,
+      });
+      const processRunner = Layer.succeed(ProcessRunner.ProcessRunner, {
+        run: ({ command, args, env }) => {
+          if (command === "git") return Effect.succeed(output(head));
+          const attach = { path: env?.T3CODE_STREAM_PATH, port: 5990 };
+          if (args[1] === "start") {
+            return Deferred.succeed(launching, args).pipe(
+              Effect.andThen(Deferred.await(ready)),
+              Effect.as(output(JSON.stringify({ attach }))),
+            );
+          }
+          if (args[1] === "status") {
+            return Effect.succeed(output(JSON.stringify({ running: true, attach })));
+          }
+          return Effect.succeed(output("{}"));
+        },
+      });
+
+      yield* withHarness(
+        ({ fixture: { root }, harness, approve }) =>
+          Effect.gen(function* () {
+            yield* approve("harness/gw");
+            const input = {
+              projectId,
+              worktreePath: root,
+              claim: { id: "trade-in-world", head },
+              by: "person",
+              projectCommands: "permitted",
+            } as const;
+            const wrongRevision = yield* harness
+              .start({ ...input, claim: { ...input.claim, head: "b".repeat(40) } })
+              .pipe(Effect.exit);
+            expect(failureOf(wrongRevision)?.reason).toBe("wrong-revision");
+            const start = yield* harness.start(input).pipe(Effect.forkChild);
+            expect(yield* Deferred.await(launching)).toEqual([
+              "session",
+              "start",
+              "--by",
+              "person",
+              "--claim",
+              "trade-in-world",
+              "--streamed",
+              "--net",
+              "direct",
+              "--no-record",
+            ]);
+            yield* TestClock.adjust("1 second");
+            const viewable = yield* harness.changes.pipe(
+              Stream.flatMap((snapshot) => Stream.fromIterable(snapshot.sessions)),
+              Stream.filter((session) => session.viewable),
+              Stream.runHead,
+            );
+            const session = Option.getOrThrow(viewable);
+            expect(session).toMatchObject({ phase: "starting", claimId: "trade-in-world" });
+            const viewer = yield* harness.viewer({
+              sessionId: session.id,
+              invalidated: Effect.never,
+            });
+            const token = viewer.path.split("/").at(-2)!;
+            expect(Option.getOrThrow(yield* harness.streamTarget(session.id, token)).origin).toBe(
+              "http://127.0.0.1:5990",
+            );
+            yield* Deferred.succeed(ready, undefined);
+            expect(yield* Fiber.join(start)).toMatchObject({ phase: "running", viewable: true });
+            expect(Option.isSome(yield* harness.streamTarget(session.id, token))).toBe(true);
+          }),
+        { processRunner },
+      );
+    }),
   );
 
   it.effect(

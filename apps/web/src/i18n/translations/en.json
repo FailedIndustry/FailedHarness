@@ -6032,6 +6032,8 @@
   "336b1b976c876286": "The thread did not take the message.",
   "52f915127a4bc741": "Playtest sent to the thread's agent",
   "0cbc39658590f6d2": "It starts after any turn already running and stores a review packet.",
+  "852b000a02a51bf2": "Could not prepare the checkout",
+  "686808e0aa8650d1": "The checkout is on a different revision.",
   "683dc8c4b42d1a89": "Harness",
   "7e1727edc023a13d": "Play this branch",
   "22f6bb778e661029": "Run playtest",
@@ -6066,6 +6068,10 @@
       }
     }
   ],
+  "316cd113d8d9e02a": "Stop the current session to play this claim.",
+  "d3f6164f8c060c3e": "Start session",
+  "117845d77b9f1bb4": "The session is isolated from the network and recorded for marks.",
+  "7391cd76f624b262": "This connection cannot start harness sessions.",
   "2eb54b287b36c796": "This session can make outbound network connections: the game, its server and the stream server share this machine's network.",
   "d9b86b5380979f9a": "Direct network",
   "bfa449db6b4ddc11": "Isolated network",
@@ -6077,10 +6083,6 @@
   "bf4e30b3eeddc2d5": "Collect packet again",
   "6a33b3b66c6e7b3a": "Start again",
   "6fb219086cf5925b": "Closing this leaves the session running; its thread shows it in the sidebar. The picture comes over WebRTC straight from that machine, so this device needs a network route to it.",
-  "d9351918b45ca4b3": "Recorded",
-  "924f1c4d676d2ff8": "Isolated",
-  "7391cd76f624b262": "This connection cannot start harness sessions.",
-  "85c89bfbc4107dba": "Recorded uses a direct network, so starting and stopping stay quick, and you can mark what you see. The game can reach the internet. Isolated allows no outbound network and takes longer to start. Both record.",
   "cd0f25fa2916d9bd": "This session runs hidden, so there is nothing to watch. It records for the packet.",
   "5b65f5b73c03da90": "Starting the harness…",
   "0d4aaf726b609726": "Connecting to the stream…",
@@ -13362,6 +13364,7 @@
   "5efd3809e7507f96": "{count, plural, one {Note} other {Notes}}",
   "2b8e4b16af2b3f45": "Blocker",
   "be8b8f5db99fa7d0": "This packet makes no claims.",
+  "a287b28df2a12a4c": "Play this",
   "f5eef3e534c40410": [
     "Comments could not be loaded: ",
     {

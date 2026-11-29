@@ -38,11 +38,9 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import {
-  harnessPlayLaunch,
   harnessViewerUrl,
   MARK_LAST_SECONDS_CHOICES,
   type HarnessCheckout,
-  type HarnessPlayMode,
 } from "./harnessPlay.logic";
 import { closeHarnessPlay, useHarnessPlayStore } from "./harnessPlayStore";
 
@@ -82,7 +80,7 @@ export function HarnessPlayDialogHost() {
       <DialogPopup className="max-w-5xl" bottomStickOnMobile={false}>
         {checkout ? (
           <HarnessPlayView
-            key={`${checkout.environmentId}:${checkout.projectId}:${checkout.worktreePath}`}
+            key={`${checkout.environmentId}:${checkout.projectId}:${checkout.worktreePath}:${checkout.claim?.id ?? ""}:${checkout.claim?.head ?? ""}`}
             checkout={checkout}
           />
         ) : null}
@@ -103,7 +101,6 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
   const [sessionId, setSessionId] = useState<HarnessSessionId | null>(null);
   const [started, setStarted] = useState<HarnessSession | null>(null);
   const [busy, setBusy] = useState<"start" | "stop" | "packet" | null>(null);
-  const [startingMode, setStartingMode] = useState<HarnessPlayMode | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [collected, setCollected] = useState<HarnessPacketOutcome | null>(null);
 
@@ -114,24 +111,23 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
       session.projectId === projectId &&
       session.worktreePath === worktreePath,
   );
-  if (sessionId === null && busy === null && live !== undefined) setSessionId(live.id);
+  if (sessionId === null && live !== undefined && (busy === null || busy === "start")) {
+    setSessionId(live.id);
+  }
   const session =
     sessionId === null
       ? null
       : (snapshot?.sessions.find((entry) => entry.id === sessionId) ??
         (started?.id === sessionId ? started : null));
 
-  const startSession = async (mode: HarnessPlayMode) => {
+  const startSession = async () => {
     if (busy !== null) return;
-    const { net, record } = harnessPlayLaunch(mode);
     setBusy("start");
-    setStartingMode(mode);
     setError(null);
     setCollected(null);
     const approval = await ensureHarnessApproved(checkout);
     if (approval.status !== "proceed") {
       setBusy(null);
-      setStartingMode(null);
       if (approval.status === "blocked") setError(approval.message);
       return;
     }
@@ -141,13 +137,15 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
         projectId,
         worktreePath,
         by: "person",
-        net,
-        record,
+        net: "isolated",
+        record: true,
+        ...(checkout.claim === undefined
+          ? {}
+          : { claim: { id: checkout.claim.id, head: checkout.claim.head } }),
         ...(checkout.threadId === null ? {} : { threadId: checkout.threadId }),
       },
     });
     setBusy(null);
-    setStartingMode(null);
     if (result._tag === "Failure") {
       setError(failureMessage(result));
       return;
@@ -182,14 +180,13 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
 
   const ended = session !== null && !isLiveHarnessSession(session);
   const packet = collected ?? session?.packet ?? null;
+  const canCollect = session !== null && (session.claimId === undefined || session.markCount > 0);
 
   return (
     <>
       <DialogHeader>
         <div className="flex flex-wrap items-center gap-2">
-          <DialogTitle>
-            <T>Play this branch</T>
-          </DialogTitle>
+          <DialogTitle>{checkout.claim?.title ?? <T>Play this branch</T>}</DialogTitle>
           {session ? (
             <Badge
               variant={
@@ -214,13 +211,25 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
+        {checkout.claim && live && live.claimId !== checkout.claim.id ? (
+          <p className="text-sm text-muted-foreground">
+            <T>Stop the current session to play this claim.</T>
+          </p>
+        ) : null}
         {session === null ? (
-          <StartForm
-            disabled={!canOperate || busy !== null}
-            startingMode={startingMode}
-            canOperate={canOperate}
-            onStart={(mode) => void startSession(mode)}
-          />
+          <div className="flex flex-col items-start gap-2">
+            <Button disabled={!canOperate || busy !== null} onClick={() => void startSession()}>
+              {busy === "start" ? <Spinner /> : null}
+              <T>Start session</T>
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              {canOperate ? (
+                <T>The session is isolated from the network and recorded for marks.</T>
+              ) : (
+                <T>This connection cannot start harness sessions.</T>
+              )}
+            </p>
+          </div>
         ) : (
           <>
             {session.outbound && !ended ? (
@@ -239,9 +248,11 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
               <Badge variant="outline">
                 {session.net === "direct" ? <T>Direct network</T> : <T>Isolated network</T>}
               </Badge>
-              <Badge variant={session.recorded ? "info" : "outline"}>
-                {session.recorded ? <T>Recorded</T> : <T>Not recorded</T>}
-              </Badge>
+              {session.phase === "starting" ? null : (
+                <Badge variant={session.recorded ? "info" : "outline"}>
+                  {session.recorded ? <T>Recorded</T> : <T>Not recorded</T>}
+                </Badge>
+              )}
               {session.by === "agent" ? (
                 <Badge variant="outline">
                   <T>Agent playtest</T>
@@ -257,7 +268,12 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
                   className="ms-auto"
                   size="sm"
                   variant="destructive-outline"
-                  disabled={!canOperate || busy !== null || session.phase === "stopping"}
+                  disabled={
+                    !canOperate ||
+                    busy !== null ||
+                    session.phase === "starting" ||
+                    session.phase === "stopping"
+                  }
                   onClick={() => void stopSession(session.id)}
                 >
                   {busy === "stop" || session.phase === "stopping" ? <Spinner /> : <SquareIcon />}
@@ -286,17 +302,21 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
             )}
             {ended ? (
               <div className="flex flex-col gap-3">
-                <PacketOutcome packet={packet} waiting={session.phase === "stopped"} />
+                {canCollect ? (
+                  <PacketOutcome packet={packet} waiting={session.phase === "stopped"} />
+                ) : null}
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canOperate || busy !== null}
-                    onClick={() => void collectPacket()}
-                  >
-                    {busy === "packet" ? <Spinner /> : <RefreshCwIcon />}
-                    <T>Collect packet again</T>
-                  </Button>
+                  {canCollect ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canOperate || busy !== null}
+                      onClick={() => void collectPacket()}
+                    >
+                      {busy === "packet" ? <Spinner /> : <RefreshCwIcon />}
+                      <T>Collect packet again</T>
+                    </Button>
+                  ) : null}
                   <Button size="sm" disabled={busy !== null} onClick={startAgain}>
                     <T>Start again</T>
                   </Button>
@@ -305,7 +325,7 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
             ) : null}
           </>
         )}
-        {error ? (
+        {error && session?.error !== error ? (
           <p role="alert" className="whitespace-pre-wrap wrap-anywhere text-sm text-destructive">
             {error}
           </p>
@@ -321,44 +341,6 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
         )}
       </DialogPanel>
     </>
-  );
-}
-
-function StartForm(props: {
-  disabled: boolean;
-  startingMode: HarnessPlayMode | null;
-  canOperate: boolean;
-  onStart: (mode: HarnessPlayMode) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button disabled={props.disabled} onClick={() => props.onStart("recorded")}>
-          {props.startingMode === "recorded" ? <Spinner /> : null}
-          <T context="harness session on a direct network">Recorded</T>
-        </Button>
-        <Button
-          variant="outline"
-          disabled={props.disabled}
-          onClick={() => props.onStart("isolated")}
-        >
-          {props.startingMode === "isolated" ? <Spinner /> : null}
-          <T context="harness session with no outbound network">Isolated</T>
-        </Button>
-        {props.canOperate ? null : (
-          <span className="text-xs text-muted-foreground">
-            <T>This connection cannot start harness sessions.</T>
-          </span>
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        <T>
-          Recorded uses a direct network, so starting and stopping stay quick, and you can mark what
-          you see. The game can reach the internet. Isolated allows no outbound network and takes
-          longer to start. Both record.
-        </T>
-      </p>
-    </div>
   );
 }
 
@@ -381,7 +363,7 @@ function SessionStream({
     readonly src: string | null;
     readonly error: string | null;
   } | null>(null);
-  const canView = session.viewable && session.phase === "running";
+  const canView = session.viewable;
   const viewerKey = `${session.id}:${attempt}`;
   const mint = useStableCallback(async (sessionId: HarnessSessionId, key: string) => {
     const result = await mintViewer({

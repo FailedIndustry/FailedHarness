@@ -23,6 +23,7 @@ import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useFilesystemReadAccess } from "../../state/filesystem";
 import { harnessEnvironment } from "../../state/harness";
 import { useEnvironmentQuery } from "../../state/query";
+import { usePreparePullRequestThreadAction } from "../../state/sourceControlActions";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { ensureHarnessApproved } from "../../worktreeLayoutApproval";
@@ -259,4 +260,60 @@ export function PullRequestHarnessActions(props: {
       {...(props.className === undefined ? {} : { className: props.className })}
     />
   );
+}
+
+export function usePlayClaimAction({
+  environmentId,
+  projectId,
+  pullRequestUrl,
+  head,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly pullRequestUrl: string;
+  readonly head: string;
+}) {
+  const project = useProject(scopeProjectRef(environmentId, projectId));
+  const prepare = usePreparePullRequestThreadAction({
+    environmentId,
+    cwd: project?.workspaceRoot ?? null,
+  });
+  const canOperate = useAtomValue(harnessEnvironment.start.permissionAtom(environmentId));
+  const [pendingClaim, setPendingClaim] = useState<string | null>(null);
+  const disabled = !canOperate || !prepare.isAllowed || pendingClaim !== null;
+
+  const play = async (claim: { readonly id: string; readonly title: string }) => {
+    if (disabled) return;
+    setPendingClaim(claim.id);
+    const result = await prepare.run({ reference: pullRequestUrl, mode: "worktree" });
+    setPendingClaim(null);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const description = thrownErrorMessage(squashAtomCommandFailure(result), m);
+        toastManager.add({
+          type: "error",
+          title: m(msg("Could not prepare the checkout")),
+          ...(description === null ? {} : { description }),
+        });
+      }
+      return;
+    }
+    const { worktreePath, isOnPullRequestHead } = result.value;
+    if (worktreePath === null || !isOnPullRequestHead) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("The checkout is on a different revision.")),
+      });
+      return;
+    }
+    openHarnessPlay({
+      environmentId,
+      projectId,
+      projectTitle: project?.title ?? "",
+      worktreePath,
+      threadId: null,
+      claim: { id: claim.id, title: claim.title, head },
+    });
+  };
+  return { disabled, pendingClaim, play };
 }

@@ -2216,6 +2216,8 @@ export function PullRequestDetailPanel({
             {mountedTabs.has("packet") && packet !== null && packetChange !== null ? (
               <div className={cn("absolute inset-0", tab !== "packet" && "invisible")}>
                 <PullRequestPacketTab
+                  pullRequestUrl={detail.url}
+                  projectId={reference.projectId}
                   scrollerRef={scrollerRefs.packet}
                   environmentId={environmentId}
                   change={packetChange}

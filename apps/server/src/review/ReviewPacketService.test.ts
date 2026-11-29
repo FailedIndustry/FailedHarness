@@ -64,6 +64,7 @@ const manifest = (input: {
       id: "trade-in-world",
       title: "Trade in world",
       statement: "Trading happens beside the vendor.",
+      playable: true,
       result: "seen",
       evidence: input.media.map((media, index) => ({
         id: `evidence-${index}`,
@@ -202,6 +203,7 @@ describe("ReviewPacketService", () => {
           branch: "trade-in-world",
         });
         expect(read.packet?.status.verdict).toBe("fail");
+        expect(read.packet?.claims.map((claim) => claim.playable)).toEqual([true, undefined]);
         expect(read.packet?.claims[0]?.evidence.map((item) => item.id)).toEqual([
           "evidence-0",
           "evidence-1",

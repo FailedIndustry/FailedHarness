@@ -1,6 +1,7 @@
 import {
   isUnknownUnionMember,
   type EnvironmentId,
+  type ProjectId,
   type ReviewCommentState,
   type ReviewCommentThread,
   type ReviewPacket,
@@ -11,6 +12,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CodeIcon,
+  Gamepad2Icon,
   GitBranchIcon,
   MessageSquareIcon,
   OctagonAlertIcon,
@@ -21,11 +23,13 @@ import { useState } from "react";
 import { RelativeTime } from "~/components/RelativeTime";
 import { cn } from "~/lib/utils";
 
+import { usePlayClaimAction } from "../../harness/HarnessActions";
 import { Alert, AlertDescription } from "../../ui/alert";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../ui/collapsible";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { Spinner } from "../../ui/spinner";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { PacketClaimCode } from "./PacketClaimCode";
 import {
@@ -53,13 +57,17 @@ type Finding = ReviewPacket["blockers"][number];
 
 export function PullRequestPacketTab({
   environmentId,
+  projectId,
   change,
   packet,
   pullRequestHeadSha,
+  pullRequestUrl,
   scrollerRef,
   checkout,
   onOpenCode,
 }: {
+  projectId: ProjectId;
+  pullRequestUrl: string;
   environmentId: EnvironmentId;
   change: ReviewPacketChangeRef;
   packet: ReviewPacket;
@@ -69,6 +77,12 @@ export function PullRequestPacketTab({
   onOpenCode: (() => void) | null;
 }) {
   const behind = isPacketBehind(packet, pullRequestHeadSha);
+  const playClaim = usePlayClaimAction({
+    environmentId,
+    projectId,
+    pullRequestUrl,
+    head: packet.revision.head,
+  });
   return (
     <PacketCommentsProvider environmentId={environmentId} change={change} packet={packet}>
       <div
@@ -95,6 +109,23 @@ export function PullRequestPacketTab({
                 <PacketClaimItem
                   key={claim.id}
                   environmentId={environmentId}
+                  playAction={
+                    claim.playable && !behind ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={playClaim.disabled}
+                        onClick={() => void playClaim.play(claim)}
+                      >
+                        {playClaim.pendingClaim === claim.id ? (
+                          <Spinner />
+                        ) : (
+                          <Gamepad2Icon aria-hidden />
+                        )}
+                        <T>Play this</T>
+                      </Button>
+                    ) : null
+                  }
                   claim={claim}
                   media={packet.media}
                   behind={behind}
@@ -346,6 +377,7 @@ function ClaimResult({ result }: { result: PacketClaim["result"] }) {
 }
 
 function PacketClaimItem({
+  playAction,
   environmentId,
   claim,
   media,
@@ -353,6 +385,7 @@ function PacketClaimItem({
   onOpenCode,
 }: {
   environmentId: EnvironmentId;
+  playAction: React.ReactNode;
   claim: PacketClaim;
   media: ReadonlyArray<PacketMediaEntry>;
   behind: boolean;
@@ -394,6 +427,7 @@ function PacketClaimItem({
       <h3 className="flex min-w-0 items-start gap-2 text-sm font-semibold text-foreground">
         <span className="min-w-0 break-words">{claim.title}</span>
         <ClaimResult result={claim.result} />
+        {playAction}
         {threads.length > 0 ? (
           <Button
             size="micro"

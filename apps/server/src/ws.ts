@@ -3507,7 +3507,8 @@ export const layerWsRpc = (
             .stop(input)
             .pipe(
               Effect.tap((session) =>
-                session.phase === "stopped"
+                session.phase === "stopped" &&
+                (session.claimId === undefined || session.markCount > 0)
                   ? collectPacketAfter(session, projectCommands).pipe(
                       Effect.provideService(HarnessService.HarnessService, harness),
                       Effect.provideService(ReviewPacketService.ReviewPacketService, reviewPackets),

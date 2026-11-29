@@ -113,6 +113,7 @@ const makePacket = <EvidenceList extends Schema.Top>(evidence: EvidenceList) => 
         id: ClaimId,
         title: Schema.NonEmptyString,
         statement: Schema.NonEmptyString,
+        playable: Schema.optionalKey(Schema.Boolean),
         result: Schema.Literals(["seen", "not-seen", "untested"]),
         observed: Schema.optionalKey(Schema.String),
         evidence,

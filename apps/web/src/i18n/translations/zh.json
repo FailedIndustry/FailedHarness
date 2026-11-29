@@ -6036,6 +6036,8 @@
   "336b1b976c876286": "线程未接收该消息。",
   "52f915127a4bc741": "已将试玩测试发送给线程的智能体",
   "0cbc39658590f6d2": "它会在当前运行的回合结束后开始，并保存一个审查包。",
+  "852b000a02a51bf2": "无法准备工作区",
+  "686808e0aa8650d1": "工作区处于其他修订版本。",
   "683dc8c4b42d1a89": "Harness",
   "7e1727edc023a13d": "试玩此分支",
   "22f6bb778e661029": "运行试玩测试",
@@ -6070,6 +6072,10 @@
       }
     }
   ],
+  "316cd113d8d9e02a": "请停止当前会话，再试玩此场景。",
+  "d3f6164f8c060c3e": "开始会话",
+  "117845d77b9f1bb4": "此会话与网络隔离，并会录制，方便添加标记。",
+  "7391cd76f624b262": "此连接无法启动 harness 会话。",
   "2eb54b287b36c796": "此会话可以发起出站网络连接：游戏、其服务器和流服务器共享这台机器的网络。",
   "d9b86b5380979f9a": "直连网络",
   "bfa449db6b4ddc11": "隔离网络",
@@ -6081,10 +6087,6 @@
   "bf4e30b3eeddc2d5": "重新收集审查包",
   "6a33b3b66c6e7b3a": "重新开始",
   "6fb219086cf5925b": "关闭后会话仍在运行，其线程会在侧边栏中显示。画面通过 WebRTC 直接来自那台机器，因此此设备需要能通过网络访问它。",
-  "d9351918b45ca4b3": "Recorded",
-  "924f1c4d676d2ff8": "Isolated",
-  "7391cd76f624b262": "此连接无法启动 harness 会话。",
-  "85c89bfbc4107dba": "Recorded uses a direct network, so starting and stopping stay quick, and you can mark what you see. The game can reach the internet. Isolated allows no outbound network and takes longer to start. Both record.",
   "cd0f25fa2916d9bd": "此会话在后台隐藏运行，没有可观看的内容。它会为审查包录制。",
   "5b65f5b73c03da90": "正在启动 harness…",
   "0d4aaf726b609726": "正在连接画面流…",
@@ -13370,6 +13372,7 @@
   "5efd3809e7507f96": "{count, plural, other {备注}}",
   "2b8e4b16af2b3f45": "阻碍项",
   "be8b8f5db99fa7d0": "此数据包没有任何声明。",
+  "a287b28df2a12a4c": "试玩此场景",
   "f5eef3e534c40410": [
     "无法加载评论：",
     {

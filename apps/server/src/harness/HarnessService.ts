@@ -22,6 +22,7 @@ import {
   type HarnessSessionBy,
   type HarnessSetupState,
   type HarnessSnapshot,
+  type HarnessStartInput,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -76,6 +77,7 @@ const VERB_TIMEOUTS = {
 } as const satisfies Record<string, Duration.Input>;
 
 const STATUS_POLL_INTERVAL = "15 seconds";
+const STREAM_START_POLL_INTERVAL = "1 second";
 const OUTPUT_MAX_BYTES = 1024 * 1024;
 
 /** What the stream proxy needs for one viewer: the fixed target and the credential to add. */
@@ -102,6 +104,7 @@ export class HarnessService extends Context.Service<
       /** The project folder when absent, as for a thread without its own worktree. */
       readonly worktreePath?: string | undefined;
       readonly threadId?: ThreadId | undefined;
+      readonly claim?: HarnessStartInput["claim"];
       readonly by: HarnessSessionBy;
       readonly net?: HarnessNetwork | undefined;
       /** Defaults to on for an isolated session and off for a direct one. */
@@ -642,6 +645,30 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const watchStartupStream = Effect.fn("HarnessService.watchStartupStream")(function* (
+    entry: LiveSession,
+  ) {
+    while (true) {
+      yield* Effect.sleep(STREAM_START_POLL_INTERVAL);
+      const status = yield* runVerb({
+        context: entry.context,
+        env: entry.env,
+        args: ["session", "status"],
+        timeout: VERB_TIMEOUTS.sessionStatus,
+        schema: HarnessSessionStatusOutput,
+      }).pipe(Effect.option);
+      if (Option.isNone(status) || status.value.running !== true) continue;
+      const attach = status.value.attach ?? status.value.session?.attach;
+      // The per-start path distinguishes this viewer from a leftover session in the checkout.
+      if (attach?.path !== entry.env.T3CODE_STREAM_PATH) continue;
+      const target = streamTargetFor(attach, entry.session.slot);
+      if (target === null || entry.session.phase !== "starting") continue;
+      entry.target = target;
+      yield* update(entry, { viewable: true });
+      return yield* Effect.never;
+    }
+  });
+
   const startClaimed = Effect.fnUntraced(function* (
     input: Parameters<HarnessService["Service"]["start"]>[0],
     context: CheckoutContext,
@@ -661,6 +688,7 @@ const make = Effect.gen(function* () {
         projectId: context.projectId,
         worktreePath: context.checkout,
         threadId: input.threadId ?? null,
+        ...(input.claim === undefined ? {} : { claimId: input.claim.id }),
         by: input.by,
         net,
         phase: "starting",
@@ -689,23 +717,49 @@ const make = Effect.gen(function* () {
     const started = yield* checkoutLocks
       .withLock(
         context.checkout,
-        // prepare ran when the worktree was created. Start does not run it again.
-        // The lock still waits out a prepare that has not finished.
-        runVerb({
-          context,
-          env,
-          args: [
-            "session",
-            "start",
-            "--by",
-            input.by,
-            ...(streamed ? ["--streamed"] : []),
-            "--net",
-            net,
-            record ? "--record" : "--no-record",
-          ],
-          timeout: VERB_TIMEOUTS.sessionStart,
-          schema: HarnessSessionOutput,
+        Effect.gen(function* () {
+          if (input.claim !== undefined) {
+            const revision = yield* processes
+              .run({
+                command: "git",
+                args: ["rev-parse", "--verify", "HEAD"],
+                cwd: context.checkout,
+                env,
+                timeout: "5 seconds",
+                maxOutputBytes: 1024,
+              })
+              .pipe(Effect.option);
+            if (
+              Option.isNone(revision) ||
+              revision.value.code !== 0 ||
+              revision.value.stdout.trim() !== input.claim.head
+            ) {
+              return yield* new HarnessError({
+                reason: "wrong-revision",
+                detail: "The checkout no longer matches this review packet's revision.",
+              });
+            }
+          }
+          const launch = runVerb({
+            context,
+            env,
+            args: [
+              "session",
+              "start",
+              "--by",
+              input.by,
+              ...(input.claim === undefined ? [] : ["--claim", input.claim.id]),
+              ...(streamed ? ["--streamed"] : []),
+              "--net",
+              net,
+              record ? "--record" : "--no-record",
+            ],
+            timeout: VERB_TIMEOUTS.sessionStart,
+            schema: HarnessSessionOutput,
+          });
+          return yield* streamed
+            ? launch.pipe(Effect.raceFirst(watchStartupStream(entry)))
+            : launch;
         }),
       )
       .pipe(
@@ -718,7 +772,8 @@ const make = Effect.gen(function* () {
       yield* finish(entry, { phase: "failed", error: "The harness refused the session." });
       return entry.session;
     }
-    entry.target = streamed ? streamTargetFor(started.attach, slot) : null;
+    if (entry.session.phase === "stopping") return entry.session;
+    entry.target = streamed ? (streamTargetFor(started.attach, slot) ?? entry.target) : null;
     yield* update(entry, {
       phase: "running",
       net: started.net === "isolated" || started.net === "direct" ? started.net : net,
@@ -793,7 +848,10 @@ const make = Effect.gen(function* () {
   const viewer: HarnessService["Service"]["viewer"] = Effect.fn("HarnessService.viewer")(
     function* (input) {
       const entry = yield* requireEntry(input.sessionId);
-      if (entry.session.phase !== "running" || entry.target === null) {
+      if (
+        (entry.session.phase !== "starting" && entry.session.phase !== "running") ||
+        entry.target === null
+      ) {
         return yield* new HarnessError({
           reason: "not-streamed",
           detail: entry.session.streamed
