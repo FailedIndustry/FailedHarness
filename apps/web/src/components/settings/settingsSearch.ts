@@ -627,7 +627,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/voice",
     scope: "environment",
     environmentOnly: true,
-    searchTerms: [msg("phone call telephone Telnyx driving car CarPlay coordinator PIN dial")],
+    searchTerms: [
+      msg(
+        "phone call telephone Telnyx driving car CarPlay coordinator PIN dial text SMS quiet hours",
+      ),
+    ],
   },
   {
     id: "dictation-shortcut-mode",

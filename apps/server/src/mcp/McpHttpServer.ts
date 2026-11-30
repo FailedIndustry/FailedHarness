@@ -76,6 +76,8 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import * as OwnerHandlers from "./toolkits/owner/handlers.ts";
+import { OwnerToolkit } from "./toolkits/owner/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
@@ -1563,6 +1565,8 @@ const layerReviewQueueToolkit = toolkitRegistration(ReviewQueueToolkit, ReviewQu
 
 const layerHarnessToolkit = toolkitRegistration(HarnessToolkit, HarnessHandlers.layer);
 
+const layerOwnerToolkit = toolkitRegistration(OwnerToolkit, OwnerHandlers.layer);
+
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
@@ -1625,6 +1629,7 @@ export const layerTools = Layer.mergeAll(
   layerReviewCommentsToolkit,
   layerReviewQueueToolkit,
   layerHarnessToolkit,
+  layerOwnerToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,

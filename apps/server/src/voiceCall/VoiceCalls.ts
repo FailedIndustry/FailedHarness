@@ -3,6 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import {
   CommandId,
   MessageId,
+  type OwnerNotifyChannel,
+  type OwnerNotifyUrgency,
   type ProjectId,
   type RunId,
   type ThreadId,
@@ -29,7 +31,6 @@ import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { isCoordinatorReport } from "../project/CoordinatorReportReactor.ts";
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -37,24 +38,33 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Realtime from "./realtime.ts";
 import {
   makeTelnyxClient,
+  TelnyxCallPayload,
   TelnyxMediaFrame,
+  TelnyxMessagePayload,
   TelnyxWebhook,
   verifyTelnyxSignature,
 } from "./telnyx.ts";
 
+/** Call Control and the Messaging Profile both post here; one URL serves calls and texts. */
 export const VOICE_CALL_WEBHOOK_PATH = "/api/voice-calls/telnyx/webhook";
 export const VOICE_CALL_MEDIA_PATH = "/api/voice-calls/telnyx/media";
 
 const MAX_PIN_ATTEMPTS = 3;
 const STATUS_THREADS = 8;
 const READ_THREAD_CHARS = 1_200;
+// Telnyx joins up to ten segments into one text; longer is refused.
+const MAX_TEXT_CHARS = 1_200;
+const MAX_OPEN_NOTICES = 20;
+// No 0/O or 1/I, so a ref typed back on a phone reads one way.
+const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const PIN_INSTRUCTIONS = `You answer the owner's T3 Code phone line. Ask for their PIN. When they say digits, call check_pin with only the digits. Talk about nothing else until check_pin succeeds.`;
 
 const LINE_INSTRUCTIONS = `You are the owner's T3 Code phone line. They may be driving: answer in one or two short sentences, with no lists, links or code.
-You do not do the work. For any new work, change of plan, or question that needs research or judgement, call send_to_coordinator with the owner's request in their own words, tell them it is on its way, and carry on; the coordinator's answer arrives later as a system message, which you pass on in a sentence or two.
-For where things stand, call get_status. For what one thread last said, call read_thread.
-System messages also bring reports from the coordinator about threads that finished, failed or need the owner. Tell the owner the gist briefly.
+You do not do the work. For new work, a change of plan, or anything that needs research or judgement, call send_message with the owner's words for the coordinator, tell them it is on its way, and carry on. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as system messages: pass each on in a sentence or two, saying what it answers.
+For where things stand, call get_status; for one thread, read_thread. Answer a thread's question with answer_question; approvals need the app.
+Send anything that reads badly aloud, such as a link or a long summary, with text_me.
+System messages also bring notices from the coordinator. Tell the owner the gist briefly.
 When the owner is done, say a short goodbye and call hang_up.`;
 
 const PIN_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
@@ -70,6 +80,14 @@ const PIN_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   },
 ];
 
+const threadName = { type: "string", description: "The thread's title, or part of it." };
+const oneThread = {
+  type: "object",
+  properties: { thread: threadName },
+  required: ["thread"],
+  additionalProperties: false,
+};
+
 const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   {
     name: "get_status",
@@ -79,22 +97,59 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   },
   {
     name: "read_thread",
-    description: "What a thread last said. Name it by its title, or part of it.",
+    description:
+      "One thread's state, what it waits on or is doing, minutes since it changed, and its last message.",
+    parameters: oneThread,
+  },
+  {
+    name: "send_message",
+    description:
+      "Send the owner's words to the coordinator, or to one thread. Returns at once; the reply arrives later.",
     parameters: {
       type: "object",
-      properties: { thread: { type: "string" } },
-      required: ["thread"],
+      properties: {
+        to: {
+          type: "string",
+          description: "A thread's title, or part of it. Omit for the coordinator.",
+        },
+        text: { type: "string", description: "The owner's words." },
+        replyTo: {
+          type: "string",
+          description: "The ref of a notice the owner is answering. Sends to the coordinator.",
+        },
+        mode: {
+          type: "string",
+          enum: ["queue", "steer", "interrupt"],
+          description:
+            "queue (default): after its current work. steer: into its running turn. interrupt: stop that turn and do this instead.",
+        },
+      },
+      required: ["text"],
       additionalProperties: false,
     },
   },
   {
-    name: "send_to_coordinator",
-    description:
-      "Hand the owner's request to the project's coordinator, which starts or redirects work. Returns at once; its answer arrives later.",
+    name: "answer_question",
+    description: "Answer the question a thread waits on: one answer per part, in order.",
     parameters: {
       type: "object",
-      properties: { request: { type: "string", description: "The owner's words." } },
-      required: ["request"],
+      properties: { thread: threadName, answers: { type: "array", items: { type: "string" } } },
+      required: ["thread", "answers"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "stop_thread",
+    description: "Stop a thread's running turn.",
+    parameters: oneThread,
+  },
+  {
+    name: "text_me",
+    description: "Text the owner something that reads badly aloud: a link, a PR URL, a summary.",
+    parameters: {
+      type: "object",
+      properties: { text: { type: "string" } },
+      required: ["text"],
       additionalProperties: false,
     },
   },
@@ -105,6 +160,47 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   },
 ];
 
+const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
+const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
+
+const clip = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+
+/** A few of the request's words, so a late reply says what it answers. */
+const shortRequest = (text: string) => {
+  const words = text.trim().split(/\s+/);
+  return words.length <= 8 ? words.join(" ") : `${words.slice(0, 8).join(" ")}…`;
+};
+
+const minutesOf = (time: string) => {
+  const [hours = 0, minutes = 0] = time.split(":").map(Number);
+  return hours * 60 + minutes;
+};
+
+/** Whether `now`, in minutes since the host's midnight, is in quiet hours, which may span midnight. */
+const inQuietHours = (settings: VoiceCallSettings, now: number) => {
+  if (settings.quietHoursStart === "" || settings.quietHoursEnd === "") return false;
+  const start = minutesOf(settings.quietHoursStart);
+  const end = minutesOf(settings.quietHoursEnd);
+  if (start === end) return false;
+  return start < end ? now >= start && now < end : now >= start || now < end;
+};
+
+/** The channel an urgency asks for, lowered by quiet hours and then by the owner's ceiling. */
+export const channelFor = (
+  urgency: OwnerNotifyUrgency,
+  settings: VoiceCallSettings,
+  now: number,
+): "call" | "text" | "app" => {
+  const wanted = URGENCY_CHANNEL[urgency];
+  const allowed = wanted === "call" && inQuietHours(settings, now) ? "text" : wanted;
+  return CHANNEL_RANK[allowed] <= CHANNEL_RANK[settings.notifyCeiling]
+    ? allowed
+    : settings.notifyCeiling;
+};
+
 type Headers = Readonly<Record<string, string | undefined>>;
 
 interface CallSession {
@@ -113,22 +209,30 @@ interface CallSession {
   readonly direction: "inbound" | "outbound";
   callControlId: string | null;
   verified: boolean;
+  answered: boolean;
   pinAttempts: number;
   dtmf: string;
   /** Reports to pass on once the caller can hear them. */
   readonly pending: Array<string>;
-  /** Coordinator runs this call asked for, by the message that started them. */
-  readonly awaiting: Map<MessageId, string>;
+  /** Texted instead when this outgoing call reaches voicemail or nobody. */
+  fallbackText: string | null;
   /** Tells the voice model something it should pass on; null while no model is connected. */
   notify: ((text: string) => Effect.Effect<void>) | null;
+}
+
+/** A message the owner sent by call or text, whose run's ending they hear back about. */
+interface AwaitedReply {
+  readonly request: string;
+  readonly threadTitle: string | null;
+  readonly via: CallSession | "text";
 }
 
 export class VoiceCalls extends Context.Service<
   VoiceCalls,
   {
-    /** Phones the owner with what their coordinator says after hearing back from its threads. */
+    /** Passes on replies to what the owner asked by phone, and says when the coordinator fails. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
-    /** Acts on a signed Call Control webhook and returns the HTTP status to answer with. */
+    /** Acts on a signed Call Control or Messaging webhook and returns the HTTP status to answer with. */
     readonly webhook: (input: {
       readonly body: string;
       readonly headers: Headers;
@@ -146,10 +250,23 @@ export class VoiceCalls extends Context.Service<
     readonly status: Effect.Effect<VoiceCallStatus>;
     /** Phones the owner now, so they can check the setup or start talking to the coordinator. */
     readonly callMe: Effect.Effect<void, VoiceCallError>;
+    /**
+     * Reaches the owner by the channel `urgency` asks for, within their ceiling and quiet hours:
+     * on the call they are on, by a call that falls back to a text, by a text, or not at all.
+     */
+    readonly notifyOwner: (input: {
+      readonly message: string;
+      readonly urgency: OwnerNotifyUrgency;
+    }) => Effect.Effect<
+      { readonly channel: OwnerNotifyChannel; readonly ref: string },
+      VoiceCallError
+    >;
   }
 >()("t3/voiceCall/VoiceCalls") {}
 
 const decodeWebhook = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxWebhook));
+const decodeCall = Schema.decodeUnknownOption(TelnyxCallPayload);
+const decodeText = Schema.decodeUnknownOption(TelnyxMessagePayload);
 const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxMediaFrame));
 const decodeToolArguments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -164,6 +281,9 @@ const sameSecret = (given: string, expected: string) => {
   return a.length === b.length && NodeCrypto.timingSafeEqual(a, b);
 };
 
+const toVoiceCallError = (error: { readonly message: string }) =>
+  new VoiceCallError({ message: error.message });
+
 const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const resolver = yield* SecretResolver.SecretResolver;
@@ -176,6 +296,38 @@ const make = Effect.gen(function* () {
   const coordinators = yield* ProjectCoordinator.ProjectCoordinator;
   const connector = yield* Realtime.RealtimeConnector;
   const sessions = new Map<string, CallSession>();
+  /** By `threadId:runId`, the run a message the owner sent went into. */
+  const awaiting = new Map<string, AwaitedReply>();
+  /** Notices that reached the owner and have no reply yet, oldest first. */
+  const notices: Array<{ readonly ref: string; readonly message: string }> = [];
+
+  const newRef = random
+    .randomBytes(4)
+    .pipe(
+      Effect.map((bytes) =>
+        [...bytes].map((byte) => REF_ALPHABET[byte % REF_ALPHABET.length]).join(""),
+      ),
+    );
+  const remember = (ref: string, message: string) => {
+    notices.push({ ref, message });
+    if (notices.length > MAX_OPEN_NOTICES) notices.shift();
+  };
+  /**
+   * Pairs the owner's reply with the notice it answers: the one whose ref it names, else the
+   * latest. The coordinator gets both and decides what the reply means.
+   */
+  const pairReply = (reply: string, ref?: string) => {
+    const mentions = (notice: { readonly ref: string }) =>
+      new RegExp(`\\b${notice.ref}\\b`, "i").test(reply);
+    const notice =
+      ref === undefined
+        ? (notices.findLast(mentions) ?? notices.at(-1))
+        : notices.find((candidate) => candidate.ref === ref.trim().toUpperCase());
+    if (notice === undefined) return reply;
+    notices.splice(notices.indexOf(notice), 1);
+    const words = reply.replace(new RegExp(`\\[?\\b${notice.ref}\\b\\]?:?`, "i"), "").trim();
+    return `Owner replied to ${notice.ref} "${notice.message}": ${words}`;
+  };
 
   const config = settingsService.getSettings.pipe(Effect.map((settings) => settings.voiceCalls));
   // The same OpenAI key cloud transcription uses, so the owner enters it once.
@@ -215,27 +367,60 @@ const make = Effect.gen(function* () {
       callControlId: null,
       // The server placed an outgoing call to the owner's own number.
       verified: direction === "outbound",
+      answered: direction === "inbound",
       pinAttempts: 0,
       dtmf: "",
       pending: [...pending],
-      awaiting: new Map(),
+      fallbackText: null,
       notify: null,
     };
     sessions.set(token, session);
     return { session, origin };
   });
 
+  const closeSession = (session: CallSession) => {
+    sessions.delete(session.token);
+    for (const [key, reply] of awaiting) if (reply.via === session) awaiting.delete(key);
+  };
+
   const clientState = (token: string) => Buffer.from(token).toString("base64");
   const tokenOf = (state: string | null | undefined) =>
     state ? Buffer.from(state, "base64").toString("utf8") : undefined;
 
-  /** The coordinator's last words in a run, which a call speaks. */
+  const liveCall = () =>
+    [...sessions.values()].find((session) => session.verified && session.notify !== null);
+
+  const sendText = Effect.fn("VoiceCalls.sendText")(function* (
+    settings: VoiceCallSettings,
+    text: string,
+  ) {
+    if (settings.telnyxNumber === "" || settings.ownerNumber === "")
+      return yield* new VoiceCallError({ message: "Texts need the Telnyx number and yours." });
+    const client = yield* telnyx(settings);
+    yield* client.text({
+      from: settings.telnyxNumber,
+      to: settings.ownerNumber,
+      text: clip(text, MAX_TEXT_CHARS),
+    });
+  });
+
+  /** A thread's last words in a run. */
   const replyOf = Effect.fn("VoiceCalls.replyOf")(function* (threadId: ThreadId, runId: RunId) {
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageRunIds: [runId],
       messageRoles: ["assistant"],
     });
     return messages.findLast((message) => message.text.trim() !== "")?.text ?? null;
+  });
+
+  /** Why a run failed, as its error says it, such as a missing workspace folder. */
+  const failureOf = Effect.fn("VoiceCalls.failureOf")(function* (threadId: ThreadId, runId: RunId) {
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [runId],
+      turnItemTypes: ["error"],
+    });
+    const last = turnItems.toSorted((a, b) => a.ordinal - b.ordinal).at(-1);
+    return last?.type === "error" ? last.failure.message : "It recorded no reason.";
   });
 
   const latestRun = (threadId: ThreadId) =>
@@ -251,6 +436,21 @@ const make = Effect.gen(function* () {
         })),
       );
 
+  type LatestRun = Effect.Success<ReturnType<typeof latestRun>>;
+
+  const stateOf = ({ run, requests }: LatestRun) =>
+    requests.length > 0
+      ? "waiting for the owner"
+      : run === undefined
+        ? "idle"
+        : ACTIVE_RUN_STATUSES.has(run.status)
+          ? "working"
+          : run.status === "completed"
+            ? "done"
+            : run.status === "failed"
+              ? "failed"
+              : "stopped";
+
   const activeThreads = Effect.fn("VoiceCalls.activeThreads")(function* (projectId: ProjectId) {
     const listed = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
     return listed
@@ -260,73 +460,247 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const findThread = Effect.fn("VoiceCalls.findThread")(function* (
+    projectId: ProjectId,
+    name: string,
+  ) {
+    const wanted = name.trim().toLowerCase();
+    if (wanted === "") return null;
+    return (
+      (yield* activeThreads(projectId)).find((candidate) =>
+        candidate.title.toLowerCase().includes(wanted),
+      ) ?? null
+    );
+  });
+  const noThread = (name: string) => ({ error: `No active thread is called "${name}".` });
+
   const getStatus = Effect.fn("VoiceCalls.getStatus")(function* (projectId: ProjectId) {
     const active = yield* activeThreads(projectId);
     const shown = active.slice(0, STATUS_THREADS);
     const states = yield* Effect.forEach(shown, (thread) =>
       latestRun(thread.id).pipe(
-        Effect.map(({ run, requests }) => ({
-          title: thread.title,
-          state: requests.some((request) => request.kind === "user_input")
-            ? "has a question for the owner"
-            : requests.length > 0
-              ? "waiting for the owner's approval"
-              : run === undefined
-                ? "idle"
-                : run.status === "completed"
-                  ? "done"
-                  : run.status === "failed"
-                    ? "failed"
-                    : run.status === "interrupted" || run.status === "cancelled"
-                      ? "stopped"
-                      : "working",
-        })),
+        Effect.map((latest) => ({ title: thread.title, state: stateOf(latest) })),
       ),
     );
     return { threads: states, notShown: active.length - shown.length };
+  });
+
+  /** What a waiting thread asks the owner, as the app shows it. */
+  const waitingOn = Effect.fn("VoiceCalls.waitingOn")(function* (
+    threadId: ThreadId,
+    requests: LatestRun["requests"],
+  ) {
+    const request = requests[0];
+    if (request === undefined) return null;
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRequestIds: [request.id],
+    });
+    for (const item of turnItems) {
+      if (item.type === "user_input_request")
+        return `A question: ${item.questions.map((question) => question.question).join(" ")}`;
+      if (item.type === "approval_request")
+        return `An approval, in the app only: ${item.prompt ?? item.title ?? item.requestKind}${item.reason ? `, because ${item.reason}` : ""}`;
+    }
+    return `A ${request.kind} request.`;
+  });
+
+  const activityOf = Effect.fn("VoiceCalls.activityOf")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [runId],
+      turnItemStatuses: ["running"],
+    });
+    const item = turnItems.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+    if (item === undefined) return null;
+    return item.title ?? (item.type === "command_execution" ? item.input : item.type);
   });
 
   const readThread = Effect.fn("VoiceCalls.readThread")(function* (
     projectId: ProjectId,
     name: string,
   ) {
-    const wanted = name.trim().toLowerCase();
-    const thread = (yield* activeThreads(projectId)).find((candidate) =>
-      candidate.title.toLowerCase().includes(wanted),
-    );
-    if (thread === undefined) return { error: `No active thread is called "${name}".` };
-    const { run } = yield* latestRun(thread.id);
+    const thread = yield* findThread(projectId, name);
+    if (thread === null) return noThread(name);
+    const latest = yield* latestRun(thread.id);
+    const { run } = latest;
+    const state = stateOf(latest);
     const reply = run === undefined ? null : yield* replyOf(thread.id, run.id);
+    const now = yield* Clock.currentTimeMillis;
     return {
       title: thread.title,
-      lastReply:
-        reply === null ? "It has not said anything yet." : reply.slice(0, READ_THREAD_CHARS),
+      state,
+      minutesSinceChange: Math.max(
+        0,
+        Math.round((now - DateTime.toEpochMillis(thread.updatedAt)) / 60_000),
+      ),
+      ...(state === "waiting for the owner"
+        ? { waitingOn: yield* waitingOn(thread.id, latest.requests) }
+        : {}),
+      ...(state === "working" && run !== undefined
+        ? { doing: yield* activityOf(thread.id, run.id) }
+        : {}),
+      ...(state === "failed" && run !== undefined
+        ? { failure: yield* failureOf(thread.id, run.id) }
+        : {}),
+      lastMessage:
+        reply === null ? "It has not said anything yet." : clip(reply, READ_THREAD_CHARS),
     };
   });
 
-  const sendToCoordinator = Effect.fn("VoiceCalls.sendToCoordinator")(function* (
-    session: CallSession,
-    projectId: ProjectId,
-    request: string,
-  ) {
-    const { threadId } = yield* coordinators.open({ projectId });
-    const id = `voice-call:${yield* random.uuidV4()}`;
+  /** Sends the owner's words as the owner, as the app's composer would; the reply comes back by `via`. */
+  const sendMessage = Effect.fn("VoiceCalls.sendMessage")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly to: string;
+    readonly text: string;
+    readonly mode: keyof typeof SEND_MODES;
+    readonly via: AwaitedReply["via"];
+    /** Makes a retried delivery, such as a text Telnyx sends twice, one message. */
+    readonly id?: string;
+  }) {
+    const name = input.to.trim();
+    const toCoordinator = name === "" || name.toLowerCase() === "coordinator";
+    const target = toCoordinator ? null : yield* findThread(input.projectId, name);
+    if (!toCoordinator && target === null) return noThread(name);
+    const threadId =
+      target?.id ?? (yield* coordinators.open({ projectId: input.projectId })).threadId;
+    const id = input.id ?? `voice-call:${yield* random.uuidV4()}`;
     const messageId = MessageId.make(id);
-    session.awaiting.set(messageId, request);
-    yield* threads
+    const sent = yield* threads
       .sendToThread({
-        projectId,
+        projectId: input.projectId,
         commandId: CommandId.make(id),
         threadId,
         messageId,
-        text: request,
+        text: input.text,
         attachments: [],
-        mode: "queue",
+        mode: SEND_MODES[input.mode],
         createdBy: "user",
         creationSource: "server",
       })
-      .pipe(Effect.tapError(() => Effect.sync(() => session.awaiting.delete(messageId))));
-    return { sent: true };
+      .pipe(
+        Effect.map((result) => ({ ok: true as const, result })),
+        // A mode this thread or its provider cannot take is the caller's to hear, not a crash.
+        Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
+      );
+    if (!sent.ok) return { error: sent.error };
+    awaiting.set(`${threadId}:${sent.result.run.id}`, {
+      request: input.text,
+      threadTitle: target?.title ?? null,
+      via: input.via,
+    });
+    return { messageId, delivery: sent.result.delivery };
+  });
+
+  const answerQuestion = Effect.fn("VoiceCalls.answerQuestion")(function* (
+    projectId: ProjectId,
+    name: string,
+    answers: ReadonlyArray<string>,
+  ) {
+    const thread = yield* findThread(projectId, name);
+    if (thread === null) return noThread(name);
+    const { requests } = yield* latestRun(thread.id);
+    const request = requests.find((candidate) => candidate.kind === "user_input");
+    if (request === undefined) return { error: `"${thread.title}" has no question waiting.` };
+    const { turnItems } = yield* projections.getThreadRecords(thread.id, ["turnItems"], {
+      turnItemRequestIds: [request.id],
+    });
+    const item = turnItems.find((candidate) => candidate.type === "user_input_request");
+    if (item?.type !== "user_input_request") return { error: "That question can't be read." };
+    if (answers.length < item.questions.length)
+      return {
+        error: `It asks ${item.questions.length} things: ${item.questions.map((question) => question.question).join(" ")}`,
+      };
+    const byQuestion = Object.fromEntries(
+      item.questions.map((question, index) => {
+        const spoken = answers[index]!.trim();
+        const option = question.options.find(
+          (candidate) => candidate.label.toLowerCase() === spoken.toLowerCase(),
+        );
+        return [question.id, option?.value ?? option?.label ?? spoken];
+      }),
+    );
+    yield* threads.dispatch({
+      type: "runtime-request.respond",
+      threadId: thread.id,
+      commandId: CommandId.make(`voice-call:${yield* random.uuidV4()}`),
+      requestId: request.id,
+      answers: byQuestion,
+    });
+    return { answered: true };
+  });
+
+  const stopThread = Effect.fn("VoiceCalls.stopThread")(function* (
+    projectId: ProjectId,
+    name: string,
+  ) {
+    const thread = yield* findThread(projectId, name);
+    if (thread === null) return noThread(name);
+    const result = yield* threads.interruptThread({
+      projectId,
+      commandId: CommandId.make(`voice-call:${yield* random.uuidV4()}`),
+      threadId: thread.id,
+      reason: "The owner stopped it by phone.",
+    });
+    return result.type === "interrupt_requested"
+      ? { stopping: true }
+      : { error: `"${thread.title}" is not running.` };
+  });
+
+  const dialOwner = Effect.fn("VoiceCalls.dialOwner")(function* (
+    settings: VoiceCallSettings,
+    pending: ReadonlyArray<string>,
+    fallbackText: string | null = null,
+  ) {
+    const opened = yield* openSession(settings, "outbound", pending);
+    if (opened === null) return false;
+    opened.session.fallbackText = fallbackText;
+    const client = yield* telnyx(settings);
+    yield* client
+      .dial({
+        connectionId: settings.telnyxConnectionId,
+        from: settings.telnyxNumber,
+        to: settings.ownerNumber,
+        streamUrl: opened.session.streamUrl,
+        webhookUrl: `${opened.origin}${VOICE_CALL_WEBHOOK_PATH}`,
+        clientState: clientState(opened.session.token),
+        detectMachine: fallbackText !== null,
+      })
+      .pipe(Effect.tapError(() => Effect.sync(() => closeSession(opened.session))));
+    return true;
+  });
+
+  /** A call that reached voicemail or nobody leaves its notice as a text, once. */
+  const textFallback = Effect.fn("VoiceCalls.textFallback")(function* (
+    settings: VoiceCallSettings,
+    session: CallSession,
+  ) {
+    const text = session.fallbackText;
+    session.fallbackText = null;
+    if (text !== null) yield* sendText(settings, text);
+  });
+
+  const receiveText = Effect.fn("VoiceCalls.receiveText")(function* (
+    settings: VoiceCallSettings,
+    payload: unknown,
+  ) {
+    const message = decodeText(payload);
+    if (message._tag === "None") return;
+    // A text cannot carry a PIN, so it is only ever words for the coordinator, never an approval.
+    if (message.value.from.phone_number !== settings.ownerNumber || settings.projectId === null)
+      return;
+    const text = message.value.text?.trim() ?? "";
+    if (text === "") return;
+    const sent = yield* sendMessage({
+      projectId: settings.projectId,
+      to: "",
+      text: pairReply(text),
+      mode: "queue",
+      via: "text",
+      ...(message.value.id === undefined ? {} : { id: `voice-text:${message.value.id}` }),
+    });
+    if ("error" in sent) yield* sendText(settings, `Could not pass that on: ${sent.error}`);
   });
 
   const webhook: VoiceCalls["Service"]["webhook"] = Effect.fn("VoiceCalls.webhook")(
@@ -343,7 +717,14 @@ const make = Effect.gen(function* () {
       if (!signed) return 401;
       const event = decodeWebhook(body);
       if (event._tag === "None") return 200;
-      const { event_type: type, payload } = event.value.data;
+      const { event_type: type, payload: rawPayload } = event.value.data;
+      if (type === "message.received") {
+        yield* receiveText(settings, rawPayload);
+        return 200;
+      }
+      const call = decodeCall(rawPayload);
+      if (call._tag === "None") return 200;
+      const payload = call.value;
       const client = yield* telnyx(settings);
       if (type === "call.initiated" && payload.direction === "incoming") {
         // Caller ID can be spoofed, so a PIN is required too; without one, nobody is answered.
@@ -364,9 +745,17 @@ const make = Effect.gen(function* () {
         );
         return 200;
       }
+      const token = tokenOf(payload.client_state);
+      const session = token === undefined ? undefined : sessions.get(token);
+      if (session === undefined) return 200;
+      if (type === "call.answered") session.answered = true;
+      if (type === "call.machine.detection.ended" && payload.result === "machine") {
+        yield* client.hangup(payload.call_control_id);
+        yield* textFallback(settings, session);
+      }
       if (type === "call.hangup") {
-        const token = tokenOf(payload.client_state);
-        if (token !== undefined) sessions.delete(token);
+        closeSession(session);
+        if (!session.answered) yield* textFallback(settings, session);
       }
       return 200;
     },
@@ -454,19 +843,46 @@ const make = Effect.gen(function* () {
           decodeToolArguments(args || "{}"),
           (): Readonly<Record<string, unknown>> => ({}),
         );
-        if (name === "check_pin") return yield* checkPin(String(input.digits ?? ""));
+        const text = (key: string) => (typeof input[key] === "string" ? input[key] : "");
+        if (name === "check_pin") return yield* checkPin(text("digits"));
         // The model only has these tools after the PIN, but the server decides, not the model.
         if (!session.verified) return { error: "The PIN has not been checked yet." };
         if (name === "hang_up") {
           hangUpAfterSpeaking = true;
           return { ok: true };
         }
-        if (settings.projectId === null) return { error: "No project is set for calls." };
-        if (name === "get_status") return yield* getStatus(settings.projectId);
-        if (name === "read_thread")
-          return yield* readThread(settings.projectId, String(input.thread ?? ""));
-        if (name === "send_to_coordinator")
-          return yield* sendToCoordinator(session, settings.projectId, String(input.request ?? ""));
+        if (name === "text_me") {
+          if (text("text").trim() === "") return { error: "There is nothing to text." };
+          yield* sendText(settings, text("text"));
+          return { sent: true };
+        }
+        const projectId = settings.projectId;
+        if (projectId === null) return { error: "No project is set for calls." };
+        switch (name) {
+          case "get_status":
+            return yield* getStatus(projectId);
+          case "read_thread":
+            return yield* readThread(projectId, text("thread"));
+          case "send_message": {
+            const mode = text("mode");
+            const replyTo = text("replyTo");
+            return yield* sendMessage({
+              projectId,
+              to: replyTo === "" ? text("to") : "",
+              text: replyTo === "" ? text("text") : pairReply(text("text"), replyTo),
+              mode: mode === "steer" || mode === "interrupt" ? mode : "queue",
+              via: session,
+            });
+          }
+          case "answer_question":
+            return yield* answerQuestion(
+              projectId,
+              text("thread"),
+              Array.isArray(input.answers) ? input.answers.map(String) : [],
+            );
+          case "stop_thread":
+            return yield* stopThread(projectId, text("thread"));
+        }
         return { error: `There is no ${name} tool.` };
       });
 
@@ -511,6 +927,7 @@ const make = Effect.gen(function* () {
           case "start": {
             const first = session.callControlId === null;
             session.callControlId = value.start.call_control_id;
+            session.answered = true;
             if (!first) return;
             yield* configure;
             const reports = session.pending.splice(0);
@@ -564,71 +981,88 @@ const make = Effect.gen(function* () {
       effect.pipe(Effect.catchCause((cause) => Effect.logWarning("voice call failed", { cause }))),
   );
 
-  // A report the coordinator answered goes to the owner: on the call they are on, or a new one.
-  const deliverReport = Effect.fn("VoiceCalls.deliverReport")(function* (
-    coordinatorThreadId: ThreadId,
+  // The run a message the owner sent ended; they hear back the way they asked.
+  const deliverReply = Effect.fn("VoiceCalls.deliverReply")(function* (
+    threadId: ThreadId,
     runId: RunId,
-    userMessageId: MessageId,
-  ) {
-    if (!isCoordinatorReport(userMessageId)) return;
-    const settings = yield* config;
-    if (!settings.enabled || settings.projectId === null) return;
-    const coordinator = yield* projections.findThread(coordinatorThreadId);
-    if (coordinator?.coordinator !== true || coordinator.projectId !== settings.projectId) return;
-    const reply = yield* replyOf(coordinatorThreadId, runId);
-    if (reply === null) return;
-    const live = [...sessions.values()].find((session) => session.verified);
-    if (live?.notify)
-      return yield* live.notify(`Report from the coordinator, pass on the gist: ${reply}`);
-    if (live !== undefined) return void live.pending.push(reply);
-    const wake = (yield* projections.getMessagesById(coordinatorThreadId, [userMessageId])).get(
-      userMessageId,
-    );
-    const needsOwner = wake?.notification?.outcome !== "completed";
-    if (settings.callMe === "off" || (settings.callMe === "needs-you" && !needsOwner)) return;
-    if (settings.ownerNumber === "" || settings.telnyxNumber === "") return;
-    yield* dialOwner(settings, [reply, "Anything else?"]);
-  });
-
-  // The coordinator answered something a call sent it; the caller hears it if still on the line.
-  const deliverAnswer = Effect.fn("VoiceCalls.deliverAnswer")(function* (
-    coordinatorThreadId: ThreadId,
-    runId: RunId,
-    userMessageId: MessageId,
     failed: boolean,
   ) {
-    const session = [...sessions.values()].find((candidate) =>
-      candidate.awaiting.has(userMessageId),
-    );
-    if (session === undefined) return;
-    const request = session.awaiting.get(userMessageId)!;
-    session.awaiting.delete(userMessageId);
-    const reply = failed ? null : yield* replyOf(coordinatorThreadId, runId);
+    const key = `${threadId}:${runId}`;
+    const awaited = awaiting.get(key);
+    if (awaited === undefined) return false;
+    awaiting.delete(key);
+    const about = `About "${shortRequest(awaited.request)}"${awaited.threadTitle === null ? "" : ` (${awaited.threadTitle})`}`;
+    const outcome = failed
+      ? `it failed: ${yield* failureOf(threadId, runId)}`
+      : ((yield* replyOf(threadId, runId)) ?? "it finished without a reply.");
+    if (awaited.via === "text") {
+      yield* sendText(yield* config, failed ? `${about}, ${outcome}` : outcome);
+      return true;
+    }
+    const session = awaited.via;
     const note = failed
-      ? `The coordinator failed on "${request}". Tell the owner.`
-      : `The coordinator answered "${request}". Pass on the gist: ${reply ?? "it finished without a reply."}`;
+      ? `${about}, ${outcome} Tell the owner it failed and why.`
+      : `${about}: ${outcome} Pass on the gist, saying what it answers.`;
     if (session.notify) yield* session.notify(note);
     else session.pending.push(note);
+    return true;
   });
 
-  const dialOwner = Effect.fn("VoiceCalls.dialOwner")(function* (
-    settings: VoiceCallSettings,
-    pending: ReadonlyArray<string>,
+  const notifyOwner: VoiceCalls["Service"]["notifyOwner"] = Effect.fn("VoiceCalls.notifyOwner")(
+    function* ({ message, urgency }) {
+      const ref = yield* newRef;
+      const settings = yield* config.pipe(Effect.mapError(toVoiceCallError));
+      if (!settings.enabled) return { channel: "app" as const, ref };
+      const spoken = `Notice ${ref} for the owner, pass it on: ${message} If they answer it, call send_message with replyTo ${ref}.`;
+      const texted = `[${ref}] ${message}`;
+      // Whatever its urgency, a notice reaches an owner already on the line there.
+      const live = liveCall();
+      if (live?.notify) {
+        remember(ref, message);
+        yield* live.notify(spoken);
+        return { channel: "on-call" as const, ref };
+      }
+      const local = DateTime.toParts(
+        DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal()),
+      );
+      const channel = channelFor(urgency, settings, local.hour * 60 + local.minute);
+      if (channel === "app") return { channel, ref };
+      remember(ref, message);
+      if (channel === "call") {
+        const placed = yield* dialOwner(settings, [spoken], texted).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("calling the owner failed; texting instead", { error }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        );
+        if (placed) return { channel, ref };
+      }
+      yield* sendText(settings, texted);
+      return { channel: "text" as const, ref };
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchTags({
+          TelnyxRequestError: (error) => Effect.fail(toVoiceCallError(error)),
+          SettingsSecretUnresolvedError: (error) => Effect.fail(toVoiceCallError(error)),
+        }),
+      ),
+  );
+
+  // A broken coordinator must not go quiet: the server itself tells the owner it failed.
+  const reportCoordinatorFailure = Effect.fn("VoiceCalls.reportCoordinatorFailure")(function* (
+    threadId: ThreadId,
+    runId: RunId,
   ) {
-    const opened = yield* openSession(settings, "outbound", pending);
-    if (opened === null) return false;
-    const client = yield* telnyx(settings);
-    yield* client
-      .dial({
-        connectionId: settings.telnyxConnectionId,
-        from: settings.telnyxNumber,
-        to: settings.ownerNumber,
-        streamUrl: opened.session.streamUrl,
-        webhookUrl: `${opened.origin}${VOICE_CALL_WEBHOOK_PATH}`,
-        clientState: clientState(opened.session.token),
-      })
-      .pipe(Effect.tapError(() => Effect.sync(() => sessions.delete(opened.session.token))));
-    return true;
+    const settings = yield* config;
+    if (!settings.enabled || settings.projectId === null) return;
+    const thread = yield* projections.findThread(threadId);
+    if (thread?.coordinator !== true || thread.projectId !== settings.projectId) return;
+    yield* notifyOwner({
+      message: `Your coordinator failed: ${yield* failureOf(threadId, runId)}`,
+      urgency: "normal",
+    });
   });
 
   const status: VoiceCalls["Service"]["status"] = Effect.gen(function* () {
@@ -678,9 +1112,8 @@ const make = Effect.gen(function* () {
     Effect.catchTags({
       ServerSettingsError: () =>
         Effect.fail(new VoiceCallError({ message: "Could not read the phone call settings." })),
-      TelnyxRequestError: (error) => Effect.fail(new VoiceCallError({ message: error.message })),
-      SettingsSecretUnresolvedError: (error) =>
-        Effect.fail(new VoiceCallError({ message: error.message })),
+      TelnyxRequestError: (error) => Effect.fail(toVoiceCallError(error)),
+      SettingsSecretUnresolvedError: (error) => Effect.fail(toVoiceCallError(error)),
     }),
     Effect.withSpan("VoiceCalls.callMe"),
   );
@@ -689,15 +1122,15 @@ const make = Effect.gen(function* () {
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type !== "run.updated") return Effect.void;
-        const { id, status, userMessageId } = event.payload;
+        const { id, status } = event.payload;
         if (status !== "completed" && status !== "failed") return Effect.void;
-        return Effect.all([
-          deliverAnswer(event.threadId, id, userMessageId, status === "failed"),
-          status === "completed" ? deliverReport(event.threadId, id, userMessageId) : Effect.void,
-        ]).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("passing coordinator news to the owner failed", { cause }),
+        return deliverReply(event.threadId, id, status === "failed").pipe(
+          Effect.flatMap((delivered) =>
+            delivered || status !== "failed"
+              ? Effect.void
+              : reportCoordinatorFailure(event.threadId, id),
           ),
+          Effect.catchCause((cause) => Effect.logWarning("telling the owner failed", { cause })),
         );
       }).pipe(
         Effect.catchCause((cause) =>
@@ -707,7 +1140,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return VoiceCalls.of({ start, webhook, acceptMedia, runMedia, status, callMe });
+  return VoiceCalls.of({ start, webhook, acceptMedia, runMedia, status, callMe, notifyOwner });
 });
 
 export const layer = Layer.effect(VoiceCalls, make);

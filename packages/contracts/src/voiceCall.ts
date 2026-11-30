@@ -24,3 +24,11 @@ export type VoiceCallStatus = typeof VoiceCallStatus.Type;
 export class VoiceCallError extends Schema.TaggedError<VoiceCallError>()("VoiceCallError", {
   message: Schema.String,
 }) {}
+
+/** How soon the owner must hear something: urgent calls, normal texts, low stays in the app. */
+export const OwnerNotifyUrgency = Schema.Literals(["urgent", "normal", "low"]);
+export type OwnerNotifyUrgency = typeof OwnerNotifyUrgency.Type;
+
+/** Where a notice went. `on-call` is the call the owner is already on. */
+export const OwnerNotifyChannel = Schema.Literals(["on-call", "call", "text", "app"]);
+export type OwnerNotifyChannel = typeof OwnerNotifyChannel.Type;

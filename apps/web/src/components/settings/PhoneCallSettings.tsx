@@ -2,11 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
+  type OwnerNotifyCeiling,
   type ProjectId,
   type SettingsSecretValue,
   type VoiceCallRequirement,
   type VoiceCallSettings,
-  type VoiceCallsCallMe,
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
@@ -98,10 +98,10 @@ function PhoneCallSection({
     project: gt("project"),
     "openai-api-key": gt("OpenAI API key"),
   };
-  const callMeLabels: Record<VoiceCallsCallMe, string> = {
-    "needs-you": gt("When something needs me"),
-    always: gt("Whenever a thread reports back"),
-    off: gt("Never"),
+  const ceilingLabels: Record<OwnerNotifyCeiling, string> = {
+    call: gt("Call, text or app"),
+    text: gt("Text or app, never call"),
+    app: gt("Only in the app"),
   };
   const placeCall = async () => {
     const result = await callMe({ environmentId, input: {} });
@@ -127,7 +127,7 @@ function PhoneCallSection({
         serverScoped
         title={gt("Phone calls")}
         description={gt(
-          "Call your Telnyx number to talk to a project's coordinator, and get a call when it needs you. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
+          "Call or text your Telnyx number to talk to a project's coordinator, and hear from it when it needs you. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
           { environment: label },
         )}
         control={
@@ -183,7 +183,7 @@ function PhoneCallSection({
             serverScoped
             title={gt("Your number")}
             description={gt(
-              "The only number answered, and the one called back. Include the country code.",
+              "The only number answered or read, and the one called and texted. Include the country code.",
             )}
             control={
               <DraftInput
@@ -215,26 +215,57 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Call me")}
+            title={gt("Reach me by")}
+            description={gt(
+              "The coordinator calls for urgent news and texts for the rest. This is the loudest it may go.",
+            )}
             control={
               <Select
-                value={calls.callMe}
+                value={calls.notifyCeiling}
                 disabled={disabled}
                 onValueChange={(next) => {
-                  if (next !== null) save({ callMe: next as VoiceCallsCallMe });
+                  if (next !== null) save({ notifyCeiling: next as OwnerNotifyCeiling });
                 }}
               >
-                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Call me")}>
-                  <SelectValue>{(value: VoiceCallsCallMe) => callMeLabels[value]}</SelectValue>
+                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Reach me by")}>
+                  <SelectValue>{(value: OwnerNotifyCeiling) => ceilingLabels[value]}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup alignItemWithTrigger={false}>
-                  {(Object.keys(callMeLabels) as Array<VoiceCallsCallMe>).map((value) => (
+                  {(Object.keys(ceilingLabels) as Array<OwnerNotifyCeiling>).map((value) => (
                     <SelectItem key={value} value={value}>
-                      {callMeLabels[value]}
+                      {ceilingLabels[value]}
                     </SelectItem>
                   ))}
                 </SelectPopup>
               </Select>
+            }
+          />
+          <SettingsRow
+            serverScoped
+            title={gt("Quiet hours")}
+            description={gt(
+              "Between these times, by the clock on {environment}, a call becomes a text. Leave empty for none.",
+              { environment: label },
+            )}
+            control={
+              <div className="flex items-center gap-2">
+                <DraftInput
+                  size="sm"
+                  type="time"
+                  aria-label={gt("Quiet hours start")}
+                  disabled={disabled}
+                  value={calls.quietHoursStart}
+                  onCommit={(quietHoursStart) => save({ quietHoursStart })}
+                />
+                <DraftInput
+                  size="sm"
+                  type="time"
+                  aria-label={gt("Quiet hours end")}
+                  disabled={disabled}
+                  value={calls.quietHoursEnd}
+                  onCommit={(quietHoursEnd) => save({ quietHoursEnd })}
+                />
+              </div>
             }
           />
           <SettingsRow
@@ -364,7 +395,10 @@ function PhoneCallSection({
             }
           >
             <p className="text-xs text-muted-foreground">
-              <T>Paste it as the webhook URL of your Telnyx Call Control application.</T>
+              <T>
+                Paste it as the webhook URL of your Telnyx Call Control application, and of the
+                Messaging Profile your number uses, so you can text the coordinator too.
+              </T>
             </p>
           </SettingsRow>
           <SettingsRow

@@ -28,6 +28,7 @@ const CHILD = ThreadId.make("child");
 const RUN = RunId.make("run-1");
 const FROM_COORDINATOR = MessageId.make("from-coordinator");
 const FROM_OWNER = MessageId.make("from-owner");
+const FOLLOW_UP = MessageId.make("follow-up");
 
 const thread = (
   id: ThreadId,
@@ -87,6 +88,9 @@ const react = (
     readonly coordinator?: OrchestrationV2AppThread;
     readonly childRun?: OrchestrationV2Run;
     readonly coordinatorRuns?: ReadonlyArray<OrchestrationV2Run>;
+    readonly reply?: string;
+    readonly turnItems?: ReadonlyArray<unknown>;
+    readonly resolved?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -98,7 +102,19 @@ const react = (
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>([
       [
         FROM_COORDINATOR,
-        { id: FROM_COORDINATOR, senderThreadId: COORDINATOR } as OrchestrationV2ConversationMessage,
+        {
+          id: FROM_COORDINATOR,
+          senderThreadId: COORDINATOR,
+          text: "Add a CSV export button.",
+        } as OrchestrationV2ConversationMessage,
+      ],
+      [
+        FOLLOW_UP,
+        {
+          id: FOLLOW_UP,
+          senderThreadId: COORDINATOR,
+          text: "Now add a PDF export too.",
+        } as OrchestrationV2ConversationMessage,
       ],
       [FROM_OWNER, { id: FROM_OWNER } as OrchestrationV2ConversationMessage],
     ]);
@@ -107,11 +123,21 @@ const react = (
         Layer.mergeAll(
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             findThread: (id) => Effect.succeed(threads.get(id) ?? null),
-            getThreadRecords: (id) =>
-              Effect.succeed({
-                thread: threads.get(id)!,
-                runs: id === CHILD ? [world.childRun ?? run()] : (world.coordinatorRuns ?? []),
-              } as never),
+            getThreadRecords: (id, _fields, filter) =>
+              Effect.succeed(
+                (filter?.messageRunIds !== undefined
+                  ? {
+                      messages: world.reply === undefined ? [] : [{ text: world.reply }],
+                      turnItems: world.turnItems ?? [],
+                    }
+                  : filter?.runtimeRequestStatuses !== undefined
+                    ? { runtimeRequests: world.resolved ?? [] }
+                    : {
+                        thread: threads.get(id)!,
+                        runs:
+                          id === CHILD ? [world.childRun ?? run()] : (world.coordinatorRuns ?? []),
+                      }) as never,
+              ),
             getMessagesById: (_threadId, ids) =>
               Effect.succeed(
                 new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)!]] : []))),
@@ -148,6 +174,46 @@ describe("CoordinatorReportReactor", () => {
         assert.include(wake.text, "threadId child");
       }
     }),
+  );
+
+  it.effect(
+    "wakes the coordinator with what it said and what the thread said back, each round",
+    () =>
+      Effect.gen(function* () {
+        const [first] = yield* react(runEvent(run()), { reply: "Added it in PR #5." });
+        assert.strictEqual(first?.type, "message.dispatch");
+        if (first?.type !== "message.dispatch") return;
+        assert.include(first.text, 'You said: "Add a CSV export button."');
+        assert.include(first.text, 'It answered: "Added it in PR #5."');
+
+        const second = run({ id: RunId.make("run-2"), ordinal: 2, userMessageId: FOLLOW_UP });
+        const [next] = yield* react(runEvent(second), {
+          childRun: second,
+          reply: "PDF export added to PR #5.",
+          turnItems: [
+            {
+              type: "user_input_request",
+              ordinal: 1,
+              requestId: RuntimeRequestId.make("request-1"),
+              questions: [{ id: "size", question: "Which page size?" }],
+            },
+          ],
+          resolved: [request({ status: "resolved", answers: { size: "A4" } })],
+        });
+        if (next?.type !== "message.dispatch") return assert.fail("no second wake");
+        assert.notStrictEqual(next.messageId, first.messageId);
+        assert.include(next.text, 'You said: "Now add a PDF export too."');
+        assert.include(next.text, "It asked: Which page size? Answered: A4");
+        assert.include(next.text, 'It answered: "PDF export added to PR #5."');
+
+        const failed = run({ status: "failed" });
+        const [failure] = yield* react(runEvent(failed), {
+          childRun: failed,
+          turnItems: [{ type: "error", ordinal: 1, failure: { message: "No workspace folder." } }],
+        });
+        if (failure?.type !== "message.dispatch") return assert.fail("no failure wake");
+        assert.include(failure.text, "It failed: No workspace folder.");
+      }),
   );
 
   it.effect("stays quiet for turns it did not start and for coordinators that are gone", () =>

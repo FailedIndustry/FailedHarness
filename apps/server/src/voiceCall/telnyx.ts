@@ -43,19 +43,28 @@ export function verifyTelnyxSignature(input: {
   }
 }
 
-const CallPayload = Schema.Struct({
+export const TelnyxCallPayload = Schema.Struct({
   call_control_id: Schema.String,
   from: Schema.optional(Schema.String),
   to: Schema.optional(Schema.String),
   direction: Schema.optional(Schema.String),
   client_state: Schema.optional(Schema.NullOr(Schema.String)),
+  /** On `call.machine.detection.ended`: human, machine or not_sure. */
+  result: Schema.optional(Schema.String),
 });
 
-/** The Call Control webhook envelope; T3 Code reads only these fields. */
+/** A `message.received` text; Messaging gives the sender as an object, unlike Call Control. */
+export const TelnyxMessagePayload = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  from: Schema.Struct({ phone_number: Schema.String }),
+  text: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+/** The envelope Call Control and Messaging webhooks share; the payload depends on the event. */
 export const TelnyxWebhook = Schema.Struct({
   data: Schema.Struct({
     event_type: Schema.String,
-    payload: CallPayload,
+    payload: Schema.Unknown,
   }),
 });
 export type TelnyxWebhook = typeof TelnyxWebhook.Type;
@@ -151,6 +160,8 @@ export const makeTelnyxClient = (http: HttpClient.HttpClient, apiKey: string) =>
       readonly streamUrl: string;
       readonly webhookUrl: string;
       readonly clientState: string;
+      /** Report voicemail with `call.machine.detection.ended`, so a notice can go by text instead. */
+      readonly detectMachine?: boolean;
     }) =>
       post("dial", "/calls", {
         connection_id: input.connectionId,
@@ -158,7 +169,11 @@ export const makeTelnyxClient = (http: HttpClient.HttpClient, apiKey: string) =>
         to: input.to,
         webhook_url: input.webhookUrl,
         client_state: input.clientState,
+        ...(input.detectMachine ? { answering_machine_detection: "detect" } : {}),
         ...bidirectionalStream(input.streamUrl),
       }),
+    /** An SMS from a number that belongs to a Messaging Profile. */
+    text: (input: { readonly from: string; readonly to: string; readonly text: string }) =>
+      post("text", "/messages", { from: input.from, to: input.to, text: input.text }),
   };
 };
