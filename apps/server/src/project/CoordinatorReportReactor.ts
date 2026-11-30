@@ -41,6 +41,11 @@ const OWNER_REQUEST_KINDS = new Set([
   "permission",
 ]);
 
+/** Whether a coordinator's message is a report this reactor woke it with. */
+export const isCoordinatorReport = (messageId: MessageId) =>
+  messageId.startsWith("message:coordinator-report:") ||
+  messageId.startsWith("message:coordinator-request:");
+
 const isLive = (thread: OrchestrationV2AppThread) =>
   thread.archivedAt === null && thread.deletedAt === null && thread.settledOverride !== "settled";
 
@@ -58,10 +63,12 @@ const make = Effect.gen(function* () {
     if (thread === null || thread.coordinator === true || thread.lineage.parentThreadId !== null) {
       return null;
     }
-    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
-    const run =
-      runs.find((candidate) => candidate.id === runId) ??
-      runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+    const { runs } = yield* projections.getThreadRecords(
+      threadId,
+      ["runs"],
+      runId === undefined ? { latestRunLimit: 1 } : { runIds: [runId] },
+    );
+    const run = runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     if (run === undefined) return null;
     const messages = yield* projections.getMessagesById(threadId, [run.userMessageId]);
     const senderThreadId = messages.get(run.userMessageId)?.senderThreadId;
@@ -117,7 +124,9 @@ const make = Effect.gen(function* () {
     request: OrchestrationV2RuntimeRequest,
   ) {
     const messageId = requestWakeId(coordinatorId, request);
-    const { runs } = yield* projections.getThreadRecords(coordinatorId, ["runs"]);
+    const { runs } = yield* projections.getThreadRecords(coordinatorId, ["runs"], {
+      runStatuses: ["queued"],
+    });
     const queued = runs.find((run) => run.status === "queued" && run.userMessageId === messageId);
     if (queued === undefined) return;
     yield* engine.dispatch({

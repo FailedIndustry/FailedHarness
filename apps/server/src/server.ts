@@ -59,6 +59,9 @@ import * as SpeechService from "./speech/SpeechService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+import * as SpeechSynthesis from "./speech/SpeechSynthesis.ts";
+import * as VoiceCallHttp from "./voiceCall/http.ts";
+import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -944,7 +947,9 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    VoiceCallHttp.routesLayer,
   ),
+  Layer.effectDiscard(VoiceCalls.VoiceCalls.pipe(Effect.flatMap((calls) => calls.start()))),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
@@ -1003,9 +1008,16 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(
-    SpeechService.layer.pipe(
-      Layer.provide(layerServerSettings),
-      Layer.provide(SpeechModelStore.layer),
+    VoiceCalls.layer.pipe(
+      Layer.provide(SpeechSynthesis.layer.pipe(Layer.provide(ProcessRunner.layer))),
+      Layer.provide(SecretResolver.layer),
+      Layer.provide(ProjectionStoreV2.layer),
+      Layer.provideMerge(
+        SpeechService.layer.pipe(
+          Layer.provide(layerServerSettings),
+          Layer.provide(SpeechModelStore.layer),
+        ),
+      ),
     ),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
