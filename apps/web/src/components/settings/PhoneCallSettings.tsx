@@ -29,15 +29,33 @@ import { useSearchableSetting } from "./settingsSearch";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 
 const NO_PROJECT = "none";
+// OpenAI Realtime's built-in voices; names are the API's own, so they stay untranslated.
+const VOICES = [
+  "marin",
+  "cedar",
+  "alloy",
+  "ash",
+  "ballad",
+  "coral",
+  "echo",
+  "sage",
+  "shimmer",
+  "verse",
+];
 const isSet = (value: SettingsSecretValue) => value !== "";
 
 /** Talking to a project's coordinator over a Telnyx phone number, set up on the hosting server. */
 export function PhoneCallSettings() {
   const { environment, label } = useAccessEnvironment(null);
-  const calls = environment?.serverConfig?.settings.voiceCalls;
-  if (!environment || !calls) return null;
+  const settings = environment?.serverConfig?.settings;
+  if (!environment || !settings) return null;
   return (
-    <PhoneCallSection environmentId={environment.environmentId} label={label ?? ""} calls={calls} />
+    <PhoneCallSection
+      environmentId={environment.environmentId}
+      label={label ?? ""}
+      calls={settings.voiceCalls}
+      openaiKeySet={isSet(settings.cloudSpeechCredentials.openai)}
+    />
   );
 }
 
@@ -45,10 +63,12 @@ function PhoneCallSection({
   environmentId,
   label,
   calls,
+  openaiKeySet,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly calls: VoiceCallSettings;
+  readonly openaiKeySet: boolean;
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
@@ -72,7 +92,7 @@ function PhoneCallSection({
     "owner-number": gt("your number"),
     pin: gt("PIN"),
     project: gt("project"),
-    "speech-model": gt("a speech model (Transcription above)"),
+    "openai-api-key": gt("OpenAI API key"),
   };
   const callMeLabels: Record<VoiceCallsCallMe, string> = {
     "needs-you": gt("When something needs me"),
@@ -94,7 +114,7 @@ function PhoneCallSection({
         serverScoped
         title={gt("Phone calls")}
         description={gt(
-          "Call your Telnyx number to talk to a project's coordinator, and get a call when it needs you. Speech is transcribed and spoken on {environment}; Telnyx only carries the audio.",
+          "Call your Telnyx number to talk to a project's coordinator, and get a call when it needs you. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
           { environment: label },
         )}
         control={
@@ -198,6 +218,47 @@ function PhoneCallSection({
                   {(Object.keys(callMeLabels) as Array<VoiceCallsCallMe>).map((value) => (
                     <SelectItem key={value} value={value}>
                       {callMeLabels[value]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+          <SettingsRow
+            serverScoped
+            title={gt("OpenAI API key")}
+            description={gt(
+              "OpenAI Realtime hears the call and speaks for the coordinator. The same key cloud transcription uses.",
+            )}
+            control={
+              <SecretInput
+                size="sm"
+                aria-label={gt("OpenAI API key")}
+                disabled={disabled}
+                configured={openaiKeySet}
+                value=""
+                onCommit={(openai) => update({ cloudSpeechCredentials: { openai: openai.trim() } })}
+              />
+            }
+          />
+          <SettingsRow
+            serverScoped
+            title={gt("Voice")}
+            control={
+              <Select
+                value={calls.voice}
+                disabled={disabled}
+                onValueChange={(voice) => {
+                  if (voice !== null) save({ voice });
+                }}
+              >
+                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Voice")}>
+                  <SelectValue>{(value: string) => value}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup alignItemWithTrigger={false}>
+                  {VOICES.map((voice) => (
+                    <SelectItem key={voice} value={voice}>
+                      {voice}
                     </SelectItem>
                   ))}
                 </SelectPopup>

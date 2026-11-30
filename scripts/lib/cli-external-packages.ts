@@ -11,8 +11,6 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@ff-labs/",
   "transcribe-cpp",
   "@transcribe-cpp/",
-  // Loads its platform addon package (sherpa-onnx-<platform>) by name at runtime.
-  "sherpa-onnx",
   "koffi",
   "@koromix/",
   "@napi-rs/keyring",

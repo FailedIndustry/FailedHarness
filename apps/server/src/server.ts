@@ -59,8 +59,8 @@ import * as SpeechService from "./speech/SpeechService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
-import * as SpeechSynthesis from "./speech/SpeechSynthesis.ts";
 import * as VoiceCallHttp from "./voiceCall/http.ts";
+import * as VoiceCallRealtime from "./voiceCall/realtime.ts";
 import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -1009,7 +1009,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(
     VoiceCalls.layer.pipe(
-      Layer.provide(SpeechSynthesis.layer.pipe(Layer.provide(ProcessRunner.layer))),
+      Layer.provide(VoiceCallRealtime.layer),
       Layer.provide(SecretResolver.layer),
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(

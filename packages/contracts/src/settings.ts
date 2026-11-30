@@ -1433,9 +1433,8 @@ export const VoiceCallSettings = Schema.Struct({
   callMe: VoiceCallsCallMe.pipe(Schema.withDecodingDefault(Effect.succeed("needs-you" as const))),
   /** Public https origin Telnyx reaches this server at; empty uses the T3 Connect tunnel. */
   publicUrl: voiceCallText,
-  speaker: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
-    Schema.withDecodingDefault(Effect.succeed(0)),
-  ),
+  /** The OpenAI Realtime voice calls are answered in. */
+  voice: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("marin"))),
 });
 export type VoiceCallSettings = typeof VoiceCallSettings.Type;
 
@@ -1969,7 +1968,7 @@ export const ServerSettingsPatch = Schema.Struct({
       pin: Schema.optionalKey(SettingsSecretValue),
       callMe: Schema.optionalKey(VoiceCallsCallMe),
       publicUrl: Schema.optionalKey(TrimmedString),
-      speaker: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      voice: Schema.optionalKey(TrimmedString),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

@@ -10,7 +10,7 @@ export const VoiceCallRequirement = Schema.Literals([
   "owner-number",
   "pin",
   "project",
-  "speech-model",
+  "openai-api-key",
 ]);
 export type VoiceCallRequirement = typeof VoiceCallRequirement.Type;
 

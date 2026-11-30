@@ -60,7 +60,7 @@ export const TelnyxWebhook = Schema.Struct({
 });
 export type TelnyxWebhook = typeof TelnyxWebhook.Type;
 
-/** Frames Telnyx sends on a media socket. Others (connected, mark, error) carry nothing needed. */
+/** Frames Telnyx sends on a media socket. Others (connected, error) carry nothing needed. */
 export const TelnyxMediaFrame = Schema.Union([
   Schema.Struct({
     event: Schema.Literal("start"),
@@ -76,7 +76,11 @@ export const TelnyxMediaFrame = Schema.Union([
   }),
   Schema.Struct({ event: Schema.Literal("stop") }),
   Schema.Struct({
-    event: Schema.Literals(["connected", "mark", "error"]),
+    event: Schema.Literal("mark"),
+    mark: Schema.Struct({ name: Schema.String }),
+  }),
+  Schema.Struct({
+    event: Schema.Literals(["connected", "error"]),
   }),
 ]);
 export type TelnyxMediaFrame = typeof TelnyxMediaFrame.Type;
