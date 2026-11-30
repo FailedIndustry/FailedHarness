@@ -9348,6 +9348,7 @@
   "4eb4fb8bffd1b4fb": "Chaque fois qu'un fil rend compte",
   "d15f079ebaf277ae": "Jamais",
   "9cd397faa2105936": "Appel de {number}",
+  "f876f18b92c19bc0": "Could not place the test call",
   "f92a436fdc2630f8": "Appels téléphoniques",
   "ff8c22949b070578": "Appelez votre numéro Telnyx pour parler au coordinateur d'un projet, et soyez appelé quand il a besoin de vous. Les appels sont pris sur {environment}, avec OpenAI Realtime comme voix.",
   "8b4e0c375c8cc2d6": "Mettre à jour ce serveur",

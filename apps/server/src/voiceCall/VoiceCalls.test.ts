@@ -43,7 +43,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as VoiceCallHttp from "./http.ts";
 import * as Realtime from "./realtime.ts";
-import { verifyTelnyxSignature } from "./telnyx.ts";
+import { makeTelnyxClient, verifyTelnyxSignature } from "./telnyx.ts";
 import * as VoiceCalls from "./VoiceCalls.ts";
 
 const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519");
@@ -263,6 +263,40 @@ const spokenNote = Effect.fn("test.voiceCalls.spokenNote")(function* (queue: Que
   assert.strictEqual(note.type, "conversation.item.create");
   assert.strictEqual((yield* Queue.take(queue)).type, "response.create");
   return (note.item as { content: Array<{ text: string }> }).content[0]!.text;
+});
+
+describe("makeTelnyxClient", () => {
+  it.effect("carries Telnyx's reason for refusing a request into the error", () =>
+    Effect.gen(function* () {
+      const refusing = HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(
+              {
+                errors: [{ code: "10010", detail: "Can not make calls to non-verified numbers." }],
+              },
+              { status: 403 },
+            ),
+          ),
+        ),
+      );
+      const error = yield* Effect.flip(
+        makeTelnyxClient(refusing, "key").dial({
+          connectionId: "connection-1",
+          from: LINE,
+          to: OWNER,
+          streamUrl: "wss://host.example/media",
+          webhookUrl: "https://host.example/webhook",
+          clientState: "",
+        }),
+      );
+      assert.strictEqual(
+        error.message,
+        "Telnyx dial failed (403). Can not make calls to non-verified numbers.",
+      );
+    }),
+  );
 });
 
 describe("verifyTelnyxSignature", () => {

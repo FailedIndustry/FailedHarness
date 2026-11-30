@@ -8,6 +8,10 @@ import {
   type VoiceCallSettings,
   type VoiceCallsCallMe,
 } from "@t3tools/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { CheckIcon, CopyIcon, PhoneOutgoingIcon } from "lucide-react";
@@ -101,11 +105,20 @@ function PhoneCallSection({
   };
   const placeCall = async () => {
     const result = await callMe({ environmentId, input: {} });
-    if (result._tag === "Success")
+    if (result._tag === "Success") {
       toastManager.add({
         type: "success",
         title: gt("Calling {number}", { number: calls.ownerNumber }),
       });
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    toastManager.add({
+      type: "error",
+      title: gt("Could not place the test call"),
+      description: error instanceof Error ? error.message : undefined,
+    });
   };
 
   return (

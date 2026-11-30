@@ -9306,6 +9306,7 @@
   "4eb4fb8bffd1b4fb": "스레드가 보고할 때마다",
   "d15f079ebaf277ae": "사용 안 함",
   "9cd397faa2105936": "{number}에 전화하는 중",
+  "f876f18b92c19bc0": "Could not place the test call",
   "f92a436fdc2630f8": "전화",
   "ff8c22949b070578": "Telnyx 번호로 전화해 프로젝트 코디네이터와 이야기하고, 내가 필요할 때 전화를 받으세요. 전화는 {environment}에서 받으며 음성은 OpenAI Realtime이 맡습니다.",
   "8b4e0c375c8cc2d6": "이 서버 업데이트",

@@ -90,13 +90,23 @@ export class TelnyxRequestError extends Schema.TaggedError<TelnyxRequestError>()
   {
     action: Schema.String,
     status: Schema.optional(Schema.Number),
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return `Telnyx ${this.action} failed${this.status === undefined ? "" : ` (${this.status})`}.`;
+    const status = this.status === undefined ? "" : ` (${this.status})`;
+    return `Telnyx ${this.action} failed${status}.${this.detail === undefined ? "" : ` ${this.detail}`}`;
   }
 }
+
+// Telnyx explains a refusal (an unverified number, a low account level) only in the error body.
+const telnyxErrorDetail = (body: unknown): string | undefined => {
+  if (typeof body !== "object" || body === null || !("errors" in body)) return undefined;
+  const [first] = Array.isArray(body.errors) ? body.errors : [];
+  const detail: unknown = first?.detail ?? first?.title;
+  return typeof detail === "string" && detail !== "" ? detail : undefined;
+};
 
 /** Two-way PCMU audio over the media socket; Telnyx keeps the call's own codec end to end. */
 const bidirectionalStream = (streamUrl: string) => ({
@@ -116,7 +126,13 @@ export const makeTelnyxClient = (http: HttpClient.HttpClient, apiKey: string) =>
       Effect.flatMap((response) =>
         response.status >= 200 && response.status < 300
           ? Effect.void
-          : Effect.fail(new TelnyxRequestError({ action, status: response.status })),
+          : response.json.pipe(
+              Effect.map(telnyxErrorDetail),
+              Effect.orElseSucceed(() => undefined),
+              Effect.flatMap((detail) =>
+                Effect.fail(new TelnyxRequestError({ action, status: response.status, detail })),
+              ),
+            ),
       ),
     );
   const action = (name: string, callControlId: string, body: Record<string, unknown> = {}) =>

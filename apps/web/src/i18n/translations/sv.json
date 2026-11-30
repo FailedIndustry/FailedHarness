@@ -9354,6 +9354,7 @@
   "4eb4fb8bffd1b4fb": "Varje gång en tråd rapporterar",
   "d15f079ebaf277ae": "Aldrig",
   "9cd397faa2105936": "Ringer {number}",
+  "f876f18b92c19bc0": "Could not place the test call",
   "f92a436fdc2630f8": "Telefonsamtal",
   "ff8c22949b070578": "Ring ditt Telnyx-nummer för att prata med ett projekts koordinator, och bli uppringd när den behöver dig. Samtal tas emot på {environment}, med OpenAI Realtime som röst.",
   "8b4e0c375c8cc2d6": "Uppdatera den här servern",

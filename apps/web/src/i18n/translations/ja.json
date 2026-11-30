@@ -9303,6 +9303,7 @@
   "4eb4fb8bffd1b4fb": "スレッドから報告があるたび",
   "d15f079ebaf277ae": "しない",
   "9cd397faa2105936": "{number} に発信中",
+  "f876f18b92c19bc0": "Could not place the test call",
   "f92a436fdc2630f8": "電話",
   "ff8c22949b070578": "Telnyx の番号に電話してプロジェクトのコーディネーターと話し、対応が必要なときは電話を受けられます。通話は {environment} で受け、音声には OpenAI Realtime を使います。",
   "8b4e0c375c8cc2d6": "このサーバーを更新",
