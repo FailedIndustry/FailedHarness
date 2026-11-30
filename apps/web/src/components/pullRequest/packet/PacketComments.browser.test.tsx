@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   reply: vi.fn(),
   start: vi.fn(),
+  prepare: vi.fn(),
 }));
 
 vi.mock("~/assets/assetUrls", () => ({
@@ -46,7 +47,7 @@ vi.mock("~/state/use-atom-command", () => ({
 vi.mock("~/state/sourceControlActions", () => ({
   usePreparePullRequestThreadAction: () => ({
     isAllowed: true,
-    run: async () => AsyncResult.success({ worktreePath: "/worktree", isOnPullRequestHead: true }),
+    run: (input: unknown) => state.prepare(input),
   }),
 }));
 vi.mock("~/state/harness", async () => {
@@ -173,11 +174,15 @@ function setup(threads: ReadonlyArray<ReviewCommentThread>) {
   state.send.mockReset();
   state.reply.mockReset();
   state.start.mockReset();
+  state.prepare.mockReset();
   closeHarnessPlay();
 }
 
 it("starts the selected playable claim as an isolated recording", async () => {
   setup([]);
+  state.prepare.mockResolvedValue(
+    AsyncResult.success({ worktreePath: "/worktree", isOnPullRequestHead: true }),
+  );
   state.start.mockResolvedValue(AsyncResult.success({ id: "session" }));
   const claim = packet.claims[0]!;
   const review = {
@@ -187,13 +192,13 @@ it("starts the selected playable claim as an isolated recording", async () => {
       { ...claim, id: "unplayable", title: "Another claim", evidence: [] },
     ],
   };
-  const view = (head: string) => (
+  await using screen = await render(
     <>
       <PullRequestPacketTab
         environmentId={EnvironmentId.make("env")}
         projectId={ProjectId.make("project")}
         pullRequestUrl="https://github.com/acme/app/pull/1"
-        pullRequestHeadSha={head}
+        pullRequestHeadSha={"c".repeat(40)}
         change={change}
         packet={review}
         scrollerRef={() => {}}
@@ -201,16 +206,18 @@ it("starts the selected playable claim as an isolated recording", async () => {
         onOpenCode={null}
       />
       <HarnessPlayDialogHost />
-    </>
+    </>,
   );
-  await using screen = await render(view("c".repeat(40)));
   const play = screen.getByRole("button", { name: "Play this", exact: true });
-  await expect.element(play).not.toBeInTheDocument();
-  await screen.rerender(view(HEAD));
   expect(await play.all()).toHaveLength(1);
   await play.click();
   const dialog = page.getByRole("dialog", { name: "Bag panel" });
   await expect.element(dialog.getByRole("button", { name: "Start session" })).toBeVisible();
+  expect(state.prepare).toHaveBeenCalledWith({
+    reference: "https://github.com/acme/app/pull/1",
+    mode: "worktree",
+    reviewedHead: HEAD,
+  });
   await expect.element(dialog.getByRole("button", { name: "Recorded" })).not.toBeInTheDocument();
   await expect.element(dialog.getByRole("button", { name: "Isolated" })).not.toBeInTheDocument();
   await dialog.getByRole("button", { name: "Start session" }).click();

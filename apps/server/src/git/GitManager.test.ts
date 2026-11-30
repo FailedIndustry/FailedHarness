@@ -6831,6 +6831,59 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect.each(["checked out locally", "stored locally", "fetched from the PR"])(
+    "prepares the reviewed checkout when its commit is %s",
+    (availability) =>
+      Effect.gen(function* () {
+        const seed = yield* makeTempDir("t3code-git-review-seed-");
+        yield* initRepo(seed);
+        const remote = yield* createBareRemote();
+        yield* runGit(seed, ["remote", "add", "origin", remote]);
+        yield* runGit(seed, ["push", "-u", "origin", "main"]);
+        const repo = yield* makeTempDir("t3code-git-review-");
+        yield* runGit(repo, ["clone", "--branch", "main", "--", remote, "."]);
+
+        yield* runGit(seed, ["checkout", "-b", "review-source"]);
+        yield* runGit(seed, ["commit", "--allow-empty", "-m", "Reviewed commit"]);
+        const reviewedHead = (yield* runGit(seed, ["rev-parse", "HEAD"])).stdout.trim();
+        if (availability !== "fetched from the PR") {
+          yield* runGit(repo, ["fetch", seed, "review-source:refs/heads/review-local"]);
+        }
+        yield* runGit(seed, ["commit", "--allow-empty", "-m", "New head after packet"]);
+        yield* runGit(seed, ["push", "origin", "HEAD:refs/pull/91/head"]);
+        const existing =
+          availability === "checked out locally"
+            ? yield* makeTempDir("t3code-git-reviewed-worktree-")
+            : null;
+        if (existing !== null) {
+          yield* runGit(repo, ["worktree", "add", existing, "review-local"]);
+        }
+        const originalHead = (yield* runGit(repo, ["rev-parse", "HEAD"])).stdout.trim();
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            pullRequest: {
+              number: 91,
+              title: "Review checkout",
+              url: "https://github.com/pingdotgg/codething-mvp/pull/91",
+              baseRefName: "main",
+              headRefName: "feature/pr-safe",
+              state: "open",
+            },
+          },
+        });
+        const input = { cwd: repo, reference: "91", mode: "worktree", reviewedHead } as const;
+        const result = yield* preparePullRequestThread(manager, input);
+        expect(result.isOnPullRequestHead).toBe(true);
+        const checkout = result.worktreePath!;
+        if (existing !== null) {
+          expect(NodeFS.realpathSync(checkout)).toBe(NodeFS.realpathSync(existing));
+        }
+        expect((yield* runGit(checkout, ["rev-parse", "HEAD"])).stdout.trim()).toBe(reviewedHead);
+        expect((yield* runGit(repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(originalHead);
+        expect((yield* preparePullRequestThread(manager, input)).worktreePath).toBe(checkout);
+      }),
+  );
+
   it.effect.each([false, true])(
     "local PR checkout refuses and preserves tracked edits (staged: %s)",
     (staged) =>

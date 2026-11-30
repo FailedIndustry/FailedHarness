@@ -32,7 +32,7 @@ On a thread with its own worktree, or on a pull request whose branch has one, ch
 
 **Stop** ends the session, then T3 Code assembles and stores its packet. A running session shows an indicator on its thread, so you can find it again from anywhere. The mobile app shows the session's state with **Mark** and **Stop**; play the stream from the desktop or web app.
 
-On a pull request's **Packet** tab, **Play this** opens the scenario for that claim. The packet and checkout must match the reviewed revision. Mark a moment during the session to include new evidence when you stop.
+On a pull request's **Packet** tab, **Play this** opens the claim from the commit recorded in the packet, even if the pull request has moved on. T3 Code reuses a checkout of that commit when available. Otherwise it checks out the recorded commit separately so the pull request branch stays where it is. Mark a moment during the session to include new evidence when you stop.
 
 ## Run a playtest
 
