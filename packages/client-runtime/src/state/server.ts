@@ -1528,6 +1528,18 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRunStorageCleanup,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    voiceCallStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:voice-calls:status",
+      tag: WS_METHODS.voiceCallsStatus,
+      // A settings change arrives as new server config, so the checklist follows the form.
+      refreshTrigger: ({ environmentId }) => configValueAtom(environmentId),
+      idleTtlMs: 0,
+    }),
+    voiceCallMe: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:voice-calls:call-me",
+      tag: WS_METHODS.voiceCallsCallMe,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     prepareTriage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:prepare-triage",
       tag: WS_METHODS.serverPrepareTriage,

@@ -622,6 +622,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("mic input audio device order priority preferred")],
   },
   {
+    id: "voice-phone-calls",
+    title: msg("Phone calls"),
+    to: "/settings/voice",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [msg("phone call telephone Telnyx driving car CarPlay coordinator PIN dial")],
+  },
+  {
     id: "dictation-shortcut-mode",
     title: msg("Dictation shortcut"),
     to: "/settings/voice",

@@ -93,7 +93,7 @@ const mediaFrames = (samples: Float32Array) => {
   return frames;
 };
 
-const harness = Effect.fn("test.voiceCalls.harness")(function* () {
+const harness = Effect.fn("test.voiceCalls.harness")(function* (speechReady = true) {
   const telnyxRequests = yield* Queue.unbounded<{ url: string; body: Record<string, unknown> }>();
   const spoken = yield* Queue.unbounded<string>();
   const sent = yield* Queue.unbounded<string>();
@@ -150,6 +150,11 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* () {
     }),
     Layer.mock(SpeechService.SpeechService)({
       transcribe: () => Effect.succeed("Add a CSV export to the invoices table."),
+      status: Effect.succeed(
+        (speechReady
+          ? { supported: true, state: "ready" }
+          : { supported: false, reason: "No model." }) as never,
+      ),
     }),
     Layer.mock(SpeechSynthesis.SpeechSynthesis)({
       speak: (text) =>
@@ -168,8 +173,9 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* () {
   );
   const address = Context.get(context, HttpServer.HttpServer).address as NetAddress.InetAddress;
   const origin = `http://127.0.0.1:${address.port}`;
-  yield* Context.get(context, VoiceCalls.VoiceCalls).start();
-  return { origin, telnyxRequests, spoken, sent, domainEvents };
+  const calls = Context.get(context, VoiceCalls.VoiceCalls);
+  yield* calls.start();
+  return { origin, telnyxRequests, spoken, sent, domainEvents, calls };
 });
 
 const nowSeconds = Clock.currentTimeMillis.pipe(Effect.map((ms) => Math.floor(ms / 1000)));
@@ -294,6 +300,22 @@ describe("VoiceCalls", () => {
         to: OWNER,
         webhook_url: `https://host.example${VoiceCalls.VOICE_CALL_WEBHOOK_PATH}`,
       });
+    }).pipe(Effect.scoped),
+  );
+  it.live("reports what setup still needs and places a test call to the owner", () =>
+    Effect.gen(function* () {
+      const unready = yield* harness(false);
+      assert.deepStrictEqual(yield* unready.calls.status, {
+        webhookUrl: `https://host.example${VoiceCalls.VOICE_CALL_WEBHOOK_PATH}`,
+        missing: ["speech-model"],
+      });
+      assert.include((yield* Effect.flip(unready.calls.callMe)).message, "speech-model");
+
+      const { telnyxRequests, calls } = yield* harness();
+      yield* calls.callMe;
+      const dial = yield* Queue.take(telnyxRequests);
+      assert.isTrue(dial.url.endsWith("/v2/calls"));
+      assert.deepInclude(dial.body, { from: LINE, to: OWNER });
     }).pipe(Effect.scoped),
   );
 });

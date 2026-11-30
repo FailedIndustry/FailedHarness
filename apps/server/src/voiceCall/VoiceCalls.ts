@@ -7,7 +7,10 @@ import {
   type ProjectId,
   type RunId,
   type ThreadId,
+  VoiceCallError,
+  type VoiceCallRequirement,
   type VoiceCallSettings,
+  type VoiceCallStatus,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Clock from "effect/Clock";
@@ -93,6 +96,10 @@ export class VoiceCalls extends Context.Service<
       token: string,
       socket: Socket.Socket,
     ) => Effect.Effect<void, never, Scope.Scope>;
+    /** The webhook URL to give Telnyx and what calls still need before they work. */
+    readonly status: Effect.Effect<VoiceCallStatus>;
+    /** Phones the owner now, so they can check the setup or start talking to the coordinator. */
+    readonly callMe: Effect.Effect<void, VoiceCallError>;
   }
 >()("t3/voiceCall/VoiceCalls") {}
 
@@ -446,8 +453,15 @@ const make = Effect.gen(function* () {
     const needsOwner = wake?.notification?.outcome !== "completed";
     if (settings.callMe === "off" || (settings.callMe === "needs-you" && !needsOwner)) return;
     if (settings.ownerNumber === "" || settings.telnyxNumber === "") return;
-    const opened = yield* openSession(settings, "outbound", [reply, "Anything else?"]);
-    if (opened === null) return;
+    yield* dialOwner(settings, [reply, "Anything else?"]);
+  });
+
+  const dialOwner = Effect.fn("VoiceCalls.dialOwner")(function* (
+    settings: VoiceCallSettings,
+    pending: ReadonlyArray<string>,
+  ) {
+    const opened = yield* openSession(settings, "outbound", pending);
+    if (opened === null) return false;
     const client = yield* telnyx(settings);
     yield* client
       .dial({
@@ -459,7 +473,63 @@ const make = Effect.gen(function* () {
         clientState: clientState(opened.session.token),
       })
       .pipe(Effect.tapError(() => Effect.sync(() => sessions.delete(opened.session.token))));
+    return true;
   });
+
+  const status: VoiceCalls["Service"]["status"] = Effect.gen(function* () {
+    const settings = yield* config.pipe(Effect.orElseSucceed(() => null));
+    if (settings === null) return { webhookUrl: null, missing: [] };
+    const origin = yield* publicOrigin(settings);
+    const speechReady = yield* speech.status.pipe(
+      Effect.map((value) => value.supported && value.state !== "missing-model"),
+      Effect.orElseSucceed(() => false),
+    );
+    const checks: ReadonlyArray<readonly [VoiceCallRequirement, boolean]> = [
+      ["public-address", origin !== null],
+      ["telnyx-api-key", settings.telnyxApiKey !== ""],
+      ["telnyx-public-key", settings.telnyxPublicKey !== ""],
+      ["telnyx-connection", settings.telnyxConnectionId !== ""],
+      ["telnyx-number", settings.telnyxNumber !== ""],
+      ["owner-number", settings.ownerNumber !== ""],
+      ["pin", settings.pin !== ""],
+      ["project", settings.projectId !== null],
+      ["speech-model", speechReady],
+    ];
+    return {
+      webhookUrl: origin === null ? null : `${origin}${VOICE_CALL_WEBHOOK_PATH}`,
+      missing: checks.flatMap(([requirement, met]) => (met ? [] : [requirement])),
+    };
+  }).pipe(Effect.withSpan("VoiceCalls.status"));
+
+  const callMe: VoiceCalls["Service"]["callMe"] = Effect.gen(function* () {
+    const settings = yield* config;
+    const { missing } = yield* status;
+    // A PIN guards only incoming calls; this call goes to the owner's own number.
+    const blocking = missing.filter((requirement) => requirement !== "pin");
+    if (!settings.enabled)
+      return yield* new VoiceCallError({ message: "Turn on phone calls first." });
+    if (blocking.length > 0)
+      return yield* new VoiceCallError({
+        message: `Phone calls still need: ${blocking.join(", ")}.`,
+      });
+    const placed = yield* dialOwner(settings, [
+      "This is your T3 Code line. Calls are working.",
+      "Go ahead, or say goodbye to hang up.",
+    ]);
+    if (!placed)
+      return yield* new VoiceCallError({
+        message: "This server has no public address for Telnyx.",
+      });
+  }).pipe(
+    Effect.catchTags({
+      ServerSettingsError: () =>
+        Effect.fail(new VoiceCallError({ message: "Could not read the phone call settings." })),
+      TelnyxRequestError: (error) => Effect.fail(new VoiceCallError({ message: error.message })),
+      SettingsSecretUnresolvedError: (error) =>
+        Effect.fail(new VoiceCallError({ message: error.message })),
+    }),
+    Effect.withSpan("VoiceCalls.callMe"),
+  );
 
   const start: VoiceCalls["Service"]["start"] = Effect.fn("VoiceCalls.start")(function* () {
     yield* forkParked(
@@ -479,7 +549,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return VoiceCalls.of({ start, webhook, acceptMedia, runMedia });
+  return VoiceCalls.of({ start, webhook, acceptMedia, runMedia, status, callMe });
 });
 
 export const layer = Layer.effect(VoiceCalls, make);
