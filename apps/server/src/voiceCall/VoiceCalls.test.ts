@@ -813,6 +813,47 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("caps calls and texts to the owner per hour, but not what they hear on a call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const { phone } = yield* verifiedCall(h);
+      for (let index = 0; index < 12; index++) {
+        const notice = yield* h.calls.notifyOwner({ message: `Item ${index}`, urgency: "urgent" });
+        assert.strictEqual(notice.channel, "on-call");
+        assert.notProperty(notice, "downgraded");
+        yield* spokenNote(h.toModel);
+      }
+      const closed = new Promise((resolve) =>
+        phone.addEventListener("close", resolve, { once: true }),
+      );
+      phone.send(JSON.stringify({ event: "stop" }));
+      yield* Effect.promise(() => closed);
+
+      for (let index = 0; index < 3; index++) {
+        const notice = yield* h.calls.notifyOwner({
+          message: "Main is broken.",
+          urgency: "urgent",
+        });
+        assert.strictEqual(notice.channel, "call");
+        assert.isTrue((yield* Queue.take(h.telnyxRequests)).url.endsWith("/v2/calls"));
+      }
+      const fourth = yield* h.calls.notifyOwner({ message: "Main is broken.", urgency: "urgent" });
+      assert.strictEqual(fourth.channel, "text");
+      assert.include(fourth.downgraded, "already called 3 times");
+      assert.isTrue((yield* Queue.take(h.telnyxRequests)).url.endsWith("/v2/messages"));
+
+      for (let index = 0; index < 9; index++) {
+        const notice = yield* h.calls.notifyOwner({ message: "FYI", urgency: "normal" });
+        assert.strictEqual(notice.channel, "text");
+        yield* Queue.take(h.telnyxRequests);
+      }
+      const eleventh = yield* h.calls.notifyOwner({ message: "FYI", urgency: "normal" });
+      assert.strictEqual(eleventh.channel, "app");
+      assert.include(eleventh.downgraded, "already texted 10 times");
+      assert.strictEqual(yield* Queue.size(h.telnyxRequests), 0);
+    }).pipe(Effect.scoped),
+  );
+
   it.live("tells the owner when the coordinator's own run fails", () =>
     Effect.gen(function* () {
       const h = yield* harness();

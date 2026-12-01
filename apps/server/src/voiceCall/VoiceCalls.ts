@@ -55,6 +55,11 @@ const READ_THREAD_CHARS = 1_200;
 // Telnyx joins up to ten segments into one text; longer is refused.
 const MAX_TEXT_CHARS = 1_200;
 const MAX_OPEN_NOTICES = 20;
+// A confused or looping coordinator must not be able to ring or text the owner without end.
+const REACH_WINDOW_MS = 60 * 60_000;
+const REACH_LIMIT = { call: 3, text: 10 } as const;
+const MAX_CALL_MS = 30 * 60_000;
+const GOODBYE_GRACE_MS = 30_000;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -258,7 +263,12 @@ export class VoiceCalls extends Context.Service<
       readonly message: string;
       readonly urgency: OwnerNotifyUrgency;
     }) => Effect.Effect<
-      { readonly channel: OwnerNotifyChannel; readonly ref: string },
+      {
+        readonly channel: OwnerNotifyChannel;
+        readonly ref: string;
+        /** Why it went by a quieter channel than asked, when an hourly limit was reached. */
+        readonly downgraded?: string;
+      },
       VoiceCallError
     >;
   }
@@ -300,6 +310,8 @@ const make = Effect.gen(function* () {
   const awaiting = new Map<string, AwaitedReply>();
   /** Notices that reached the owner and have no reply yet, oldest first. */
   const notices: Array<{ readonly ref: string; readonly message: string }> = [];
+  /** When the server rang or texted the owner on its own, within the last hour. */
+  const reached = { call: [] as Array<number>, text: [] as Array<number> };
 
   const newRef = random
     .randomBytes(4)
@@ -308,6 +320,18 @@ const make = Effect.gen(function* () {
         [...bytes].map((byte) => REF_ALPHABET[byte % REF_ALPHABET.length]).join(""),
       ),
     );
+  /** Claims one of the hour's calls or texts, or says the limit is reached. */
+  const takeReach = Effect.fn("VoiceCalls.takeReach")(function* (channel: "call" | "text") {
+    const now = yield* Clock.currentTimeMillis;
+    const times = reached[channel];
+    while (times.length > 0 && times[0]! <= now - REACH_WINDOW_MS) times.shift();
+    if (times.length >= REACH_LIMIT[channel]) return false;
+    times.push(now);
+    return true;
+  });
+  const overLimit = (channel: "call" | "text") =>
+    `The owner was already ${channel === "call" ? "called" : "texted"} ${REACH_LIMIT[channel]} times in the last hour, so this went ${channel === "call" ? "by text" : "to the app only"}.`;
+
   const remember = (ref: string, message: string) => {
     notices.push({ ref, message });
     if (notices.length > MAX_OPEN_NOTICES) notices.shift();
@@ -678,7 +702,7 @@ const make = Effect.gen(function* () {
   ) {
     const text = session.fallbackText;
     session.fallbackText = null;
-    if (text !== null) yield* sendText(settings, text);
+    if (text !== null && (yield* takeReach("text"))) yield* sendText(settings, text);
   });
 
   const receiveText = Effect.fn("VoiceCalls.receiveText")(function* (
@@ -972,7 +996,21 @@ const make = Effect.gen(function* () {
           ),
         );
       });
-      yield* Effect.raceFirst(pump(socket, fromPhone), pump(model, fromModel)).pipe(
+      // Asks for a goodbye at the limit, and hangs up regardless if none comes.
+      const timeLimit = Effect.sleep(MAX_CALL_MS).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            hangUpAfterSpeaking = true;
+            return tell("The call has reached its 30 minute limit. Say a short goodbye now.");
+          }),
+        ),
+        Effect.andThen(Effect.sleep(GOODBYE_GRACE_MS)),
+        Effect.andThen(hangup),
+      );
+      yield* Effect.raceFirst(
+        Effect.raceFirst(pump(socket, fromPhone), pump(model, fromModel)),
+        timeLimit,
+      ).pipe(
         Effect.catchCause((cause) => Effect.logDebug("voice call ended", { cause })),
         Effect.ensuring(Effect.sync(() => (session.notify = null))),
       );
@@ -1027,19 +1065,33 @@ const make = Effect.gen(function* () {
       );
       const channel = channelFor(urgency, settings, local.hour * 60 + local.minute);
       if (channel === "app") return { channel, ref };
-      remember(ref, message);
+      const downgrades: Array<string> = [];
+      const result = (sent: OwnerNotifyChannel) =>
+        downgrades.length === 0
+          ? { channel: sent, ref }
+          : { channel: sent, ref, downgraded: downgrades.join(" ") };
       if (channel === "call") {
-        const placed = yield* dialOwner(settings, [spoken], texted).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("calling the owner failed; texting instead", { error }).pipe(
-              Effect.as(false),
+        if (yield* takeReach("call")) {
+          const placed = yield* dialOwner(settings, [spoken], texted).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("calling the owner failed; texting instead", { error }).pipe(
+                Effect.as(false),
+              ),
             ),
-          ),
-        );
-        if (placed) return { channel, ref };
+          );
+          if (placed) {
+            remember(ref, message);
+            return result("call");
+          }
+        } else downgrades.push(overLimit("call"));
       }
+      if (!(yield* takeReach("text"))) {
+        downgrades.push(overLimit("text"));
+        return result("app");
+      }
+      remember(ref, message);
       yield* sendText(settings, texted);
-      return { channel: "text" as const, ref };
+      return result("text");
     },
     (effect) =>
       effect.pipe(

@@ -8,7 +8,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -20,12 +22,17 @@ import * as ProjectService from "./ProjectService.ts";
 
 const projectId = ProjectId.make("project-1");
 const otherProjectId = ProjectId.make("project-2");
+const projectRoot = "/projects/app";
 const modelSelection = { instanceId: ProviderInstanceId.make("claude"), model: "claude-haiku-5-5" };
 
 interface World {
   readonly threads: Array<ActiveThreadListEntry>;
   readonly launches: Array<ThreadLaunchService.ThreadLaunchInput>;
   readonly dispatched: Array<OrchestrationV2ServerCommand>;
+  /** Worktree folders threads work in; any other thread works at the project root. */
+  readonly worktrees: Map<ThreadId, string>;
+  /** Folders deleted from disk. */
+  readonly missing: Set<string>;
 }
 
 const harness = (world: World) =>
@@ -39,10 +46,21 @@ const harness = (world: World) =>
                 (thread) => input.projectId === undefined || thread.projectId === input.projectId,
               ),
             ),
-          getThreadShell: () => Effect.succeed(null),
+          getThreadShell: (threadId) =>
+            Effect.sync(() => {
+              const thread = world.threads.find((candidate) => candidate.id === threadId);
+              if (thread === undefined) return null;
+              return {
+                projectId: thread.projectId,
+                worktreePath: world.worktrees.get(threadId) ?? null,
+              } as never;
+            }),
           dispatch: (command) =>
             Effect.sync(() => {
               world.dispatched.push(command);
+              if (command.type !== "thread.settle") return {} as never;
+              const index = world.threads.findIndex((thread) => thread.id === command.threadId);
+              world.threads[index] = { ...world.threads[index]!, settledOverride: "settled" };
               return {} as never;
             }),
         }),
@@ -72,16 +90,34 @@ const harness = (world: World) =>
             }),
         }),
         Layer.mock(ProjectService.ProjectService)({
-          getById: (id) => Effect.succeedSome({ id } as never),
+          getById: (id) => Effect.succeedSome({ id, workspaceRoot: projectRoot } as never),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
         ServerSettings.layerTest({ defaultModelSelection: modelSelection }),
         NodeCrypto.layer,
+        FileSystem.layerNoop({
+          stat: (path) =>
+            world.missing.has(path)
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "stat",
+                  }),
+                )
+              : Effect.succeed({ type: "Directory" } as FileSystem.File.Info),
+        }),
       ),
     ),
   );
 
-const makeWorld = (): World => ({ threads: [], launches: [], dispatched: [] });
+const makeWorld = (): World => ({
+  threads: [],
+  launches: [],
+  dispatched: [],
+  worktrees: new Map(),
+  missing: new Set(),
+});
 
 describe("ProjectCoordinator", () => {
   it.effect(
@@ -170,6 +206,47 @@ describe("ProjectCoordinator", () => {
       const opened = yield* coordinator.open({ projectId });
       expect(opened.created).toBe(true);
       expect(opened.threadId).not.toBe(ordinary);
+    }).pipe(Effect.provide(harness(world)));
+  });
+
+  it.effect(
+    "replaces a coordinator whose workspace folder is gone, and keeps a healthy one",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
+        const dead = yield* coordinator.open({ projectId });
+        world.worktrees.set(dead.threadId, "/worktrees/app-old");
+        world.missing.add("/worktrees/app-old");
+
+        const replacement = yield* coordinator.open({ projectId });
+        expect(replacement.created).toBe(true);
+        expect(replacement.threadId).not.toBe(dead.threadId);
+        expect(world.launches.at(-1)).toMatchObject({ workspaceStrategy: { type: "root" } });
+        expect(world.dispatched).toContainEqual(
+          expect.objectContaining({ type: "thread.settle", threadId: dead.threadId }),
+        );
+
+        expect(yield* coordinator.open({ projectId })).toEqual({
+          threadId: replacement.threadId,
+          created: false,
+        });
+        expect(world.launches).toHaveLength(2);
+        expect(world.dispatched.filter((command) => command.type === "thread.settle")).toHaveLength(
+          1,
+        );
+      }).pipe(Effect.provide(harness(world)));
+    },
+  );
+
+  it.effect("says the project's folder is gone instead of making a coordinator there", () => {
+    const world = makeWorld();
+    world.missing.add(projectRoot);
+    return Effect.gen(function* () {
+      const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
+      const error = yield* Effect.flip(coordinator.open({ projectId }));
+      expect(error.reason).toContain(projectRoot);
+      expect(world.launches).toHaveLength(0);
     }).pipe(Effect.provide(harness(world)));
   });
 });
