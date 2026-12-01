@@ -5,10 +5,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  type HarnessSession,
   type HarnessSessionId,
   type ManagedPolicyDocument,
   type TaskFolderError,
   ProjectId,
+  ReviewClaimId,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -16,7 +18,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import { HttpClient, HttpClientResponse } from "effect/http";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -25,7 +26,6 @@ import type * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -34,63 +34,63 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "../workspace/LayoutCommandApprovalWrites.ts";
+import * as HarnessScreen from "./HarnessScreen.ts";
 import * as HarnessService from "./HarnessService.ts";
 
 const projectId = ProjectId.make("project-harness");
 
 /**
- * A harness that answers every verb with the documents the contract names, logs each call with
- * the variables T3 Code set, and keeps its session in the output folder. `FAKE_HARNESS_FAIL`
- * names a verb to fail the way a real harness does.
+ * A harness that answers every verb the way the contract says and logs each call with the
+ * variables T3 Code set. `session run` stays until it is stopped; with `FAKE_HARNESS_HOLD` it
+ * waits for a `ready` file in the session folder first, and a `quit` file ends it on its own.
+ * `FAKE_HARNESS_FAIL` names a verb to fail the way a real harness does.
  */
 const FAKE_HARNESS = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const out = process.env.T3CODE_OUTPUT_PATH;
 const args = process.argv.slice(2);
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("T3CODE_")));
-fs.appendFileSync(process.env.FAKE_HARNESS_LOG ?? path.join(out, "calls.jsonl"), JSON.stringify({ args, env, cwd: process.cwd(), script: __filename }) + "\\n");
-const emit = (value, code = 0) => { process.stdout.write(JSON.stringify(value) + "\\n"); process.exit(code); };
-const sessionFile = path.join(out, "session.json");
-const session = fs.existsSync(sessionFile) ? JSON.parse(fs.readFileSync(sessionFile, "utf8")) : null;
+const named = (k) => k.startsWith("T3CODE_") || k === "DISPLAY" || k === "WAYLAND_DISPLAY";
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => named(k)));
+const log = (what) => fs.appendFileSync(process.env.FAKE_HARNESS_LOG ?? path.join(out, "calls.jsonl"), JSON.stringify({ args: what, env, cwd: process.cwd(), script: __filename }) + "\\n");
+log(args);
+const say = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+const emit = (value, code = 0) => { say(value); process.exit(code); };
 const verb = args[0] === "session" ? "session " + args[1] : args[0];
+const session = process.env.T3CODE_SESSION_PATH;
 if (process.env.FAKE_HARNESS_FAIL === verb) {
   process.stderr.write("progress line\\n");
   emit({ ok: false, error: "fake " + verb + " failure" }, 1);
 }
-const flag = (name) => { const i = args.indexOf(name); return i === -1 ? null : args[i + 1]; };
 switch (verb) {
   case "doctor":
     emit([
       { id: "server", state: "present", detail: "installed" },
-      { id: "selkies", state: "missing", detail: "not installed", fix: "harness/gw setup" },
+      { id: "lua", state: "missing", detail: "not installed", fix: "harness/gw setup" },
     ], 1);
   case "setup":
   case "prepare":
     emit({ ok: true, actions: [] });
-  case "session start": {
-    const net = flag("--net") ?? "isolated";
-    const recorded = args.includes("--record") ? true : args.includes("--no-record") ? false : net === "isolated";
-    const started = { id: "h-1", by: flag("--by"), net, recorded, marks: 0 };
-    fs.writeFileSync(sessionFile, JSON.stringify(started));
-    emit({
-      ok: true, id: "h-1", slot: Number(process.env.T3CODE_SLOT), streamed: args.includes("--streamed"),
-      net, outbound: net === "direct", recorded, recording: recorded ? path.join(out, "session.mkv") : null,
-      attach: { protocol: "selkies", url: "http://100.64.0.1:" + (5900 + Number(process.env.T3CODE_SLOT)) + "/",
-        path: process.env.T3CODE_STREAM_PATH, user: "player", password: "per-session-secret" },
-    });
+  case "session run": {
+    process.on("SIGTERM", () => { log(["<stopped>"]); process.exit(0); });
+    process.stderr.write("cargo: compiling\\n");
+    say({ phase: "Building the client" });
+    let ready = false;
+    setInterval(() => {
+      if (!ready && (!process.env.FAKE_HARNESS_HOLD || fs.existsSync(path.join(session, "ready")))) {
+        ready = true;
+        say({ ready: true });
+      }
+      if (fs.existsSync(path.join(session, "quit"))) process.exit(0);
+    }, 10);
+    break;
   }
-  case "session status":
-    emit({ ok: true, running: session !== null, markCount: session ? session.marks : 0 });
-  case "session stop":
-    if (session === null) emit({ ok: false, error: "this checkout has no session to stop" }, 1);
-    fs.rmSync(sessionFile);
-    emit({ ok: true, id: "h-1", recorded: session.recorded, markCount: session.marks });
-  case "mark":
-    if (session === null || !session.recorded) emit({ ok: false, error: "the session is not recorded" }, 1);
-    session.marks += 1;
-    fs.writeFileSync(sessionFile, JSON.stringify(session));
+  case "mark": {
+    const info = session ? JSON.parse(fs.readFileSync(path.join(session, "session.json"), "utf8")) : null;
+    if (info === null || !info.recorded || info.recordingStartedAt === null) emit({ ok: false, error: "the session is not recorded" }, 1);
+    fs.appendFileSync(path.join(session, "marks.jsonl"), JSON.stringify({ note: args[args.length - 1], atMs: 1200 }) + "\\n");
     emit({ ok: true, note: args[args.length - 1], atMs: 1200 });
+  }
   case "packet":
     emit({ ok: true, packet: path.join(out, "packet", "packet.json"), verdict: "pass" });
   default:
@@ -133,10 +133,40 @@ const fixture = Effect.gen(function* () {
 interface HarnessTestOptions {
   readonly policy?: ManagedPolicyDocument;
   readonly env?: NodeJS.ProcessEnv;
-  readonly processRunner?: Layer.Layer<ProcessRunner.ProcessRunner>;
-  /** The status the stream server's page answers with; 200 unless a test says otherwise. */
-  readonly streamStatus?: () => number;
+  /** Completes when the fake screen should die under a session. */
+  readonly screenFailed?: Effect.Effect<string>;
+  /** Every screen opened, and the session ids of those closed again. */
+  readonly screens?: { readonly opened: Array<string | null>; readonly closed: Array<string> };
 }
+
+const SCREEN_ENV = {
+  DISPLAY: "/run/fake/x11/X0",
+  WAYLAND_DISPLAY: "/run/fake/run/wayland-1",
+  T3CODE_SCREEN_SIZE: "1280x720",
+  T3CODE_SCREENSHOT: "/run/fake/screenshot",
+};
+const RECORDING_STARTED_AT = 1796102191.5;
+
+/** The desktop T3 Code would start, without one: the service's side of it is what is tested. */
+const fakeScreen = (options: HarnessTestOptions) =>
+  Layer.succeed(HarnessScreen.HarnessScreen, {
+    doctor: Effect.succeed([{ id: "t3-desktop", state: "present" }]),
+    setup: Effect.void,
+    open: (input) =>
+      Effect.acquireRelease(
+        Effect.sync(() => options.screens?.opened.push(input.streamPath)),
+        () => Effect.sync(() => options.screens?.closed.push(input.sessionId)),
+      ).pipe(
+        Effect.as({
+          env: SCREEN_ENV,
+          streamSocket: input.streamPath === null ? null : "/run/fake/run/stream.sock",
+          streamReady: Effect.void,
+          record: Effect.succeed(RECORDING_STARTED_AT),
+          failed: options.screenFailed ?? Effect.never,
+          lastScreenshotAt: Effect.succeedNone,
+        }),
+      ),
+  });
 
 const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
   HarnessService.layer.pipe(
@@ -153,20 +183,8 @@ const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
           ),
       }),
     ),
-    Layer.provide(options.processRunner ?? ProcessRunner.layer),
-    Layer.provide(
-      Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              new Response(null, { status: options.streamStatus?.() ?? 200 }),
-            ),
-          ),
-        ),
-      ),
-    ),
+    Layer.provide(ProcessRunner.layer),
+    Layer.provide(fakeScreen(options)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-harness-state-" })),
     Layer.provide(
@@ -184,7 +202,11 @@ const withHarness = <A, E>(
     readonly calls: (
       checkout: string,
     ) => Effect.Effect<ReadonlyArray<Call>, PlatformError.PlatformError>;
-  }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
+  }) => Effect.Effect<
+    A,
+    E,
+    FileSystem.FileSystem | Path.Path | Scope.Scope | ServerConfig.ServerConfig
+  >,
   options?: HarnessTestOptions,
 ) =>
   Effect.gen(function* () {
@@ -228,6 +250,42 @@ interface Call {
 const failureOf = <A, E>(exit: Exit.Exit<A, E>) =>
   Exit.isFailure(exit) ? Option.getOrUndefined(Exit.findErrorOption(exit)) : undefined;
 
+type Harness = HarnessService.HarnessService["Service"];
+
+/** The session once `done` holds; a start answers before its game is up. */
+const until = (
+  harness: Harness,
+  sessionId: HarnessSessionId,
+  done: (session: HarnessSession) => boolean,
+) =>
+  harness.changes.pipe(
+    Stream.map((snapshot) => snapshot.sessions.find((session) => session.id === sessionId)),
+    Stream.filter((session): session is HarnessSession => session !== undefined && done(session)),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
+const play = (harness: Harness, input: Parameters<Harness["start"]>[0]) =>
+  harness
+    .start(input)
+    .pipe(
+      Effect.flatMap((started) =>
+        until(harness, started.id, (now) => now.phase === "running" || now.endedAt !== null),
+      ),
+    );
+
+const sessionFolder = Effect.fn("test.sessionFolder")(function* (session: HarnessSession) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const outputs = path.join(stateDir, "harness", "output");
+  for (const folder of yield* fileSystem.readDirectory(outputs)) {
+    const candidate = path.join(outputs, folder, "sessions", session.id);
+    if (yield* fileSystem.exists(candidate)) return candidate;
+  }
+  return yield* Effect.die(`no folder for session ${session.id}`);
+});
+
 describe("HarnessService", () => {
   it.effect(
     "runs nothing until a person approved the declared path, and asks again when it changes",
@@ -244,11 +302,12 @@ describe("HarnessService", () => {
 
           yield* approve("harness/gw");
           const doctor = yield* harness.doctor({ projectId, projectCommands: "permitted" });
-          // `doctor` exits 1 when something is missing; its rows still count.
+          // `doctor` exits 1 when something is missing; its rows still count, after T3 Code's own.
           expect(doctor.ready).toBe(false);
           expect(doctor.rows.map((row) => [row.id, row.state, row.fix ?? null])).toEqual([
+            ["t3-desktop", "present", null],
             ["server", "present", null],
-            ["selkies", "missing", "harness/gw setup"],
+            ["lua", "missing", "harness/gw setup"],
           ]);
 
           yield* fileSystem.writeFileString(
@@ -321,191 +380,185 @@ describe("HarnessService", () => {
         Effect.gen(function* () {
           yield* approve("harness/gw");
           const [first, second] = checkouts as [string, string];
-          const a = yield* harness.start({
-            projectId,
-            worktreePath: first,
-            by: "agent",
-            projectCommands: "permitted",
-          });
-          const b = yield* harness.start({
-            projectId,
-            worktreePath: second,
-            by: "agent",
-            projectCommands: "permitted",
-          });
+          const start = (worktreePath: string) =>
+            play(harness, { projectId, worktreePath, by: "agent", projectCommands: "permitted" });
+          const a = yield* start(first);
+          const b = yield* start(second);
           expect([a.slot, b.slot]).toEqual([0, 1]);
-          const [startA] = (yield* calls(first)).filter((call) => call.args[0] === "session");
-          const [startB] = (yield* calls(second)).filter((call) => call.args[0] === "session");
-          expect(startA!.cwd).toBe(first);
-          expect(startA!.env).toMatchObject({
+          const [runA] = yield* calls(first);
+          const [runB] = yield* calls(second);
+          expect(runA!.cwd).toBe(first);
+          expect(runA!.env).toMatchObject({
             T3CODE_PROJECT_ROOT: root,
             T3CODE_WORKTREE_PATH: first,
             T3CODE_SLOT: "0",
-            T3CODE_STREAM_PATH: `/api/harness/stream/${a.id}/`,
+            T3CODE_SESSION_PATH: yield* sessionFolder(a),
+            ...SCREEN_ENV,
           });
-          expect(startA!.env.T3CODE_CACHE_PATH).toBe(startB!.env.T3CODE_CACHE_PATH);
-          expect(startA!.env.T3CODE_OUTPUT_PATH).not.toBe(startB!.env.T3CODE_OUTPUT_PATH);
+          expect(runA!.env.T3CODE_CACHE_PATH).toBe(runB!.env.T3CODE_CACHE_PATH);
+          expect(runA!.env.T3CODE_OUTPUT_PATH).not.toBe(runB!.env.T3CODE_OUTPUT_PATH);
 
           // A removed checkout stops its session and frees its slot for the next one.
           yield* harness.releaseCheckout(first);
-          expect((yield* calls(first)).map((call) => call.args.join(" "))).toEqual([]);
+          expect((yield* harness.snapshot).sessions.map((session) => session.id)).toEqual([b.id]);
           const fileSystem = yield* FileSystem.FileSystem;
-          expect(yield* fileSystem.exists(startA!.env.T3CODE_OUTPUT_PATH!)).toBe(false);
-          const again = yield* harness.start({
-            projectId,
-            worktreePath: root,
-            by: "agent",
-            projectCommands: "permitted",
-          });
-          expect(again.slot).toBe(0);
+          expect(yield* fileSystem.exists(runA!.env.T3CODE_OUTPUT_PATH!)).toBe(false);
+          expect((yield* start(root)).slot).toBe(0);
         }),
       ),
   );
 
   it.effect(
-    "starts a session without preparing again, marks only a recorded one, and stops it",
-    () =>
-      withHarness(({ fixture: { checkouts }, harness, approve, calls }) =>
-        Effect.gen(function* () {
-          yield* approve("harness/gw");
-          const [checkout] = checkouts as [string];
-          const person = yield* harness.start({
-            projectId,
-            worktreePath: checkout,
-            by: "person",
-            net: "direct",
-            projectCommands: "permitted",
-          });
-          expect(person).toMatchObject({
-            phase: "running",
-            by: "person",
-            net: "direct",
-            outbound: true,
-            streamed: true,
-            viewable: true,
-            recorded: false,
-          });
-          expect((yield* calls(checkout)).map((call) => call.args.join(" "))).toEqual([
-            "session start --by person --streamed --net direct --no-record",
-          ]);
-
-          const twice = yield* harness
-            .start({
+    "runs the game on T3 Code's desktop, takes marks only on a recording, and stops it",
+    () => {
+      const screens = { opened: [] as Array<string | null>, closed: [] as Array<string> };
+      return withHarness(
+        ({ fixture: { checkouts }, harness, approve, calls }) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            yield* approve("harness/gw");
+            const [checkout] = checkouts as [string];
+            const person = yield* play(harness, {
               projectId,
               worktreePath: checkout,
               by: "person",
+              net: "direct",
               projectCommands: "permitted",
-            })
-            .pipe(Effect.exit);
-          expect(failureOf(twice)).toMatchObject({ reason: "session-running" });
+            });
+            expect(person).toMatchObject({
+              phase: "running",
+              by: "person",
+              net: "direct",
+              outbound: true,
+              streamed: true,
+              viewable: true,
+              recorded: false,
+              recording: null,
+            });
+            expect(person.progress).toBeUndefined();
+            expect(screens.opened).toEqual([`/api/harness/stream/${person.id}/`]);
+            expect((yield* calls(checkout)).map((call) => call.args.join(" "))).toEqual([
+              "session run --by person --net direct",
+            ]);
 
-          const unrecorded = yield* harness
-            .mark({ sessionId: person.id, note: "flicker" })
-            .pipe(Effect.exit);
-          expect(failureOf(unrecorded)?.detail).toContain("the session is not recorded");
+            const twice = yield* harness
+              .start({
+                projectId,
+                worktreePath: checkout,
+                by: "person",
+                projectCommands: "permitted",
+              })
+              .pipe(Effect.exit);
+            expect(failureOf(twice)).toMatchObject({ reason: "session-running" });
 
-          const stopped = yield* harness.stop({ sessionId: person.id });
-          expect(stopped).toMatchObject({ phase: "stopped", viewable: false });
-          expect(stopped.endedAt).not.toBeNull();
+            const unrecorded = yield* harness
+              .mark({ sessionId: person.id, note: "flicker" })
+              .pipe(Effect.exit);
+            expect(failureOf(unrecorded)?.detail).toContain("the session is not recorded");
 
-          const agent = yield* harness.start({
-            projectId,
-            worktreePath: checkout,
-            by: "agent",
-            projectCommands: "permitted",
-          });
-          expect(agent).toMatchObject({
-            net: "isolated",
-            outbound: false,
-            streamed: false,
-            recorded: true,
-          });
-          const marked = yield* harness.mark({
-            sessionId: agent.id,
-            note: "-starts with a dash",
-            lastSeconds: 10,
-          });
-          expect(marked.markCount).toBe(1);
-          expect((yield* calls(checkout)).at(-1)!.args).toEqual([
-            "mark",
-            "--last",
-            "10",
-            "--",
-            "-starts with a dash",
-          ]);
-          const final = yield* harness.stop({ sessionId: agent.id });
-          expect(final).toMatchObject({ phase: "stopped", markCount: 1 });
-          expect((yield* harness.snapshot).sessions.map((session) => session.phase)).toEqual([
-            "stopped",
-          ]);
-        }),
-      ),
+            const stopped = yield* harness.stop({ sessionId: person.id });
+            expect(stopped).toMatchObject({ phase: "stopped", viewable: false, error: null });
+            expect(stopped.endedAt).not.toBeNull();
+            expect(screens.closed).toEqual([person.id]);
+            // The run was told to stop and did, before its desktop went.
+            expect((yield* calls(checkout)).at(-1)!.args).toEqual(["<stopped>"]);
+
+            const agent = yield* play(harness, {
+              projectId,
+              worktreePath: checkout,
+              by: "agent",
+              projectCommands: "permitted",
+            });
+            const folder = yield* sessionFolder(agent);
+            expect(agent).toMatchObject({
+              net: "isolated",
+              outbound: false,
+              streamed: false,
+              viewable: false,
+              recorded: true,
+              recording: path.join(folder, "recording.mkv"),
+            });
+            expect(screens.opened.at(-1)).toBeNull();
+            const readFile = Effect.map(
+              fileSystem.readFileString(path.join(folder, "session.json")),
+              (text) => JSON.parse(text) as Record<string, unknown>,
+            );
+            expect(yield* readFile).toMatchObject({
+              id: agent.id,
+              by: "agent",
+              net: "isolated",
+              claim: null,
+              recorded: true,
+              recording: "recording.mkv",
+              recordingStartedAt: RECORDING_STARTED_AT,
+              endedAt: null,
+            });
+            const marked = yield* harness.mark({
+              sessionId: agent.id,
+              note: "-starts with a dash",
+              lastSeconds: 10,
+            });
+            expect(marked.markCount).toBe(1);
+            const markCall = (yield* calls(checkout)).at(-1)!;
+            expect(markCall.args).toEqual(["mark", "--last", "10", "--", "-starts with a dash"]);
+            expect(markCall.env).toMatchObject({ T3CODE_SESSION_PATH: folder, ...SCREEN_ENV });
+            expect(Option.getOrThrow(yield* harness.commandEnv(agent.id))).toMatchObject({
+              T3CODE_SESSION_PATH: folder,
+              ...SCREEN_ENV,
+            });
+
+            // An agent marks with the harness's own command too; looking at the session counts it.
+            yield* fileSystem.writeFileString(
+              path.join(folder, "marks.jsonl"),
+              '{"note":"a"}\n{"note":"b"}\n{"note":"c"}\n',
+            );
+            yield* harness.touch(agent.id);
+            expect((yield* harness.snapshot).sessions[0]!.markCount).toBe(3);
+
+            const final = yield* harness.stop({ sessionId: agent.id });
+            expect(final).toMatchObject({ phase: "stopped", markCount: 3 });
+            expect(yield* readFile).toMatchObject({ recorded: true, error: null });
+            expect((yield* readFile).endedAt).toBe(final.endedAt);
+            expect((yield* harness.snapshot).sessions.map((session) => session.phase)).toEqual([
+              "stopped",
+            ]);
+            expect(Option.isNone(yield* harness.commandEnv(agent.id))).toBe(true);
+          }),
+        { screens },
+      );
+    },
   );
 
   it.effect(
-    "records a direct session when asked, and a recorded session takes marks whatever its network",
+    "shows what a starting session is doing, and lets a viewer in only once the game is up",
     () =>
-      withHarness(({ fixture: { checkouts }, harness, approve, calls }) =>
-        Effect.gen(function* () {
-          yield* approve("harness/gw");
-          const [checkout] = checkouts as [string];
-          const session = yield* harness.start({
-            projectId,
-            worktreePath: checkout,
-            by: "person",
-            net: "direct",
-            record: true,
-            projectCommands: "permitted",
-          });
-          expect(session).toMatchObject({ net: "direct", outbound: true, recorded: true });
-          expect((yield* calls(checkout)).at(-1)!.args).toContain("--record");
-          const marked = yield* harness.mark({ sessionId: session.id, note: "vendor flicker" });
-          expect(marked.markCount).toBe(1);
-        }),
-      ),
-  );
-
-  it.effect("opens the claim's viewer before session start returns", () =>
-    Effect.gen(function* () {
-      const launching = yield* Deferred.make<ReadonlyArray<string>>();
-      const ready = yield* Deferred.make<void>();
-      let streamStatus = 502;
-      const head = "a".repeat(40);
-      const output = (stdout: string): ProcessRunner.ProcessRunOutput => ({
-        stdout,
-        code: ChildProcessSpawner.ExitCode(0),
-        stderr: "",
-        timedOut: false,
-        stdoutTruncated: false,
-        stderrTruncated: false,
-        stdoutInvalidUtf8: false,
-        stderrInvalidUtf8: false,
-      });
-      const processRunner = Layer.succeed(ProcessRunner.ProcessRunner, {
-        run: ({ command, args, env }) => {
-          if (command === "git") return Effect.succeed(output(head));
-          const attach = { path: env?.T3CODE_STREAM_PATH, port: 5990 };
-          if (args[1] === "start") {
-            return Deferred.succeed(launching, args).pipe(
-              Effect.andThen(Deferred.await(ready)),
-              Effect.as(output(JSON.stringify({ attach }))),
-            );
-          }
-          if (args[1] === "status") {
-            return Effect.succeed(output(JSON.stringify({ running: true, attach })));
-          }
-          return Effect.succeed(output("{}"));
-        },
-      });
-
-      yield* withHarness(
-        ({ fixture: { root }, harness, approve }) =>
+      withHarness(
+        ({ fixture: { root }, harness, approve, calls }) =>
           Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
             yield* approve("harness/gw");
+            const git = (...args: ReadonlyArray<string>) =>
+              NodeChildProcess.execFileSync("git", ["-C", root, ...args], {
+                encoding: "utf8",
+              }).trim();
+            git("init", "-q");
+            git(
+              "-c",
+              "user.name=t",
+              "-c",
+              "user.email=t@t",
+              "commit",
+              "-q",
+              "--allow-empty",
+              "-m",
+              "c",
+            );
             const input = {
               projectId,
               worktreePath: root,
-              claim: { id: "trade-in-world", head },
+              claim: { id: ReviewClaimId.make("trade-in-world"), head: git("rev-parse", "HEAD") },
               by: "person",
               projectCommands: "permitted",
             } as const;
@@ -513,103 +566,100 @@ describe("HarnessService", () => {
               .start({ ...input, claim: { ...input.claim, head: "b".repeat(40) } })
               .pipe(Effect.exit);
             expect(failureOf(wrongRevision)?.reason).toBe("wrong-revision");
-            const start = yield* harness.start(input).pipe(Effect.forkChild);
-            expect(yield* Deferred.await(launching)).toEqual([
-              "session",
-              "start",
-              "--by",
-              "person",
-              "--claim",
-              "trade-in-world",
-              "--streamed",
-              "--net",
-              "direct",
-              "--no-record",
-            ]);
-            yield* TestClock.adjust("1 second");
-            // Named but not answering yet: no viewer may be sent to the proxy's error page.
-            expect((yield* harness.snapshot).sessions[0]).toMatchObject({
+
+            const started = yield* harness.start(input);
+            expect(started).toMatchObject({ phase: "starting", claimId: "trade-in-world" });
+            const building = yield* until(
+              harness,
+              started.id,
+              (session) => session.progress === "Building the client",
+            );
+            expect(building).toMatchObject({
               phase: "starting",
+              progress: "Building the client",
               viewable: false,
             });
-            streamStatus = 200;
-            yield* TestClock.adjust("1 second");
-            const viewable = yield* harness.changes.pipe(
-              Stream.flatMap((snapshot) => Stream.fromIterable(snapshot.sessions)),
-              Stream.filter((session) => session.viewable),
-              Stream.runHead,
+            expect((yield* calls(root))[0]!.args.join(" ")).toBe(
+              "session run --by person --net direct --claim trade-in-world",
             );
-            const session = Option.getOrThrow(viewable);
-            expect(session).toMatchObject({ phase: "starting", claimId: "trade-in-world" });
+            const early = yield* harness
+              .viewer({ sessionId: started.id, invalidated: Effect.never })
+              .pipe(Effect.exit);
+            expect(failureOf(early)).toMatchObject({ reason: "not-streamed" });
+
+            yield* fileSystem.writeFileString(
+              path.join(yield* sessionFolder(started), "ready"),
+              "",
+            );
+            const session = yield* until(harness, started.id, (now) => now.phase === "running");
+            expect(session).toMatchObject({ viewable: true });
+            expect(session.progress).toBeUndefined();
             const viewer = yield* harness.viewer({
               sessionId: session.id,
               invalidated: Effect.never,
             });
-            const token = viewer.path.split("/").at(-2)!;
-            expect(Option.getOrThrow(yield* harness.streamTarget(session.id, token)).origin).toBe(
-              "http://127.0.0.1:5990",
+            const [, , , , sessionId, token] = viewer.path.split("/");
+            expect(sessionId).toBe(session.id);
+            expect(
+              Option.getOrThrow(yield* harness.streamTarget(session.id, token!)),
+            ).toMatchObject({
+              socketPath: "/run/fake/run/stream.sock",
+              basePath: `/api/harness/stream/${session.id}/`,
+            });
+            expect(Option.isNone(yield* harness.streamTarget(session.id, "f".repeat(64)))).toBe(
+              true,
             );
-            yield* Deferred.succeed(ready, undefined);
-            expect(yield* Fiber.join(start)).toMatchObject({ phase: "running", viewable: true });
-            expect(Option.isSome(yield* harness.streamTarget(session.id, token))).toBe(true);
+
+            yield* harness.stop({ sessionId: session.id });
+            expect(Option.isNone(yield* harness.streamTarget(session.id, token!))).toBe(true);
+            const ended = yield* harness
+              .viewer({ sessionId: session.id, invalidated: Effect.never })
+              .pipe(Effect.exit);
+            expect(failureOf(ended)).toMatchObject({ reason: "not-streamed" });
           }),
-        { processRunner, streamStatus: () => streamStatus },
-      );
-    }),
+        { env: { FAKE_HARNESS_HOLD: "1" } },
+      ),
   );
 
-  it.effect("plays a claim's old commit with the project checkout's harness", () =>
-    withHarness(({ fixture: { root, checkouts }, harness, approve, calls }) =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        yield* approve("harness/gw");
-        const [checkout] = checkouts as [string];
-        const git = (...args: ReadonlyArray<string>) =>
-          NodeChildProcess.execFileSync("git", ["-C", checkout, ...args], {
-            encoding: "utf8",
-          }).trim();
-        git("init", "-q");
-        git(
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@t",
-          "commit",
-          "-q",
-          "--allow-empty",
-          "-m",
-          "claim",
-        );
-        const session = yield* harness.start({
-          projectId,
-          worktreePath: checkout,
-          claim: { id: "trade-in-world", head: git("rev-parse", "HEAD") },
-          by: "person",
-          projectCommands: "permitted",
-        });
-        const [started] = yield* calls(checkout);
-        expect(started!.script).toBe(path.join(root, "harness", "gw"));
-        expect(started!.env.T3CODE_WORKTREE_PATH).toBe(checkout);
+  it.effect(
+    "plays every checkout with the project folder's harness, and a checkout's own only when that declares none",
+    () =>
+      withHarness(({ fixture: { root, checkouts }, harness, approve, calls }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* approve("harness/gw");
+          const [checkout, other] = checkouts as [string, string];
+          const session = yield* play(harness, {
+            projectId,
+            worktreePath: checkout,
+            by: "agent",
+            projectCommands: "permitted",
+          });
+          yield* harness.stop({ sessionId: session.id });
+          yield* harness.packet({
+            projectId,
+            worktreePath: checkout,
+            projectCommands: "permitted",
+          });
+          const made = yield* calls(checkout);
+          expect(made.map((call) => call.args[0])).toEqual(["session", "<stopped>", "packet"]);
+          for (const call of made) {
+            expect(call.script).toBe(path.join(root, "harness", "gw"));
+            expect(call.cwd).toBe(checkout);
+            expect(call.env.T3CODE_WORKTREE_PATH).toBe(checkout);
+          }
 
-        yield* harness.stop({ sessionId: session.id });
-        yield* harness.packet({ projectId, worktreePath: checkout, projectCommands: "permitted" });
-        expect((yield* calls(checkout)).map((call) => [call.args[0], call.script])).toEqual([
-          ["session", path.join(root, "harness", "gw")],
-          ["session", path.join(root, "harness", "gw")],
-          ["packet", path.join(root, "harness", "gw")],
-        ]);
-
-        // A branch played as itself keeps its own harness.
-        const [, other] = checkouts as [string, string];
-        yield* harness.start({
-          projectId,
-          worktreePath: other,
-          by: "agent",
-          projectCommands: "permitted",
-        });
-        expect((yield* calls(other))[0]!.script).toBe(path.join(other, "harness", "gw"));
-      }),
-    ),
+          yield* fileSystem.remove(path.join(root, T3_PROJECT_FILE_NAME));
+          yield* play(harness, {
+            projectId,
+            worktreePath: other,
+            by: "agent",
+            projectCommands: "permitted",
+          });
+          expect((yield* calls(other))[0]!.script).toBe(path.join(other, "harness", "gw"));
+        }),
+      ),
   );
 
   it.effect(
@@ -634,7 +684,7 @@ describe("HarnessService", () => {
 
           const reset = yield* harness.setCachePath({ projectId, cachePath: null });
           expect(reset.cachePath).toBeNull();
-          yield* harness.start({
+          yield* play(harness, {
             projectId,
             worktreePath: checkout,
             by: "agent",
@@ -647,65 +697,130 @@ describe("HarnessService", () => {
       ),
   );
 
-  it.effect("records a failed start with the harness's own error, and a retry starts again", () =>
-    withHarness(
-      ({ fixture: { checkouts }, harness, approve }) =>
+  it.effect(
+    "records a failed run with the harness's own reason, closes its desktop, and a retry starts again",
+    () => {
+      const screens = { opened: [] as Array<string | null>, closed: [] as Array<string> };
+      return withHarness(
+        ({ fixture: { checkouts }, harness, approve }) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            yield* approve("harness/gw");
+            const [checkout] = checkouts as [string];
+            const input = {
+              projectId,
+              worktreePath: checkout,
+              by: "agent",
+              projectCommands: "permitted",
+            } as const;
+            const failed = yield* play(harness, input);
+            expect(failed).toMatchObject({ phase: "failed", recorded: false, viewable: false });
+            expect(failed.error).toBe(
+              "The harness's session run failed (exit 1): fake session run failure",
+            );
+            expect(screens.closed).toEqual([failed.id]);
+            const folder = yield* sessionFolder(failed);
+            expect(
+              JSON.parse(yield* fileSystem.readFileString(path.join(folder, "session.json"))),
+            ).toMatchObject({ recorded: false, recording: null, error: failed.error });
+            // Both of its streams are kept for whoever reads why.
+            const log = yield* fileSystem.readFileString(path.join(folder, "run.log"));
+            expect(log).toContain("progress line");
+            expect(log).toContain("fake session run failure");
+
+            expect((yield* play(harness, input)).id).not.toBe(failed.id);
+            expect((yield* harness.snapshot).sessions).toHaveLength(1);
+          }),
+        { env: { FAKE_HARNESS_FAIL: "session run" }, screens },
+      );
+    },
+  );
+
+  it.effect("ends the session when its game quits, and fails it when its desktop dies", () =>
+    Effect.gen(function* () {
+      yield* withHarness(({ fixture: { checkouts }, harness, approve }) =>
         Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
           yield* approve("harness/gw");
-          const [checkout] = checkouts as [string];
-          const failed = yield* harness
-            .start({ projectId, worktreePath: checkout, by: "agent", projectCommands: "permitted" })
-            .pipe(Effect.exit);
-          expect(failureOf(failed)?.detail).toContain("fake session start failure");
-          const [session] = (yield* harness.snapshot).sessions;
-          expect(session).toMatchObject({ phase: "failed" });
-          expect(session!.error).toContain("fake session start failure");
+          const session = yield* play(harness, {
+            projectId,
+            worktreePath: checkouts[0]!,
+            by: "agent",
+            projectCommands: "permitted",
+          });
+          yield* fileSystem.writeFileString(path.join(yield* sessionFolder(session), "quit"), "");
+          const ended = yield* until(harness, session.id, (now) => now.endedAt !== null);
+          expect(ended).toMatchObject({
+            phase: "stopped",
+            error: "The session ended on its own.",
+            recorded: true,
+          });
         }),
-      { env: { FAKE_HARNESS_FAIL: "session start" } },
+      );
+      const screenFailed = yield* Deferred.make<string>();
+      yield* withHarness(
+        ({ fixture: { checkouts }, harness, approve, calls }) =>
+          Effect.gen(function* () {
+            yield* approve("harness/gw");
+            const session = yield* play(harness, {
+              projectId,
+              worktreePath: checkouts[0]!,
+              by: "person",
+              projectCommands: "permitted",
+            });
+            yield* Deferred.succeed(screenFailed, "the recorder exited; see recorder.log");
+            const ended = yield* until(harness, session.id, (now) => now.endedAt !== null);
+            expect(ended.phase).toBe("failed");
+            expect(ended.error).toContain("the recorder exited; see recorder.log");
+            expect((yield* calls(checkouts[0]!)).at(-1)!.args).toEqual(["<stopped>"]);
+          }),
+        { screenFailed: Deferred.await(screenFailed) },
+      );
+    }),
+  );
+
+  it.effect("stops a session nobody watches, and keeps one that is being watched", () =>
+    withHarness(({ fixture: { checkouts }, harness, approve }) =>
+      Effect.gen(function* () {
+        yield* approve("harness/gw");
+        const [first, second] = checkouts as [string, string];
+        const start = (worktreePath: string) =>
+          play(harness, { projectId, worktreePath, by: "person", projectCommands: "permitted" });
+        const watched = yield* start(first);
+        const left = yield* start(second);
+        const viewer = yield* harness.viewer({ sessionId: watched.id, invalidated: Effect.never });
+        const target = Option.getOrThrow(
+          yield* harness.streamTarget(watched.id, viewer.path.split("/")[5]!),
+        );
+        const connection = yield* target.watching(Effect.never).pipe(Effect.forkChild);
+
+        yield* TestClock.adjust("11 minutes");
+        const ended = yield* until(harness, left.id, (now) => now.endedAt !== null);
+        expect(ended).toMatchObject({
+          phase: "stopped",
+          error: "Stopped because nobody was watching it.",
+        });
+        expect((yield* harness.snapshot).sessions.find((s) => s.id === watched.id)!.phase).toBe(
+          "running",
+        );
+
+        // The time it has to be picked up again is counted from when the viewer left.
+        yield* Fiber.interrupt(connection);
+        yield* TestClock.adjust("9 minutes");
+        expect((yield* harness.snapshot).sessions.find((s) => s.id === watched.id)!.phase).toBe(
+          "running",
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* until(harness, watched.id, (now) => now.endedAt !== null);
+      }),
     ),
   );
 
-  it.effect(
-    "gives a viewer the session's fixed stream target with its login, until the session stops",
-    () =>
-      withHarness(({ fixture: { checkouts }, harness, approve }) =>
-        Effect.gen(function* () {
-          yield* approve("harness/gw");
-          const [checkout] = checkouts as [string];
-          const session = yield* harness.start({
-            projectId,
-            worktreePath: checkout,
-            by: "person",
-            projectCommands: "permitted",
-          });
-          const { path } = yield* harness.viewer({
-            sessionId: session.id,
-            invalidated: Effect.never,
-          });
-          const [, , , , sessionId, token] = path.split("/");
-          expect(sessionId).toBe(session.id);
-          const target = yield* harness.streamTarget(sessionId!, token!);
-          expect(Option.getOrThrow(target)).toMatchObject({
-            origin: `http://127.0.0.1:${5900 + session.slot}`,
-            basePath: `/api/harness/stream/${session.id}/`,
-            authorization: `Basic ${btoa("player:per-session-secret")}`,
-          });
-          expect(Option.isNone(yield* harness.streamTarget(sessionId!, "f".repeat(64)))).toBe(true);
-          // The password never reaches a client.
-          expect(JSON.stringify(yield* harness.snapshot)).not.toContain("per-session-secret");
-
-          yield* harness.stop({ sessionId: session.id });
-          expect(Option.isNone(yield* harness.streamTarget(sessionId!, token!))).toBe(true);
-          const ended = yield* harness
-            .viewer({ sessionId: session.id as HarnessSessionId, invalidated: Effect.never })
-            .pipe(Effect.exit);
-          expect(failureOf(ended)).toMatchObject({ reason: "not-streamed" });
-        }),
-      ),
-  );
-
-  it.effect("stops the sessions it started when the server shuts down", () =>
-    Effect.gen(function* () {
+  it.effect("stops the sessions it started when the server shuts down", () => {
+    const screens = { opened: [] as Array<string | null>, closed: [] as Array<string> };
+    return Effect.gen(function* () {
       const made = yield* fixture;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -715,21 +830,22 @@ describe("HarnessService", () => {
         const harness = yield* HarnessService.HarnessService;
         const writes = yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         yield* writes.set({ projectId, kind: "harness", command: "harness/gw" });
-        yield* harness.start({
+        yield* play(harness, {
           projectId,
           worktreePath: checkout,
           by: "agent",
           projectCommands: "permitted",
         });
-      }).pipe(Effect.provide(harnessLayer(made.root, { env: { FAKE_HARNESS_LOG: log } })));
-      // The layer is closed by now: its finalizer stopped the session it started.
+      }).pipe(Effect.provide(harnessLayer(made.root, { env: { FAKE_HARNESS_LOG: log }, screens })));
+      // The layer is closed by now: the run was told to stop, and its desktop is gone.
       const calls = (yield* fileSystem.readFileString(log))
         .trim()
         .split("\n")
         .map((line) => (JSON.parse(line) as Call).args.join(" "));
-      expect(calls).toEqual(["session start --by agent --net isolated --record", "session stop"]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
+      expect(calls).toEqual(["session run --by agent --net isolated", "<stopped>"]);
+      expect(screens.closed).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  });
 
   it("reads the last JSON line of a verb that prints progress on stdout first", () => {
     expect(Option.getOrUndefined(HarnessService.parseVerbJson('{"ok":true}'))).toEqual({
@@ -743,22 +859,14 @@ describe("HarnessService", () => {
     expect(Option.isNone(HarnessService.parseVerbJson("not json"))).toBe(true);
   });
 
-  it("targets a streamed session on loopback at its attach port, falling back to 5900 + slot", () => {
-    expect(
-      HarnessService.streamTargetFor(
-        { url: "http://100.64.0.1:5983/", path: "/x", user: "u", password: "p" },
-        3,
-      ),
-    ).toEqual({
-      origin: "http://127.0.0.1:5983",
-      basePath: "/x/",
-      authorization: `Basic ${btoa("u:p")}`,
+  it("reads a run's JSON lines and leaves the rest of its output as log", () => {
+    const read = (line: string) => Option.getOrNull(HarnessService.parseRunLine(line));
+    expect(read('{"phase": "Building the client"}')).toEqual({ phase: "Building the client" });
+    expect(read('{"ready": true, "extra": 1}')).toEqual({ ready: true });
+    expect(read('{"error": "src/main.rs:3: expected `;`"}')).toEqual({
+      error: "src/main.rs:3: expected `;`",
     });
-    expect(HarnessService.streamTargetFor({}, 7)).toEqual({
-      origin: "http://127.0.0.1:5907",
-      basePath: "/",
-      authorization: null,
-    });
-    expect(HarnessService.streamTargetFor(null, 7)).toBeNull();
+    expect(read("   Compiling city17 v0.1.0")).toBeNull();
+    expect(read("[1, 2]")).toBeNull();
   });
 });

@@ -94,7 +94,7 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
           <SharedTooltipTrigger
             render={<span className="inline-flex shrink-0 text-warning-foreground" />}
             label={gt(
-              "This session can make outbound network connections: the game, its server and the stream server share this machine's network.",
+              "This session can make outbound network connections: the game and its server use this machine's network.",
             )}
           >
             <WifiIcon aria-hidden className="size-3.5" />
@@ -251,8 +251,8 @@ function Stage({
       />
     );
   }
-  if (session === null || (session.phase === "starting" && !session.viewable)) {
-    return <StageLoading label={<T>Starting the game…</T>} />;
+  if (session === null || session.phase === "starting") {
+    return <StageLoading label={<T>Starting the game…</T>} detail={session?.progress} />;
   }
   if (session.phase === "failed") {
     return (
@@ -272,7 +272,7 @@ function Stage({
     return (
       <StageMessage
         title={<T>The session ended</T>}
-        detail={null}
+        detail={session.error}
         action={
           <Button size="sm" variant="outline" onClick={restartHarnessPlay}>
             <T>Play again</T>
@@ -301,11 +301,15 @@ function Stage({
   );
 }
 
-function StageLoading({ label }: { label: ReactNode }) {
+/** `detail` is what the harness says it is doing, in its own words. */
+function StageLoading({ label, detail }: { label: ReactNode; detail?: string | undefined }) {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm">
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-sm">
       <Spinner className="size-6" />
       <span>{label}</span>
+      {detail ? (
+        <span className="max-w-xl wrap-anywhere text-xs text-white/60">{detail}</span>
+      ) : null}
     </div>
   );
 }
@@ -372,7 +376,7 @@ function SessionStream({
         m(msg("The stream could not be opened.")),
     } as const;
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints a viewer token from the server once the stream answers; the key remounts this for a reconnect
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints a viewer token from the server once the game is up; the key remounts this for a reconnect
   useEffect(() => {
     if (!viewable) return;
     let cancelled = false;
@@ -409,11 +413,7 @@ function SessionStream({
           onStalled={() =>
             setStream({
               step: "failed",
-              message: m(
-                msg(
-                  "The stream page loaded but no picture arrived. This device needs a network route to the machine the session runs on.",
-                ),
-              ),
+              message: m(msg("The stream page loaded but no picture arrived.")),
             })
           }
         />
@@ -478,7 +478,7 @@ function StreamFrame({
   };
 
   return (
-    // oxlint-disable-next-line react/iframe-missing-sandbox -- the stream page is the environment's own, needs pointer lock and keyboard capture, and a sandbox would block its WebRTC client
+    // oxlint-disable-next-line react/iframe-missing-sandbox -- the stream page is the environment's own and needs pointer lock and keyboard capture, which a sandbox would block
     <iframe
       src={src}
       title={title}

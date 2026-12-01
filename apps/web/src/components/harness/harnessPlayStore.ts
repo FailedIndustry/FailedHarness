@@ -55,9 +55,8 @@ const command = <W, A, E>(run: AtomCommand<W, A, E>, value: W) =>
 
 const readSnapshot = (environmentId: EnvironmentId) =>
   Effect.runPromise(
-    AtomRegistry.getResult(appAtomRegistry, harnessSnapshotAtom(environmentId), {
-      suspendOnWaiting: true,
-    }).pipe(
+    // A subscription stays "waiting" for as long as it is open, so its first value is the answer.
+    AtomRegistry.getResult(appAtomRegistry, harnessSnapshotAtom(environmentId)).pipe(
       Effect.timeout("5 seconds"),
       Effect.orElseSucceed((): HarnessSnapshot | null => null),
     ),

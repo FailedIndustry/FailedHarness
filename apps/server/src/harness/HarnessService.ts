@@ -4,13 +4,10 @@ import {
   HarnessFailureOutput,
   HarnessMarkOutput,
   HarnessPacketOutput,
+  HarnessRunLine,
   HarnessSessionId,
-  HarnessSessionOutput,
-  HarnessSessionStatusOutput,
-  HarnessSessionStopOutput,
   isHarnessDoctorRowReady,
   T3_PROJECT_FILE_NAME,
-  type HarnessAttach,
   type HarnessDescribeInput,
   type HarnessDescription,
   type HarnessDoctorResult,
@@ -30,6 +27,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -37,14 +35,14 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -60,36 +58,45 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as CheckoutRemovalHooks from "../workspace/CheckoutRemovalHooks.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import type { ProjectCommands, ProjectCommandsNow } from "../workspace/TaskFolders.ts";
+import * as HarnessScreen from "./HarnessScreen.ts";
 
-/** Where the stream proxy serves a session; the harness is told to serve Selkies under it. */
+/** Where the stream proxy serves a session; its stream server is told to serve under it. */
 export const HARNESS_STREAM_ROUTE_PREFIX = "/api/harness/stream";
 
 const HARNESS_SLOT_COUNT = 100;
+const KEPT_SESSIONS = 5;
+const RECORDING_FILE = "recording.mkv";
 
 const VERB_TIMEOUTS = {
   doctor: "1 minute",
   setup: "3 hours",
   prepare: "30 minutes",
-  sessionStart: "5 minutes",
-  sessionStop: "15 minutes",
-  sessionStatus: "30 seconds",
   mark: "30 seconds",
   packet: "15 minutes",
 } as const satisfies Record<string, Duration.Input>;
 
-const STATUS_POLL_INTERVAL = "15 seconds";
-const STREAM_START_POLL_INTERVAL = "1 second";
-const STREAM_PROBE_TIMEOUT = "2 seconds";
+// A first build of a large project is what the run may spend this on before it says ready.
+const READY_TIMEOUT: Duration.Input = "30 minutes";
+// How long the run has after SIGTERM to stop its game before it is killed.
+const RUN_KILL_AFTER: Duration.Input = "20 seconds";
+const IDLE_CHECK_INTERVAL: Duration.Input = "1 minute";
+/** A person's session with no viewer connected; an agent's with no screenshot, mark or status. */
+const IDLE_LIMITS = {
+  person: "10 minutes",
+  agent: "30 minutes",
+} as const satisfies Record<HarnessSessionBy, Duration.Input>;
 const OUTPUT_MAX_BYTES = 1024 * 1024;
 
-/** What the stream proxy needs for one viewer: the fixed target and the credential to add. */
+/** What the stream proxy needs for one viewer. */
 export interface HarnessStreamTarget {
-  readonly origin: string;
+  /** The session's stream server, which listens only on this Unix socket. */
+  readonly socketPath: string;
   /** Upstream path the stream page lives under, ending in `/`. */
   readonly basePath: string;
-  readonly authorization: string | null;
   /** Completes when the viewer token stops being valid. */
   readonly revoked: Effect.Effect<void>;
+  /** Wraps a viewer's open connection: a session somebody watches is not idle. */
+  readonly watching: <A, E, R>(connection: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
 export class HarnessService extends Context.Service<
@@ -112,12 +119,15 @@ export class HarnessService extends Context.Service<
       /** Defaults to on for an isolated session and off for a direct one. */
       readonly record?: boolean | undefined;
       readonly projectCommands: ProjectCommandsNow;
+      /** Answers at once with a starting session; the snapshot carries it from there. */
     }) => Effect.Effect<HarnessSession, HarnessError>;
     readonly stop: (input: {
       readonly sessionId: HarnessSessionId;
     }) => Effect.Effect<HarnessSession, HarnessError>;
     readonly mark: (input: HarnessMarkInput) => Effect.Effect<HarnessSession, HarnessError>;
-    /** Mints a viewer token for a streamed session, valid until `invalidated` or the session ends. */
+    /** An agent looked at its session: that is use, and its own marks are counted. */
+    readonly touch: (sessionId: HarnessSessionId) => Effect.Effect<void>;
+    /** Mints a viewer token for a running, streamed session, valid until `invalidated` or its end. */
     readonly viewer: (input: {
       readonly sessionId: HarnessSessionId;
       readonly invalidated: Effect.Effect<void>;
@@ -149,8 +159,8 @@ export class HarnessService extends Context.Service<
       readonly projectCommands: ProjectCommandsNow;
     }) => Effect.Effect<{ readonly directory: string }, HarnessError>;
     /**
-     * The variables the session's verbs ran with, for an agent running the harness's own
-     * commands against the same session. None for a session this server does not hold.
+     * The variables a running session's verbs get, its desktop among them, for an agent running
+     * the harness's own commands against it. None for a session that is not running here.
      */
     readonly commandEnv: (
       sessionId: HarnessSessionId,
@@ -233,47 +243,46 @@ interface CheckoutContext {
   readonly executable: string;
 }
 
+/** `session.json` in the session's folder, which the harness's `mark` and `packet` read. */
+interface SessionFile {
+  readonly id: string;
+  readonly by: HarnessSessionBy;
+  readonly net: HarnessNetwork;
+  readonly claim: string | null;
+  readonly head: string | null;
+  readonly startedAt: string;
+  readonly readyAt: string | null;
+  readonly endedAt: string | null;
+  readonly recorded: boolean;
+  readonly recording: string | null;
+  /** Unix seconds; a mark's time in the recording is counted from here. */
+  readonly recordingStartedAt: number | null;
+  readonly error: string | null;
+}
+
 interface LiveSession {
   session: HarnessSession;
   readonly context: CheckoutContext;
-  readonly env: NodeJS.ProcessEnv;
-  target: Omit<HarnessStreamTarget, "revoked"> | null;
+  /** The verbs' variables; the session's screen adds its own once it is up. */
+  env: NodeJS.ProcessEnv;
+  readonly sessionPath: string;
+  file: SessionFile;
+  /** The stream server's socket while a viewer may be let in. */
+  streamSocket: string | null;
   readonly viewers: Map<string, Deferred.Deferred<void>>;
-  poller: Fiber.Fiber<void> | null;
+  connections: number;
+  /** When it was last watched, marked or looked at, in epoch milliseconds. */
+  usedAt: number;
+  readonly stopRequested: Deferred.Deferred<void>;
+  readonly ended: Deferred.Deferred<void>;
 }
 
 const isLive = (session: HarnessSession) =>
   session.phase === "starting" || session.phase === "running" || session.phase === "stopping";
 
-const basicAuthorization = (user: string, password: string) =>
-  `Basic ${Base64.encode(new TextEncoder().encode(`${user}:${password}`))}`;
-
-/** The loopback target of a streamed session: the port of its attach URL, on 127.0.0.1. */
-export const streamTargetFor = (
-  attach: HarnessAttach | null | undefined,
-  slot: number,
-): Omit<HarnessStreamTarget, "revoked"> | null => {
-  if (attach === null || attach === undefined) return null;
-  let port = attach.port ?? null;
-  if (port === null && attach.url) {
-    try {
-      const url = new URL(attach.url);
-      port = url.port === "" ? null : Number(url.port);
-    } catch {
-      port = null;
-    }
-  }
-  port ??= 5900 + slot;
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-  const raw = attach.path ?? "/";
-  const basePath = `${raw.startsWith("/") ? "" : "/"}${raw}${raw.endsWith("/") ? "" : "/"}`;
-  return {
-    origin: `http://127.0.0.1:${port}`,
-    basePath,
-    authorization:
-      attach.user && attach.password ? basicAuthorization(attach.user, attach.password) : null,
-  };
-};
+/** One line of `session run`'s standard output, when it is one T3 Code reads. */
+export const parseRunLine = (line: string): Option.Option<HarnessRunLine> =>
+  decodeJson(line.trim()).pipe(Option.flatMap(Schema.decodeUnknownOption(HarnessRunLine)));
 
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -286,7 +295,8 @@ const make = Effect.gen(function* () {
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const processes = yield* ProcessRunner.ProcessRunner;
-  const httpClient = yield* HttpClient.HttpClient;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const screens = yield* HarnessScreen.HarnessScreen;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
@@ -365,23 +375,26 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Who asked, `t3.json`, policy and the approval, read at every run. A claim's old commit runs
-   * the project checkout's harness (`"project"`), which has the fixes made since it was recorded.
+   * The project folder's harness plays every checkout, so a fix to it reaches old branches and
+   * recorded commits at once. Only a project folder that declares none leaves it to the checkout.
    */
-  const clear = Effect.fnUntraced(function* (
-    input: {
-      readonly projectId: ProjectId;
-      readonly worktreePath?: string | undefined;
-      readonly projectCommands: ProjectCommandsNow;
-    },
-    harnessOf: "checkout" | "project" = "checkout",
-  ) {
+  const harnessFor = Effect.fnUntraced(function* (projectRoot: string, checkout: string) {
+    const fromProject = yield* declaredIn(projectRoot);
+    return fromProject === null
+      ? { declared: yield* declaredIn(checkout), home: checkout }
+      : { declared: fromProject, home: projectRoot };
+  });
+
+  /** Who asked, `t3.json`, policy and the approval, read at every run. */
+  const clear = Effect.fnUntraced(function* (input: {
+    readonly projectId: ProjectId;
+    readonly worktreePath?: string | undefined;
+    readonly projectCommands: ProjectCommandsNow;
+  }) {
     const projectRoot = yield* readProjectRoot(input.projectId);
     const checkout =
       input.worktreePath === undefined ? projectRoot : path.resolve(input.worktreePath);
-    const fromProject = harnessOf === "project" ? yield* declaredIn(projectRoot) : null;
-    const harnessHome = fromProject === null ? checkout : projectRoot;
-    const declared = fromProject ?? (yield* declaredIn(checkout));
+    const { declared, home } = yield* harnessFor(projectRoot, checkout);
     if (declared === null) return yield* refuse("not-declared");
     const asked: ProjectCommands =
       typeof input.projectCommands === "string"
@@ -394,7 +407,7 @@ const make = Effect.gen(function* () {
         `${commandsOffBy}'s policy turns project commands off, the harness included.`,
       );
     if (!(yield* isApproved(input.projectId, declared))) return yield* refuse("not-approved");
-    const executable = yield* executableIn(harnessHome, declared);
+    const executable = yield* executableIn(home, declared);
     if (executable === null) return yield* refuse("not-found");
     return { projectId: input.projectId, projectRoot, checkout, executable } as CheckoutContext;
   });
@@ -406,20 +419,16 @@ const make = Effect.gen(function* () {
     return yield* slotLock
       .withPermits(1)(
         Effect.gen(function* () {
-          const rows = yield* sql<{
-            readonly worktreePath: string;
-            readonly slot: number;
-            readonly sessionId: string | null;
-          }>`
-          SELECT worktree_path AS "worktreePath", slot, session_id AS "sessionId"
+          const rows = yield* sql<{ readonly worktreePath: string; readonly slot: number }>`
+          SELECT worktree_path AS "worktreePath", slot
           FROM harness_checkouts WHERE project_id = ${projectId}
         `;
           const own = rows.find((row) => row.worktreePath === checkout);
           if (own !== undefined) return own.slot;
           const used = new Set<number>();
           for (const row of rows) {
-            // A checkout that is gone frees its slot, unless a session there is still ours to stop.
-            if (row.sessionId === null && !(yield* exists(row.worktreePath))) {
+            // A checkout that is gone frees its slot, unless a session there is still ending.
+            if (!live.has(row.worktreePath) && !(yield* exists(row.worktreePath))) {
               yield* sql`DELETE FROM harness_checkouts WHERE worktree_path = ${row.worktreePath}`;
             } else {
               used.add(row.slot);
@@ -451,14 +460,6 @@ const make = Effect.gen(function* () {
         }),
       );
   });
-
-  const recordSessionId = (checkout: string, sessionId: string | null) =>
-    sql`UPDATE harness_checkouts SET session_id = ${sessionId} WHERE worktree_path = ${checkout}`.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("could not record the harness session", { cause }),
-      ),
-      Effect.asVoid,
-    );
 
   const envFor = Effect.fnUntraced(function* (context: CheckoutContext, slot: number) {
     const cachePath = yield* cachePathFor(context.projectId);
@@ -544,7 +545,7 @@ const make = Effect.gen(function* () {
       const projectRoot = yield* readProjectRoot(input.projectId);
       const checkout =
         input.worktreePath === undefined ? projectRoot : path.resolve(input.worktreePath);
-      const declared = yield* declaredIn(checkout);
+      const { declared, home } = yield* harnessFor(projectRoot, checkout);
       const cache = {
         cachePath: yield* configuredCachePath(input.projectId),
         defaultCachePath: defaultCachePathFor(input.projectId),
@@ -563,7 +564,7 @@ const make = Effect.gen(function* () {
           ? ("policy" as const)
           : !approved
             ? ("not-approved" as const)
-            : (yield* executableIn(checkout, declared)) === null
+            : (yield* executableIn(home, declared)) === null
               ? ("not-found" as const)
               : null;
       return { declared, approved, blocked, policyBy: commandsOffBy ?? null, ...cache };
@@ -581,41 +582,52 @@ const make = Effect.gen(function* () {
       discard: true,
     }).pipe(Effect.andThen(Effect.sync(() => entry.viewers.clear())));
 
+  // Written whole and renamed, so the harness's `mark` never reads half of it.
+  const writeSessionFile = (entry: LiveSession) => {
+    const target = path.join(entry.sessionPath, "session.json");
+    return fileSystem
+      .writeFileString(`${target}.part`, `${JSON.stringify(entry.file, null, 1)}\n`)
+      .pipe(
+        Effect.andThen(fileSystem.rename(`${target}.part`, target)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("could not write the harness session's session.json", { cause }),
+        ),
+      );
+  };
+
+  /** The marks the harness has written for this session; None when it has written none yet. */
+  const countMarks = (entry: LiveSession) =>
+    fileSystem.readFileString(path.join(entry.sessionPath, "marks.jsonl")).pipe(
+      Effect.map((text) => text.split("\n").filter((line) => line.trim() !== "").length),
+      Effect.option,
+    );
+
   const finish = Effect.fnUntraced(function* (
     entry: LiveSession,
     patch: Partial<HarnessSession> & Pick<HarnessSession, "phase">,
   ) {
-    entry.target = null;
+    entry.streamSocket = null;
     yield* endViewers(entry);
-    const poller = entry.poller;
-    entry.poller = null;
-    yield* update(entry, { ...patch, endedAt: yield* nowIso });
-    yield* recordSessionId(entry.context.checkout, null);
-    if (poller !== null) yield* Fiber.interrupt(poller).pipe(Effect.forkIn(serviceScope));
-  });
-
-  // A session can end on its own (the game quit); `session status` says so.
-  const pollStatus = Effect.fn("HarnessService.pollStatus")(function* (entry: LiveSession) {
-    while (true) {
-      yield* Effect.sleep(STATUS_POLL_INTERVAL);
-      if (entry.session.phase !== "running") return;
-      const status = yield* runVerb({
-        context: entry.context,
-        env: entry.env,
-        args: ["session", "status"],
-        timeout: VERB_TIMEOUTS.sessionStatus,
-        schema: HarnessSessionStatusOutput,
-      }).pipe(Effect.option);
-      if (Option.isNone(status) || entry.session.phase !== "running") continue;
-      if (status.value.running === false) {
-        yield* finish(entry, { phase: "stopped", error: "The session ended on its own." });
-        return;
-      }
-      const markCount = status.value.markCount;
-      if (typeof markCount === "number" && markCount !== entry.session.markCount) {
-        yield* update(entry, { markCount: Math.max(0, Math.trunc(markCount)) });
-      }
-    }
+    const endedAt = yield* nowIso;
+    const recorded = entry.file.recordingStartedAt !== null;
+    entry.file = {
+      ...entry.file,
+      endedAt,
+      recorded,
+      recording: recorded ? entry.file.recording : null,
+      error: patch.phase === "failed" ? (patch.error ?? null) : null,
+    };
+    yield* writeSessionFile(entry);
+    const { progress: _progress, ...session } = entry.session;
+    const counted = yield* countMarks(entry);
+    entry.session = {
+      ...session,
+      ...patch,
+      viewable: false,
+      markCount: Option.getOrElse(counted, () => session.markCount),
+      endedAt,
+    };
+    yield* publish;
   });
 
   const sessionEntry = (sessionId: string) => {
@@ -637,7 +649,7 @@ const make = Effect.gen(function* () {
 
   const start: HarnessService["Service"]["start"] = Effect.fn("HarnessService.start")(
     function* (input) {
-      const context = yield* clear(input, input.claim === undefined ? "checkout" : "project");
+      const context = yield* clear(input);
       const existing = live.get(context.checkout);
       // Checked and claimed in one step, so two starts of one checkout cannot both pass.
       if (claimed.has(context.checkout) || (existing !== undefined && isLive(existing.session))) {
@@ -653,48 +665,234 @@ const make = Effect.gen(function* () {
     },
   );
 
-  /** Whether the stream server answers its page yet; only a server error or no answer is "not yet". */
-  const streamAnswers = (target: Omit<HarnessStreamTarget, "revoked">) =>
-    httpClient
-      .execute(
-        HttpClientRequest.get(`${target.origin}${target.basePath}`).pipe(
-          target.authorization === null
-            ? (request) => request
-            : HttpClientRequest.setHeader("authorization", target.authorization),
-        ),
-      )
-      .pipe(
-        Effect.map((response) => response.status < 500),
-        Effect.timeout(STREAM_PROBE_TIMEOUT),
-        Effect.orElseSucceed(() => false),
-      );
+  /** Keeps a checkout's newest session folders; a packet reads what is left. */
+  const pruneSessions = Effect.fnUntraced(function* (sessionsPath: string) {
+    const names = yield* fileSystem.readDirectory(sessionsPath);
+    const dated = yield* Effect.forEach(names, (name) =>
+      fileSystem.stat(path.join(sessionsPath, name)).pipe(
+        Effect.map((info) => ({
+          name,
+          at: Option.match(info.mtime, { onNone: () => 0, onSome: (time) => time.getTime() }),
+        })),
+      ),
+    );
+    yield* Effect.forEach(
+      dated.toSorted((a, b) => b.at - a.at).slice(KEPT_SESSIONS),
+      ({ name }) => fileSystem.remove(path.join(sessionsPath, name), { recursive: true }),
+      { discard: true },
+    );
+  });
 
-  const watchStartupStream = Effect.fn("HarnessService.watchStartupStream")(function* (
-    entry: LiveSession,
-  ) {
+  type Ended =
+    | { readonly by: "run"; readonly code: number | null }
+    | { readonly by: "stop" }
+    | { readonly by: "idle" }
+    | { readonly by: "screen"; readonly reason: string }
+    | { readonly by: "never-ready" };
+
+  /** Ends a running session nobody uses: it holds the GPU and a core for as long as it lives. */
+  const untilIdle = Effect.fnUntraced(function* (entry: LiveSession, screen: HarnessScreen.Screen) {
+    const limit = Duration.toMillis(Duration.fromInputUnsafe(IDLE_LIMITS[entry.session.by]));
     while (true) {
-      yield* Effect.sleep(STREAM_START_POLL_INTERVAL);
-      const status = yield* runVerb({
-        context: entry.context,
-        env: entry.env,
-        args: ["session", "status"],
-        timeout: VERB_TIMEOUTS.sessionStatus,
-        schema: HarnessSessionStatusOutput,
-      }).pipe(Effect.option);
-      if (Option.isNone(status) || status.value.running !== true) continue;
-      const attach = status.value.attach ?? status.value.session?.attach;
-      // The per-start path distinguishes this viewer from a leftover session in the checkout.
-      if (attach?.path !== entry.env.T3CODE_STREAM_PATH) continue;
-      const target = streamTargetFor(attach, entry.session.slot);
-      if (target === null || entry.session.phase !== "starting") continue;
-      // The harness names the address before its stream server listens there; a viewer let in
-      // earlier would get the proxy's "not answering" page instead of the stream.
-      if (!(yield* streamAnswers(target))) continue;
-      entry.target = target;
-      yield* update(entry, { viewable: true });
-      return yield* Effect.never;
+      yield* Effect.sleep(IDLE_CHECK_INTERVAL);
+      const now = yield* Clock.currentTimeMillis;
+      if (entry.connections > 0) entry.usedAt = now;
+      const shot = yield* screen.lastScreenshotAt;
+      if (Option.isSome(shot)) entry.usedAt = Math.max(entry.usedAt, shot.value);
+      if (now - entry.usedAt >= limit) return { by: "idle" } as const satisfies Ended;
     }
   });
+
+  /** A session from its desktop to its last process, as one scope: leaving it stops everything. */
+  const playSession = Effect.fnUntraced(function* (entry: LiveSession, record: boolean) {
+    const { context, sessionPath } = entry;
+    const { id, by, net, streamed, claimId } = entry.session;
+    yield* writeSessionFile(entry);
+    // A `prepare` of this checkout that is still building finishes first.
+    yield* checkoutLocks.withLock(context.checkout, Effect.void);
+    // On a busy machine the desktop takes a while, and the harness says nothing until it is up.
+    yield* update(entry, { progress: "Starting the session's desktop" });
+    const screen = yield* screens.open({
+      sessionId: id,
+      sessionPath,
+      streamPath: streamed ? `${HARNESS_STREAM_ROUTE_PREFIX}/${id}/` : null,
+    });
+    entry.env = { ...entry.env, ...screen.env };
+
+    const log = yield* fileSystem
+      .open(path.join(sessionPath, "run.log"), { flag: "a" })
+      .pipe(Effect.mapError(() => unavailable("Could not open the session's run.log.")));
+    const keep = (chunk: Uint8Array) => Effect.ignore(log.writeAll(chunk));
+    const run = [context.executable, "session", "run", "--by", by, "--net", net].concat(
+      claimId === undefined ? [] : ["--claim", claimId],
+    );
+    // `setpriv` has the kernel end the run if T3 Code dies without stopping it.
+    const [command, ...args] =
+      hostPlatform === "linux" ? ["setpriv", "--pdeathsig", "TERM", ...run] : run;
+    const child = yield* spawner
+      .spawn(
+        ChildProcess.make(command!, args, {
+          cwd: context.checkout,
+          env: entry.env,
+          extendEnv: true,
+          stdin: "ignore",
+          forceKillAfter: RUN_KILL_AFTER,
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new HarnessError({
+              reason: "verb-failed",
+              detail: `The harness's session run could not start: ${cause.message}`,
+            }),
+        ),
+      );
+
+    const ready = yield* Deferred.make<void>();
+    const said = { error: null as string | null, log: [] as Array<string> };
+    const remember = (line: string) =>
+      Effect.sync(() => {
+        if (line.trim() === "") return;
+        said.log.push(line);
+        if (said.log.length > 20) said.log.shift();
+      });
+    const errorLines = yield* child.stderr.pipe(
+      Stream.tap(keep),
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach(remember),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const outputLines = yield* child.stdout.pipe(
+      Stream.tap(keep),
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach((text) => {
+        const line = parseRunLine(text);
+        if (Option.isNone(line)) return remember(text);
+        if (typeof line.value.error === "string") said.error = line.value.error;
+        if (line.value.ready === true) return Deferred.succeed(ready, undefined);
+        return typeof line.value.phase === "string" && entry.session.phase === "starting"
+          ? update(entry, { progress: line.value.phase.slice(0, 200) })
+          : Effect.void;
+      }),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+
+    const interrupted: Effect.Effect<Ended> = child.exitCode.pipe(
+      Effect.map((code): Ended => ({ by: "run", code: Number(code) })),
+      Effect.orElseSucceed((): Ended => ({ by: "run", code: null })),
+      Effect.raceFirst(Effect.map(screen.failed, (reason): Ended => ({ by: "screen", reason }))),
+      Effect.raceFirst(Effect.as(Deferred.await(entry.stopRequested), { by: "stop" } as const)),
+    );
+    const early = yield* Deferred.await(ready).pipe(
+      Effect.andThen(screen.streamReady),
+      Effect.as(null),
+      Effect.timeoutOrElse({
+        duration: READY_TIMEOUT,
+        orElse: () => Effect.succeed<Ended>({ by: "never-ready" }),
+      }),
+      Effect.raceFirst(interrupted),
+    );
+    const ended =
+      early ??
+      (yield* Effect.gen(function* () {
+        const recordingStartedAt = record ? yield* screen.record : null;
+        entry.file = { ...entry.file, readyAt: yield* nowIso, recordingStartedAt };
+        yield* writeSessionFile(entry);
+        entry.streamSocket = screen.streamSocket;
+        entry.usedAt = yield* Clock.currentTimeMillis;
+        const { progress: _progress, ...session } = entry.session;
+        entry.session = {
+          ...session,
+          phase: "running",
+          viewable: streamed,
+          recorded: record,
+          recording: record ? path.join(sessionPath, RECORDING_FILE) : null,
+        };
+        yield* publish;
+        return yield* Effect.raceFirst(interrupted, untilIdle(entry, screen));
+      }));
+
+    entry.streamSocket = null;
+    yield* endViewers(entry);
+    yield* update(entry, { phase: "stopping", viewable: false });
+    if (ended.by === "run") {
+      // Its last lines, the reason among them, can still be in the pipe when it exits.
+      yield* Fiber.join(outputLines).pipe(
+        Effect.andThen(Fiber.join(errorLines)),
+        Effect.timeout("2 seconds"),
+        Effect.ignore,
+      );
+    }
+    return { ended, said };
+  });
+
+  const runSession = (entry: LiveSession, record: boolean) =>
+    Effect.scoped(playSession(entry, record)).pipe(
+      Effect.flatMap(({ ended, said }) => {
+        const logs = `Its logs are in ${entry.sessionPath}.`;
+        switch (ended.by) {
+          case "stop":
+            return finish(entry, { phase: "stopped" });
+          case "idle":
+            return finish(entry, {
+              phase: "stopped",
+              error:
+                entry.session.by === "person"
+                  ? "Stopped because nobody was watching it."
+                  : "Stopped because it was not used for a while.",
+            });
+          case "screen":
+            return finish(entry, {
+              phase: "failed",
+              error: `The session's screen failed: ${ended.reason}. ${logs}`,
+            });
+          case "never-ready":
+            return finish(entry, {
+              phase: "failed",
+              error: `The harness did not say the game was ready within ${Duration.format(Duration.fromInputUnsafe(READY_TIMEOUT))}. ${logs}`,
+            });
+          case "run": {
+            const wasReady = entry.file.readyAt !== null;
+            if (ended.code === 0 && wasReady) {
+              return finish(entry, { phase: "stopped", error: "The session ended on its own." });
+            }
+            const reason =
+              said.error ??
+              (said.log.slice(-3).join("\n").slice(-600) ||
+                (ended.code === 0
+                  ? "it ended before the game was ready."
+                  : "it printed no reason."));
+            return finish(entry, {
+              phase: "failed",
+              error: `The harness's session run failed${ended.code === null || ended.code === 0 ? "" : ` (exit ${ended.code})`}: ${reason}`,
+            });
+          }
+        }
+      }),
+      Effect.catchTags({
+        HarnessError: (error) => finish(entry, { phase: "failed", error: error.detail }),
+      }),
+      // The server going down ends the session like a stop; anything else is T3 Code's own fault.
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.void
+          : Exit.hasInterrupts(exit)
+            ? finish(entry, { phase: "stopped" })
+            : Effect.logError("a harness session failed unexpectedly", { cause: exit.cause }).pipe(
+                Effect.andThen(
+                  finish(entry, { phase: "failed", error: "T3 Code could not run the session." }),
+                ),
+              ),
+      ),
+      Effect.ignoreCause,
+      Effect.ensuring(Deferred.succeed(entry.ended, undefined)),
+      Effect.withSpan("HarnessService.runSession"),
+    );
 
   const startClaimed = Effect.fnUntraced(function* (
     input: Parameters<HarnessService["Service"]["start"]>[0],
@@ -703,12 +901,36 @@ const make = Effect.gen(function* () {
     const slot = yield* assignSlot(context.projectId, context.checkout);
     const id = HarnessSessionId.make(yield* random.uuidV4());
     const net = input.net ?? (input.by === "person" ? "direct" : "isolated");
-    const streamed = input.by === "person";
     const record = input.record ?? net === "isolated";
-    const env = {
-      ...(yield* envFor(context, slot)),
-      T3CODE_STREAM_PATH: `${HARNESS_STREAM_ROUTE_PREFIX}/${id}/`,
-    };
+    const env = yield* envFor(context, slot);
+    const head = yield* processes
+      .run({
+        command: "git",
+        args: ["rev-parse", "--verify", "HEAD"],
+        cwd: context.checkout,
+        env,
+        timeout: "5 seconds",
+        maxOutputBytes: 1024,
+      })
+      .pipe(
+        Effect.map((result) => (result.code === 0 ? result.stdout.trim() : null)),
+        Effect.orElseSucceed(() => null),
+      );
+    if (input.claim !== undefined && head !== input.claim.head) {
+      return yield* new HarnessError({
+        reason: "wrong-revision",
+        detail: "The checkout no longer matches this review packet's revision.",
+      });
+    }
+    const sessionsPath = path.join(env.T3CODE_OUTPUT_PATH, "sessions");
+    const sessionPath = path.join(sessionsPath, id);
+    yield* fileSystem
+      .makeDirectory(sessionPath, { recursive: true })
+      .pipe(
+        Effect.mapError(() => unavailable(`Could not create the session folder ${sessionPath}.`)),
+      );
+    yield* Effect.ignore(pruneSessions(sessionsPath));
+    const startedAt = yield* nowIso;
     const entry: LiveSession = {
       session: {
         id,
@@ -720,131 +942,67 @@ const make = Effect.gen(function* () {
         net,
         phase: "starting",
         outbound: net === "direct",
-        streamed,
+        streamed: input.by === "person",
         viewable: false,
         recorded: false,
         recording: null,
         markCount: 0,
         slot,
-        startedAt: yield* nowIso,
+        startedAt,
         endedAt: null,
         error: null,
         packet: null,
       },
       context,
-      env,
-      target: null,
+      env: { ...env, T3CODE_SESSION_PATH: sessionPath, SWAYSOCK: undefined, XAUTHORITY: undefined },
+      sessionPath,
+      file: {
+        id,
+        by: input.by,
+        net,
+        claim: input.claim?.id ?? null,
+        head,
+        startedAt,
+        readyAt: null,
+        endedAt: null,
+        recorded: record,
+        recording: record ? RECORDING_FILE : null,
+        recordingStartedAt: null,
+        error: null,
+      },
+      streamSocket: null,
       viewers: new Map(),
-      poller: null,
+      connections: 0,
+      usedAt: 0,
+      stopRequested: yield* Deferred.make<void>(),
+      ended: yield* Deferred.make<void>(),
     };
     live.set(context.checkout, entry);
     yield* publish;
-    yield* recordSessionId(context.checkout, id);
-
-    const started = yield* checkoutLocks
-      .withLock(
-        context.checkout,
-        Effect.gen(function* () {
-          if (input.claim !== undefined) {
-            const revision = yield* processes
-              .run({
-                command: "git",
-                args: ["rev-parse", "--verify", "HEAD"],
-                cwd: context.checkout,
-                env,
-                timeout: "5 seconds",
-                maxOutputBytes: 1024,
-              })
-              .pipe(Effect.option);
-            if (
-              Option.isNone(revision) ||
-              revision.value.code !== 0 ||
-              revision.value.stdout.trim() !== input.claim.head
-            ) {
-              return yield* new HarnessError({
-                reason: "wrong-revision",
-                detail: "The checkout no longer matches this review packet's revision.",
-              });
-            }
-          }
-          const launch = runVerb({
-            context,
-            env,
-            args: [
-              "session",
-              "start",
-              "--by",
-              input.by,
-              ...(input.claim === undefined ? [] : ["--claim", input.claim.id]),
-              ...(streamed ? ["--streamed"] : []),
-              "--net",
-              net,
-              record ? "--record" : "--no-record",
-            ],
-            timeout: VERB_TIMEOUTS.sessionStart,
-            schema: HarnessSessionOutput,
-          });
-          return yield* streamed
-            ? launch.pipe(Effect.raceFirst(watchStartupStream(entry)))
-            : launch;
-        }),
-      )
-      .pipe(
-        Effect.tapError((error) => finish(entry, { phase: "failed", error: error.detail })),
-        Effect.onInterrupt(() =>
-          finish(entry, { phase: "failed", error: "The start was cancelled." }),
-        ),
-      );
-    if (started.ok === false) {
-      yield* finish(entry, { phase: "failed", error: "The harness refused the session." });
-      return entry.session;
-    }
-    if (entry.session.phase === "stopping") return entry.session;
-    entry.target = streamed ? (streamTargetFor(started.attach, slot) ?? entry.target) : null;
-    yield* update(entry, {
-      phase: "running",
-      net: started.net === "isolated" || started.net === "direct" ? started.net : net,
-      outbound: started.outbound ?? net === "direct",
-      streamed: started.streamed ?? streamed,
-      viewable: entry.target !== null,
-      recorded: started.recorded ?? record,
-      recording: started.recording ?? null,
-    });
-    entry.poller = yield* pollStatus(entry).pipe(Effect.forkIn(serviceScope));
+    yield* runSession(entry, record).pipe(Effect.forkIn(serviceScope));
     return entry.session;
   });
 
-  const stopEntry = Effect.fnUntraced(function* (entry: LiveSession) {
-    if (!isLive(entry.session)) return entry.session;
-    yield* update(entry, { phase: "stopping", viewable: false });
-    entry.target = null;
-    yield* endViewers(entry);
-    const stopped = yield* checkoutLocks
-      .withLock(
-        entry.context.checkout,
-        runVerb({
-          context: entry.context,
-          env: entry.env,
-          args: ["session", "stop"],
-          timeout: VERB_TIMEOUTS.sessionStop,
-          schema: HarnessSessionStopOutput,
-        }),
-      )
-      .pipe(Effect.tapError((error) => finish(entry, { phase: "failed", error: error.detail })));
-    yield* finish(entry, {
-      phase: "stopped",
-      recorded: stopped.recorded ?? entry.session.recorded,
-      recording: stopped.recording ?? entry.session.recording,
-      markCount: Math.max(0, Math.trunc(stopped.markCount ?? entry.session.markCount)),
-    });
-    return entry.session;
-  });
+  const stopEntry = (entry: LiveSession) =>
+    Deferred.succeed(entry.stopRequested, undefined).pipe(
+      Effect.andThen(Deferred.await(entry.ended)),
+      Effect.andThen(Effect.sync(() => entry.session)),
+    );
 
   const stop: HarnessService["Service"]["stop"] = Effect.fn("HarnessService.stop")(
     function* (input) {
       return yield* stopEntry(yield* requireEntry(input.sessionId));
     },
   );
+
+  const noteUse = Effect.fnUntraced(function* (entry: LiveSession) {
+    entry.usedAt = yield* Clock.currentTimeMillis;
+    const counted = yield* countMarks(entry);
+    if (Option.isSome(counted) && counted.value !== entry.session.markCount) {
+      yield* update(entry, { markCount: counted.value });
+    }
+    return counted;
+  });
 
   const mark: HarnessService["Service"]["mark"] = Effect.fn("HarnessService.mark")(
     function* (input) {
@@ -867,18 +1025,25 @@ const make = Effect.gen(function* () {
         timeout: VERB_TIMEOUTS.mark,
         schema: HarnessMarkOutput,
       });
-      yield* update(entry, { markCount: entry.session.markCount + 1 });
+      const before = entry.session.markCount;
+      // A harness that keeps its marks elsewhere still gets this one counted.
+      if (Option.isNone(yield* noteUse(entry))) yield* update(entry, { markCount: before + 1 });
       return entry.session;
     },
   );
 
+  const touch: HarnessService["Service"]["touch"] = (sessionId) =>
+    Effect.suspend(() => {
+      const entry = sessionEntry(sessionId);
+      return entry === undefined || entry.session.phase !== "running"
+        ? Effect.void
+        : Effect.asVoid(noteUse(entry));
+    });
+
   const viewer: HarnessService["Service"]["viewer"] = Effect.fn("HarnessService.viewer")(
     function* (input) {
       const entry = yield* requireEntry(input.sessionId);
-      if (
-        (entry.session.phase !== "starting" && entry.session.phase !== "running") ||
-        entry.target === null
-      ) {
+      if (entry.session.phase !== "running" || entry.streamSocket === null) {
         return yield* new HarnessError({
           reason: "not-streamed",
           detail: entry.session.streamed
@@ -906,9 +1071,25 @@ const make = Effect.gen(function* () {
     Effect.sync(() => {
       const entry = sessionEntry(sessionId);
       const revoked = entry?.viewers.get(token);
-      if (entry === undefined || revoked === undefined || entry.target === null)
+      if (entry === undefined || revoked === undefined || entry.streamSocket === null)
         return Option.none();
-      return Option.some({ ...entry.target, revoked: Deferred.await(revoked) });
+      return Option.some({
+        socketPath: entry.streamSocket,
+        basePath: `${HARNESS_STREAM_ROUTE_PREFIX}/${entry.session.id}/`,
+        revoked: Deferred.await(revoked),
+        watching: (connection) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              entry.connections += 1;
+            }),
+            () => connection,
+            () =>
+              Effect.map(Clock.currentTimeMillis, (now) => {
+                entry.connections -= 1;
+                entry.usedAt = now;
+              }),
+          ),
+      });
     });
 
   const doctor: HarnessService["Service"]["doctor"] = Effect.fn("HarnessService.doctor")(
@@ -927,7 +1108,8 @@ const make = Effect.gen(function* () {
         : "rows" in output
           ? (output as { readonly rows: ReadonlyArray<HarnessDoctorRow> }).rows
           : (output as { readonly dependencies: ReadonlyArray<HarnessDoctorRow> }).dependencies;
-      return { rows, ready: rows.every(isHarnessDoctorRowReady) };
+      const all = [...(yield* screens.doctor), ...rows];
+      return { rows: all, ready: all.every(isHarnessDoctorRowReady) };
     },
   );
 
@@ -955,13 +1137,16 @@ const make = Effect.gen(function* () {
         });
         yield* publish;
       });
-      yield* runVerb({
-        context,
-        env,
-        args: ["setup"],
-        timeout: VERB_TIMEOUTS.setup,
-        schema: Schema.Unknown,
-      }).pipe(
+      yield* screens.setup.pipe(
+        Effect.andThen(
+          runVerb({
+            context,
+            env,
+            args: ["setup"],
+            timeout: VERB_TIMEOUTS.setup,
+            schema: Schema.Unknown,
+          }),
+        ),
         Effect.matchEffect({
           onSuccess: () => settle(null),
           onFailure: (error) => settle(error.detail),
@@ -1004,12 +1189,7 @@ const make = Effect.gen(function* () {
 
   const packet: HarnessService["Service"]["packet"] = Effect.fn("HarnessService.packet")(
     function* (input) {
-      const played =
-        input.worktreePath === undefined ? undefined : live.get(path.resolve(input.worktreePath));
-      const context = yield* clear(
-        input,
-        played?.session.claimId === undefined ? "checkout" : "project",
-      );
+      const context = yield* clear(input);
       const env = yield* envFor(context, yield* assignSlot(context.projectId, context.checkout));
       const output = yield* checkoutLocks.withLock(
         context.checkout,
@@ -1038,10 +1218,12 @@ const make = Effect.gen(function* () {
   const commandEnv: HarnessService["Service"]["commandEnv"] = (sessionId) =>
     Effect.sync(() => {
       const entry = sessionEntry(sessionId);
-      if (entry === undefined) return Option.none();
+      if (entry === undefined || entry.session.phase !== "running") return Option.none();
       const vars: Record<string, string> = {};
       for (const [name, value] of Object.entries(entry.env)) {
-        if (name.startsWith("T3CODE_") && value !== undefined) vars[name] = value;
+        const named =
+          name.startsWith("T3CODE_") || name === "DISPLAY" || name === "WAYLAND_DISPLAY";
+        if (named && value !== undefined) vars[name] = value;
       }
       return Option.some(vars);
     });
@@ -1091,14 +1273,7 @@ const make = Effect.gen(function* () {
     const checkout = path.resolve(worktreePath);
     const entry = live.get(checkout);
     if (entry !== undefined) {
-      yield* stopEntry(entry).pipe(
-        Effect.catchTags({
-          HarnessError: (error) =>
-            Effect.logWarning("could not stop the harness session of a removed checkout", {
-              detail: error.detail,
-            }),
-        }),
-      );
+      yield* stopEntry(entry);
       live.delete(checkout);
       yield* publish;
     }
@@ -1115,56 +1290,6 @@ const make = Effect.gen(function* () {
   const removalHooks = yield* Effect.serviceOption(CheckoutRemovalHooks.CheckoutRemovalHooks);
   if (Option.isSome(removalHooks)) yield* removalHooks.value.register(releaseCheckout);
 
-  // Only sessions this server started: the ones it holds, then any a crash left recorded.
-  yield* Effect.addFinalizer(() =>
-    Effect.forEach(
-      [...live.values()].filter((entry) => isLive(entry.session)),
-      (entry) => stopEntry(entry).pipe(Effect.ignore),
-      { concurrency: "unbounded", discard: true },
-    ),
-  );
-  yield* Effect.gen(function* () {
-    const orphans = yield* sql<{
-      readonly worktreePath: string;
-      readonly projectId: ProjectId;
-      readonly slot: number;
-    }>`
-      SELECT worktree_path AS "worktreePath", project_id AS "projectId", slot
-      FROM harness_checkouts WHERE session_id IS NOT NULL
-    `;
-    yield* Effect.forEach(
-      orphans,
-      (orphan) =>
-        Effect.gen(function* () {
-          const context = yield* clear({
-            projectId: orphan.projectId,
-            worktreePath: orphan.worktreePath,
-            projectCommands: "permitted",
-          });
-          yield* runVerb({
-            context,
-            env: yield* envFor(context, orphan.slot),
-            args: ["session", "stop"],
-            timeout: VERB_TIMEOUTS.sessionStop,
-            schema: Schema.Unknown,
-          });
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("could not stop a harness session left by a previous run", {
-              cause,
-            }),
-          ),
-          Effect.andThen(recordSessionId(orphan.worktreePath, null)),
-        ),
-      { discard: true },
-    );
-  }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning("could not read harness sessions left by a previous run", { cause }),
-    ),
-    Effect.forkIn(serviceScope),
-  );
-
   return HarnessService.of({
     describe,
     snapshot: Effect.sync(currentSnapshot),
@@ -1172,6 +1297,7 @@ const make = Effect.gen(function* () {
     start,
     stop,
     mark,
+    touch,
     viewer,
     streamTarget,
     doctor,
@@ -1198,7 +1324,7 @@ export const layerLive = layer.pipe(
       ManagedPolicy.layer,
       ProjectStore.layer,
       ProcessRunner.layer,
-      FetchHttpClient.layer,
+      HarnessScreen.layer.pipe(Layer.provide(ProcessRunner.layer)),
     ),
   ),
 );

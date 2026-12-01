@@ -1,8 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the stand-in stream server listens on a real Unix socket.
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
+import { HttpRouter } from "effect/http";
 
 import * as HarnessService from "./HarnessService.ts";
 import * as HarnessStreamProxy from "./HarnessStreamProxy.ts";
@@ -15,24 +21,21 @@ afterEach(async () => {
 const SESSION = "11111111-2222-3333-4444-555555555555";
 const TOKEN = "a".repeat(64);
 
-const fixture = () => {
-  const requests: Array<{ url: string; headers: Readonly<Record<string, string>> }> = [];
-  const client = HttpClient.make((request) =>
-    Effect.sync(() => {
-      requests.push({ url: request.url, headers: request.headers });
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response("<html>selkies</html>", {
-          headers: {
-            "content-type": "text/html",
-            "set-cookie": "selkies=1",
-            "www-authenticate": 'Basic realm="selkies"',
-            "x-frame-options": "DENY",
-          },
-        }),
-      );
-    }),
-  );
+/** A stream server that listens only on a Unix socket, as a session's does. */
+const fixture = async () => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-stream-"));
+  const socketPath = NodePath.join(folder, "stream.sock");
+  const requests: Array<{ url: string; headers: NodeHttp.IncomingHttpHeaders }> = [];
+  const upstream = NodeHttp.createServer((request, response) => {
+    requests.push({ url: request.url ?? "", headers: request.headers });
+    response.writeHead(200, {
+      "content-type": "text/html",
+      "set-cookie": "selkies=1",
+      "x-frame-options": "DENY",
+    });
+    response.end("<html>selkies</html>");
+  });
+  await new Promise<void>((resolve) => upstream.listen(socketPath, resolve));
   const { handler, dispose } = HttpRouter.toWebHandler(
     HarnessStreamProxy.routeLayer.pipe(
       Layer.provideMerge(
@@ -41,54 +44,55 @@ const fixture = () => {
             Effect.succeed(
               sessionId === SESSION && token === TOKEN
                 ? Option.some({
-                    origin: "http://127.0.0.1:5983",
+                    socketPath,
                     basePath: `/api/harness/stream/${SESSION}/`,
-                    authorization: "Basic cGxheWVyOnNlY3JldA==",
                     revoked: Effect.never,
+                    watching: (connection) => connection,
                   })
                 : Option.none(),
             ),
         }),
       ),
-      Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, client)),
     ),
     { disableLogger: true },
   );
-  disposers.push(dispose);
-  return { handler, requests };
+  disposers.push(async () => {
+    await dispose();
+    await new Promise((resolve) => upstream.close(resolve));
+    NodeFS.rmSync(folder, { recursive: true, force: true });
+  });
+  return { handler, requests, stopUpstream: () => new Promise((done) => upstream.close(done)) };
 };
 
 describe("harness stream proxy", () => {
-  it("forwards to the session's fixed loopback target with its login, never the browser's", async () => {
-    const { handler, requests } = fixture();
+  it("serves the session's stream page from its Unix socket, as the stream server itself and without T3 Code's credentials", async () => {
+    const { handler, requests } = await fixture();
     const response = await handler(
       new Request(`http://t3.test/api/harness/stream/${SESSION}/${TOKEN}/assets/app.js?x=1`, {
         headers: {
           cookie: "t3_session=secret",
           authorization: "Bearer t3-token",
           origin: "http://t3.test",
+          "accept-language": "en",
         },
       }),
     );
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("<html>selkies</html>");
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.url).toBe(
-      `http://127.0.0.1:5983/api/harness/stream/${SESSION}/assets/app.js?x=1`,
-    );
-    expect(requests[0]!.headers.authorization).toBe("Basic cGxheWVyOnNlY3JldA==");
+    expect(requests[0]!.url).toBe(`/api/harness/stream/${SESSION}/assets/app.js?x=1`);
     expect(requests[0]!.headers.cookie).toBeUndefined();
-    expect(requests[0]!.headers.origin).toBe("http://127.0.0.1:5983");
-    // Selkies refuses a websocket whose Origin does not match its Host.
-    expect(requests[0]!.headers.host).toBe("127.0.0.1:5983");
+    expect(requests[0]!.headers.authorization).toBeUndefined();
+    expect(requests[0]!.headers["accept-language"]).toBe("en");
+    expect(requests[0]!.headers.host).toBe("localhost");
+    expect(requests[0]!.headers.origin).toBe("http://localhost");
     expect(response.headers.get("set-cookie")).toBeNull();
-    expect(response.headers.get("www-authenticate")).toBeNull();
     expect(response.headers.get("x-frame-options")).toBeNull();
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
   });
 
   it("answers an unknown session or viewer token with 404 and contacts nothing", async () => {
-    const { handler, requests } = fixture();
+    const { handler, requests } = await fixture();
     for (const path of [
       `/api/harness/stream/${SESSION}/${"b".repeat(64)}/`,
       `/api/harness/stream/other/${TOKEN}/`,
@@ -101,7 +105,7 @@ describe("harness stream proxy", () => {
   });
 
   it("sends the page's own folder to its trailing slash, so its relative URLs resolve", async () => {
-    const { handler, requests } = fixture();
+    const { handler, requests } = await fixture();
     const response = await handler(
       new Request(`http://t3.test/api/harness/stream/${SESSION}/${TOKEN}`),
     );
@@ -110,17 +114,41 @@ describe("harness stream proxy", () => {
     expect(requests).toEqual([]);
   });
 
-  it("sends websocket upgrades the loopback target as both Host and Origin, with the login", () => {
+  it("says the stream is not answering when its server is gone, and refuses writes", async () => {
+    const { handler, stopUpstream } = await fixture();
+    const url = `http://t3.test/api/harness/stream/${SESSION}/${TOKEN}/`;
+    expect((await handler(new Request(url, { method: "POST", body: "x" }))).status).toBe(405);
+    await stopUpstream();
+    expect((await handler(new Request(url))).status).toBe(502);
+  });
+
+  it("hands a websocket upgrade on with its own handshake, the stream server's Host and Origin, and no compression", () => {
     expect(
-      HarnessStreamProxy.targetHeaders({
-        origin: "http://127.0.0.1:5983",
-        authorization: "Basic cGxheWVyOnNlY3JldA==",
-      }),
+      HarnessStreamProxy.upstreamHeaders(
+        {
+          host: "t3.test",
+          origin: "https://t3.test",
+          cookie: "t3_session=secret",
+          connection: "Upgrade",
+          upgrade: "websocket",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+          "sec-websocket-extensions": "permessage-deflate",
+        },
+        true,
+      ),
     ).toEqual({
-      host: "127.0.0.1:5983",
-      origin: "http://127.0.0.1:5983",
-      authorization: "Basic cGxheWVyOnNlY3JldA==",
+      host: "localhost",
+      origin: "http://localhost",
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+      "sec-websocket-version": "13",
     });
+    // An ordinary request keeps none of the handshake, and no Origin it did not send.
+    expect(
+      HarnessStreamProxy.upstreamHeaders({ host: "t3.test", connection: "keep-alive" }, false),
+    ).toEqual({ host: "localhost" });
   });
 
   it("splits a stream path into session, token and the rest", () => {

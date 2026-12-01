@@ -110,6 +110,11 @@ export function HarnessSessionCard(props: {
             }),
           ].join(" · ")}
         </Text>
+        {session.phase === "starting" && session.progress !== undefined ? (
+          <Text textRole="footnote" className="text-foreground-muted">
+            {session.progress}
+          </Text>
+        ) : null}
         {session.outbound ? (
           <Text textRole="footnote" className="text-danger-foreground">
             {gt("Outbound connections are possible from this session.")}
