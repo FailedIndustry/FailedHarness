@@ -110,7 +110,7 @@ export function PullRequestPacketTab({
                   key={claim.id}
                   environmentId={environmentId}
                   playAction={
-                    claim.playable && !behind ? (
+                    claim.playable ? (
                       <Button
                         size="xs"
                         variant="outline"
