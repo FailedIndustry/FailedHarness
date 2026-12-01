@@ -42,6 +42,7 @@ import {
   ChatGptHandoffState,
 } from "./providerSetup.ts";
 import * as Schema from "effect/Schema";
+import { VoiceCallError, VoiceCallStatus } from "./voiceCall.ts";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
@@ -673,6 +674,8 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  voiceCallsStatus: "voiceCalls.status",
+  voiceCallsCallMe: "voiceCalls.callMe",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   peerLinksLink: "peerLinks.link",
@@ -1021,6 +1024,15 @@ const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup
   payload: Schema.Struct({}),
   success: StorageCleanupReport,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+const WsVoiceCallsStatusRpc = Rpc.make(WS_METHODS.voiceCallsStatus, {
+  payload: Schema.Struct({}),
+  success: VoiceCallStatus,
+  error: Schema.Union([VoiceCallError, EnvironmentAuthorizationError]),
+});
+const WsVoiceCallsCallMeRpc = Rpc.make(WS_METHODS.voiceCallsCallMe, {
+  payload: Schema.Struct({}),
+  error: Schema.Union([VoiceCallError, EnvironmentAuthorizationError]),
 });
 const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageCleanupReport, {
   payload: Schema.Struct({}),
@@ -2757,6 +2769,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
   WsServerRunStorageCleanupRpc,
+  WsVoiceCallsStatusRpc,
+  WsVoiceCallsCallMeRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,

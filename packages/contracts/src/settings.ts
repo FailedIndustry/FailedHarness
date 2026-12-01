@@ -1407,6 +1407,37 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+/** When the server phones the owner about work their coordinator heard back on. */
+export const VoiceCallsCallMe = Schema.Literals(["off", "needs-you", "always"]);
+export type VoiceCallsCallMe = typeof VoiceCallsCallMe.Type;
+
+const voiceCallText = TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("")));
+const voiceCallSecret = SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")));
+
+/** Talking to a project's coordinator over a Telnyx phone number. */
+export const VoiceCallSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** The project whose coordinator a call talks to. */
+  projectId: Schema.NullOr(ProjectId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  telnyxApiKey: voiceCallSecret,
+  /** Telnyx's Ed25519 public key (base64), which signs its webhooks and media sockets. */
+  telnyxPublicKey: voiceCallText,
+  /** The Call Control application calls are placed through. */
+  telnyxConnectionId: voiceCallText,
+  /** The Telnyx number, in E.164. */
+  telnyxNumber: voiceCallText,
+  /** The owner's phone, in E.164: the only caller answered, and the number called back. */
+  ownerNumber: voiceCallText,
+  /** Digits an incoming call must give before it reaches the coordinator. */
+  pin: voiceCallSecret,
+  callMe: VoiceCallsCallMe.pipe(Schema.withDecodingDefault(Effect.succeed("needs-you" as const))),
+  /** Public https origin Telnyx reaches this server at; empty uses the T3 Connect tunnel. */
+  publicUrl: voiceCallText,
+  /** The OpenAI Realtime voice calls are answered in. */
+  voice: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("marin"))),
+});
+export type VoiceCallSettings = typeof VoiceCallSettings.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1447,6 +1478,9 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(Effect.succeed({ openai: "", xai: "", openrouter: "" })),
+  ),
+  voiceCalls: VoiceCallSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(VoiceCallSettings)({}))),
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
@@ -1920,6 +1954,21 @@ export const ServerSettingsPatch = Schema.Struct({
       openai: Schema.optionalKey(SettingsSecretValue),
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
+    }),
+  ),
+  voiceCalls: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+      telnyxApiKey: Schema.optionalKey(SettingsSecretValue),
+      telnyxPublicKey: Schema.optionalKey(TrimmedString),
+      telnyxConnectionId: Schema.optionalKey(TrimmedString),
+      telnyxNumber: Schema.optionalKey(TrimmedString),
+      ownerNumber: Schema.optionalKey(TrimmedString),
+      pin: Schema.optionalKey(SettingsSecretValue),
+      callMe: Schema.optionalKey(VoiceCallsCallMe),
+      publicUrl: Schema.optionalKey(TrimmedString),
+      voice: Schema.optionalKey(TrimmedString),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
