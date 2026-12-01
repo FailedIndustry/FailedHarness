@@ -1,6 +1,7 @@
 import { type HarnessSession, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 
 import * as HarnessService from "../../../harness/HarnessService.ts";
 import { collectPacket } from "../../../harness/harnessPackets.ts";
@@ -61,7 +62,7 @@ const ownSession = (
 const describeSession = (session: HarnessSession | null) => {
   if (session === null) return "No harness session for this checkout.";
   const parts = [
-    `Session ${session.id}: ${session.phase}`,
+    `Session ${session.id}: ${session.phase}${session.progress === undefined ? "" : ` (${session.progress})`}`,
     `by ${session.by}`,
     `network ${session.net}${session.outbound ? " (outbound possible)" : ""}`,
     session.recorded ? `recorded, ${session.markCount} marks` : "not recorded (marks refused)",
@@ -82,10 +83,9 @@ const withCommandEnv = Effect.fn("HarnessMcp.withCommandEnv")(function* (
   const env = yield* harness.commandEnv(session.id);
   if (Option.isNone(env)) return text;
   const assignments = Object.entries(env.value)
-    .filter(([name]) => name !== "T3CODE_STREAM_PATH")
     .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
     .join(" ");
-  return `${text} Run the harness's own commands for this session with these set: ${assignments}`;
+  return `${text} Run the harness's own commands for this session, and xdotool, with these set: ${assignments}`;
 });
 
 export const layer = McpToolAccess.toLayer(HarnessToolkit, {
@@ -93,9 +93,16 @@ export const layer = McpToolAccess.toLayer(HarnessToolkit, {
     Effect.gen(function* () {
       const checkout = yield* callerCheckout;
       const harness = yield* HarnessService.HarnessService;
-      const session = yield* harness
+      const started = yield* harness
         .start({ ...checkout, by: "agent", net, record })
         .pipe(Effect.mapError(failed));
+      // The service gives a start half an hour to build; the answer here is what became of it.
+      const settled = yield* harness.changes.pipe(
+        Stream.map((snapshot) => snapshot.sessions.find((session) => session.id === started.id)),
+        Stream.filter((session) => session?.phase !== "starting"),
+        Stream.runHead,
+      );
+      const session = Option.getOrUndefined(settled) ?? started;
       return { sessionId: session.id, phase: session.phase, text: yield* withCommandEnv(session) };
     }),
   ),
@@ -103,6 +110,8 @@ export const layer = McpToolAccess.toLayer(HarnessToolkit, {
     Effect.gen(function* () {
       const checkout = yield* callerCheckout;
       const harness = yield* HarnessService.HarnessService;
+      const known = ownSession(yield* harness.snapshot, checkout);
+      if (known !== null) yield* harness.touch(known.id);
       const session = ownSession(yield* harness.snapshot, checkout);
       return {
         sessionId: session?.id ?? null,

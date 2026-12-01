@@ -40,59 +40,19 @@ export type HarnessDoctorOutput = typeof HarnessDoctorOutput.Type;
 export const isHarnessDoctorRowReady = (row: Pick<HarnessDoctorRow, "state">) =>
   row.state === "present" || row.state === "ok";
 
-/** How to reach a streamed session. The password stays on the server. */
-export const HarnessAttach = Schema.Struct({
-  protocol: optionalNullable(Schema.String),
-  transport: optionalNullable(Schema.String),
-  url: optionalNullable(Schema.String),
-  /** The subfolder the stream is served under, when the harness honored `T3CODE_STREAM_PATH`. */
-  path: optionalNullable(Schema.String),
-  user: optionalNullable(Schema.String),
-  password: optionalNullable(Schema.String),
-  port: optionalNullable(Schema.Number),
-  relayed: optionalNullable(Schema.Boolean),
-  offer: optionalNullable(Schema.String),
-});
-export type HarnessAttach = typeof HarnessAttach.Type;
-
-/** What `session start` (and `session status` under `session`) answers. */
-export const HarnessSessionOutput = Schema.Struct({
-  ok: optionalNullable(Schema.Boolean),
-  id: optionalNullable(Schema.String),
-  slot: optionalNullable(Schema.Number),
-  by: optionalNullable(Schema.String),
-  streamed: optionalNullable(Schema.Boolean),
-  net: optionalNullable(Schema.String),
-  outbound: optionalNullable(Schema.Boolean),
-  stream: optionalNullable(Schema.String),
-  recorded: optionalNullable(Schema.Boolean),
-  recording: optionalNullable(Schema.String),
-  marks: optionalNullable(Schema.String),
-  attach: optionalNullable(HarnessAttach),
-});
-export type HarnessSessionOutput = typeof HarnessSessionOutput.Type;
-
-export const HarnessSessionStatusOutput = Schema.Struct({
-  ok: optionalNullable(Schema.Boolean),
-  running: optionalNullable(Schema.Boolean),
+/**
+ * A line `session run` prints on standard output while it runs. Anything else it prints there
+ * is ignored, and standard error is a free-form log.
+ */
+export const HarnessRunLine = Schema.Struct({
+  /** What it is doing now, shown to the person waiting. */
   phase: optionalNullable(Schema.String),
-  session: optionalNullable(HarnessSessionOutput),
-  attach: optionalNullable(HarnessAttach),
-  markCount: optionalNullable(Schema.Number),
+  /** True once the app is playable; the recording starts then. */
+  ready: optionalNullable(Schema.Boolean),
+  /** Why it is about to exit with a failure. */
+  error: optionalNullable(Schema.String),
 });
-export type HarnessSessionStatusOutput = typeof HarnessSessionStatusOutput.Type;
-
-export const HarnessSessionStopOutput = Schema.Struct({
-  ok: optionalNullable(Schema.Boolean),
-  id: optionalNullable(Schema.String),
-  recorded: optionalNullable(Schema.Boolean),
-  recording: optionalNullable(Schema.String),
-  durationMs: optionalNullable(Schema.Number),
-  video: optionalNullable(Schema.String),
-  marks: optionalNullable(Schema.String),
-  markCount: optionalNullable(Schema.Number),
-});
-export type HarnessSessionStopOutput = typeof HarnessSessionStopOutput.Type;
+export type HarnessRunLine = typeof HarnessRunLine.Type;
 
 export const HarnessMarkOutput = Schema.Struct({
   ok: optionalNullable(Schema.Boolean),
@@ -137,7 +97,7 @@ export const HarnessPacketOutcome = Schema.Struct({
 });
 export type HarnessPacketOutcome = typeof HarnessPacketOutcome.Type;
 
-/** A session T3 Code started. The stream's password never leaves the server. */
+/** A session T3 Code runs: its private desktop, the harness's `session run` on it, the recording. */
 export const HarnessSession = Schema.Struct({
   id: HarnessSessionId,
   projectId: ProjectId,
@@ -147,10 +107,12 @@ export const HarnessSession = Schema.Struct({
   by: HarnessSessionBy,
   net: HarnessNetwork,
   phase: HarnessSessionPhase,
-  /** The game, its server and the stream server can make outbound connections. */
+  /** What a starting session is doing, as the harness worded it. */
+  progress: Schema.optionalKey(Schema.String),
+  /** The game and its server can make outbound connections. */
   outbound: Schema.Boolean,
   streamed: Schema.Boolean,
-  /** A streamed session the server can proxy; open it with `harness.viewer`. */
+  /** A streamed session whose game is up; open it with `harness.viewer`. */
   viewable: Schema.Boolean,
   recorded: Schema.Boolean,
   recording: Schema.NullOr(Schema.String),

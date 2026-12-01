@@ -38,7 +38,7 @@ const SessionResult = Schema.Struct({
 const HarnessSessionStartTool = Tool.make("harness_session_start", {
   ...shared,
   description:
-    "Start a hidden playtest session of this thread's checkout with the project's harness (t3.json `harness`). `net` defaults to isolated (no outbound network); `record` defaults to on there, off for direct, and marks need it. Mark with harness_mark; end with harness_session_stop, which stores the review packet. Needs Full access.",
+    "Start a hidden playtest session of this thread's checkout with the project's harness (t3.json `harness`): T3 Code gives it a private desktop, the harness builds the checkout and runs it there, and this answers once it is playable or has failed. `net` defaults to isolated (no outbound network); `record` defaults to on there, off for direct, and marks need it. Mark with harness_mark; end with harness_session_stop, which stores the review packet. A session nobody uses for 30 minutes is stopped. Needs Full access.",
   parameters: Schema.Struct({
     net: Schema.optional(HarnessNetwork),
     record: Schema.optional(Schema.Boolean),
@@ -52,7 +52,7 @@ const HarnessSessionStartTool = Tool.make("harness_session_start", {
 const HarnessSessionStatusTool = Tool.make("harness_session_status", {
   ...shared,
   description:
-    "Read this checkout's harness session: phase, recording, marks, and after it stopped the stored packet's outcome.",
+    "Read this checkout's harness session: phase, recording, marks, the variables its desktop is reached with, and after it stopped the stored packet's outcome.",
   success: SessionResult,
 })
   .annotate(Tool.Readonly, true)

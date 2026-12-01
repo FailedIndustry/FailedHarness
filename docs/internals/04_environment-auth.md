@@ -73,19 +73,21 @@ model.
   approval, before it starts; one refused then ran nothing, so the project's `remove` does not run
   for it either.
 - **A project's harness runs only as a person approved it, and its stream is reached only with
-  a viewer token.** The `harness` path in a checkout's `t3.json` is approved like the layout
-  commands (kind `harness` in the same table, same write-side rule, same managed-policy switch)
-  and checked by [`HarnessService`](../../apps/server/src/harness/HarnessService.ts) at every
-  verb, who asked included: MCP callers below Full access get nothing. The approval is of the
-  path text, so a branch that edits the file itself runs as edited when a person plays it. A
-  streamed session's Selkies login stays on the server: the stream proxy under
-  `/api/harness/stream/<session>/<token>/` forwards only to that session's own loopback port and
-  adds the login itself. The token in the path is the credential, because an iframe cannot send
-  bearer or DPoP headers; only `harness.viewer` mints one, behind `orchestration:operate`, and it
-  ends with the client session that asked or the harness session. The page runs on the
-  environment's origin as approved project code, which is no new authority over a session that
-  can already run the harness. A session can only be stopped while its executable exists, so every
-  code path that deletes a checkout (the Git driver, task folders, storage cleanup) runs
+  a viewer token.** The `harness` path in the project folder's `t3.json` is approved like the
+  layout commands (kind `harness` in the same table, same write-side rule, same managed-policy
+  switch) and checked by [`HarnessService`](../../apps/server/src/harness/HarnessService.ts) at
+  every verb, who asked included: MCP callers below Full access get nothing. The approval is of
+  the path text, and it is the project folder's file that runs for every checkout; a project
+  folder that declares none leaves it to the checkout played. T3 Code, not the harness, runs
+  each session's desktop and stream server
+  ([`HarnessScreen`](../../apps/server/src/harness/HarnessScreen.ts)), in a sandbox with no
+  network: the stream server listens only on a Unix socket in a folder of T3 Code's own, with
+  no login, and the stream proxy under `/api/harness/stream/<session>/<token>/` is the only way
+  to it. The token in the path is the credential, because an iframe cannot send bearer or DPoP
+  headers; only `harness.viewer` mints one, behind `orchestration:operate`, and it ends with the
+  client session that asked or the harness session. The stream page runs on the environment's
+  origin, so it must stay T3 Code's pinned stream server and never become content a project
+  supplies. A checkout's session has to stop before the checkout goes, so every code path that deletes a checkout (the Git driver, task folders, storage cleanup) runs
   [`CheckoutRemovalHooks`](../../apps/server/src/workspace/CheckoutRemovalHooks.ts) first; a new
   remover must too.
 - **A repository's push hooks run for an agent below Full access only as a person approved
