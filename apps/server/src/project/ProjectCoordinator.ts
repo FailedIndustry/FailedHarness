@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { threadWorkspaceRoot } from "./threadWorkspaceRoot.ts";
 
 const COORDINATOR_TITLE = "Coordinator";
 
@@ -32,7 +34,8 @@ export class ProjectCoordinator extends Context.Service<
   {
     /**
      * The project's coordinator: its live one, or a new one in the project's own checkout on the
-     * owner's default model. Settling or archiving it lets the next open make another.
+     * owner's default model. Settling or archiving it lets the next open make another, and one
+     * whose workspace folder is gone is settled and replaced.
      */
     readonly open: (input: {
       readonly projectId: ProjectId;
@@ -50,19 +53,64 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const random = yield* SecureRandom.SecureRandom;
+  const fileSystem = yield* FileSystem.FileSystem;
   // One server makes every coordinator, so one lock keeps two opens from making two.
   const opening = yield* Semaphore.make(1);
 
   const fail = (reason: string) => (cause: unknown) =>
     new ProjectCoordinatorError({ reason, cause });
 
+  const isDirectory = (path: string) =>
+    fileSystem.stat(path).pipe(
+      Effect.map((stat) => stat.type === "Directory"),
+      Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+    );
+
+  const workspaceMissing = Effect.fn("ProjectCoordinator.workspaceMissing")(function* (
+    threadId: ThreadId,
+  ) {
+    const root = yield* threadWorkspaceRoot(threadId).pipe(
+      Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+      Effect.provideService(ProjectService.ProjectService, projects),
+    );
+    return root !== undefined && !(yield* isDirectory(root));
+  });
+
+  // Every run of a coordinator whose folder is gone fails, so it is retired rather than reused.
+  const retire = Effect.fn("ProjectCoordinator.retire")(function* (threadId: ThreadId) {
+    const commandId = `coordinator-retire:${yield* random.uuidV4()}`;
+    yield* threads
+      .dispatch({ type: "thread.settle", commandId: CommandId.make(commandId), threadId })
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not settle a coordinator whose folder is gone.", cause).pipe(
+            Effect.andThen(
+              threads.dispatch({
+                type: "thread.unpin",
+                commandId: CommandId.make(`${commandId}:unpin`),
+                threadId,
+              }),
+            ),
+          ),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not unpin a coordinator whose folder is gone.", cause),
+        ),
+      );
+  });
+
   const live = Effect.fn("ProjectCoordinator.live")(function* (projectId: ProjectId) {
     const listed = yield* threads
       .listProjectThreads({ projectId, includeSubagents: false })
       .pipe(Effect.mapError(fail("Could not read the project's threads.")));
-    return listed.find(
+    const candidates = listed.filter(
       (thread) => thread.coordinator === true && thread.settledOverride !== "settled",
     );
+    for (const thread of candidates) {
+      if (!(yield* workspaceMissing(thread.id))) return thread;
+      yield* retire(thread.id);
+    }
+    return undefined;
   });
 
   /** With no default model set, the model of the latest thread here, else anywhere. */
@@ -87,6 +135,11 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+    if (!(yield* isDirectory(project.workspaceRoot))) {
+      return yield* new ProjectCoordinatorError({
+        reason: `The project's folder no longer exists: ${project.workspaceRoot}`,
+      });
+    }
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(fail("Could not read settings.")),
     );

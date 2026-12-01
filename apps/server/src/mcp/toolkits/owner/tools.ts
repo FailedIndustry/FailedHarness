@@ -15,7 +15,11 @@ const NotifyOwnerTool = Tool.make("notify_owner", {
     }),
     urgency: OwnerNotifyUrgency,
   }),
-  success: Schema.Struct({ channel: OwnerNotifyChannel, ref: Schema.String }),
+  success: Schema.Struct({
+    channel: OwnerNotifyChannel,
+    ref: Schema.String,
+    downgraded: Schema.optional(Schema.String),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [
