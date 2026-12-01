@@ -1417,11 +1417,9 @@ const QuietHoursTime = TrimmedString.check(Schema.isPattern(/^$|^([01]\d|2[0-3])
 const voiceCallText = TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("")));
 const voiceCallSecret = SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")));
 
-/** Talking to a project's coordinator over a Telnyx phone number. */
+/** Talking to the coordinators over a Telnyx phone number. */
 export const VoiceCallSettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** The project whose coordinator a call talks to. */
-  projectId: Schema.NullOr(ProjectId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   telnyxApiKey: voiceCallSecret,
   /** Telnyx's Ed25519 public key (base64), which signs its webhooks and media sockets. */
   telnyxPublicKey: voiceCallText,
@@ -1520,6 +1518,10 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** The model every coordinator starts on. Null: the default model, else the last one used. */
+  coordinatorModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   defaultRuntimeMode: RuntimeMode.pipe(
@@ -1967,7 +1969,6 @@ export const ServerSettingsPatch = Schema.Struct({
   voiceCalls: Schema.optionalKey(
     Schema.Struct({
       enabled: Schema.optionalKey(Schema.Boolean),
-      projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
       telnyxApiKey: Schema.optionalKey(SettingsSecretValue),
       telnyxPublicKey: Schema.optionalKey(TrimmedString),
       telnyxConnectionId: Schema.optionalKey(TrimmedString),
@@ -2000,6 +2001,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  coordinatorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

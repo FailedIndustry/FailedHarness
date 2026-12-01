@@ -133,6 +133,7 @@ import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { CloudVoiceConfiguration } from "./CloudVoiceConfiguration";
+import { CoordinatorModelSettings } from "./CoordinatorModelSettings";
 import { PhoneCallSettings } from "./PhoneCallSettings";
 import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
@@ -1929,6 +1930,7 @@ export function VoiceSettingsPanel() {
         ) : null}
       </SettingsSection>
 
+      <CoordinatorModelSettings />
       <PhoneCallSettings />
     </SettingsPageContainer>
   );

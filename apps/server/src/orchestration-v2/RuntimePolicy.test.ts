@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -26,6 +27,8 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
+const scratchProjectId = ProjectId.make("project:scratch");
+const baseDir = "/t3-home";
 const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = {
   instanceId: providerInstanceId,
@@ -102,6 +105,8 @@ const layerWithPolicy = (
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
+    Layer.provide(Layer.succeed(ServerConfig.ServerConfig, { baseDir } as never)),
+    Layer.provide(NodeServices.layer),
     Layer.provide(layerWorkspaceFolders),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -114,11 +119,11 @@ const layerWithPolicy = (
     ),
     Layer.provide(
       Layer.mock(ProjectStore.ProjectStoreV2)({
-        get: () =>
+        get: (id) =>
           Effect.succeedSome({
-            projectId,
+            projectId: id,
             title: "Project",
-            workspaceRoot: "/project-root",
+            workspaceRoot: id === scratchProjectId ? `${baseDir}/scratch` : "/project-root",
             defaultModelSelection: null,
             defaultThreadEnvMode: null,
             hasCustomTitle: false,
@@ -219,14 +224,20 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
     }),
   );
 
-  it.effect("marks only the project's coordinator, whose instructions follow the mark", () =>
+  it.effect("marks only coordinators, the No project's as the top one", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;
       const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
 
-      assert.isTrue(
+      assert.strictEqual(
         (yield* policy.resolve({ thread: { ...thread, coordinator: true }, modelSelection }))
           .coordinator,
+        "project",
+      );
+      const top = { ...thread, projectId: scratchProjectId, coordinator: true };
+      assert.strictEqual(
+        (yield* policy.resolve({ thread: top, modelSelection })).coordinator,
+        "top",
       );
       assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "coordinator");
     }),

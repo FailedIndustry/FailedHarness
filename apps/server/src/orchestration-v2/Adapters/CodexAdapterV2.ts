@@ -176,7 +176,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   buildWorkspaceInstructions,
-  COORDINATOR_INSTRUCTIONS,
+  coordinatorInstructions,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -1004,14 +1004,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
     // Its own entry: with a long folder list the runtime entry would pass Codex's 4,000-byte cap.
     const coordinatorContext =
-      input.runtimePolicy.coordinator === true
-        ? {
+      input.runtimePolicy.coordinator === undefined
+        ? undefined
+        : {
             t3_code_coordinator: {
               kind: "application" as const,
-              value: COORDINATOR_INSTRUCTIONS,
+              value: coordinatorInstructions(input.runtimePolicy.coordinator),
             },
-          }
-        : undefined;
+          };
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&

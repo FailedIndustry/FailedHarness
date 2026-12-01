@@ -29,6 +29,7 @@ const RUN = RunId.make("run-1");
 const FROM_COORDINATOR = MessageId.make("from-coordinator");
 const FROM_OWNER = MessageId.make("from-owner");
 const FOLLOW_UP = MessageId.make("follow-up");
+const FROM_ITSELF = MessageId.make("from-itself");
 
 const thread = (
   id: ThreadId,
@@ -86,6 +87,7 @@ const react = (
   event: OrchestrationV2DomainEvent,
   world: {
     readonly coordinator?: OrchestrationV2AppThread;
+    readonly child?: OrchestrationV2AppThread;
     readonly childRun?: OrchestrationV2Run;
     readonly coordinatorRuns?: ReadonlyArray<OrchestrationV2Run>;
     readonly reply?: string;
@@ -97,7 +99,7 @@ const react = (
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     const threads = new Map([
       [COORDINATOR, world.coordinator ?? thread(COORDINATOR)],
-      [CHILD, thread(CHILD)],
+      [CHILD, world.child ?? thread(CHILD)],
     ]);
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>([
       [
@@ -117,6 +119,14 @@ const react = (
         } as OrchestrationV2ConversationMessage,
       ],
       [FROM_OWNER, { id: FROM_OWNER } as OrchestrationV2ConversationMessage],
+      [
+        FROM_ITSELF,
+        {
+          id: FROM_ITSELF,
+          senderThreadId: CHILD,
+          text: "Note to self.",
+        } as OrchestrationV2ConversationMessage,
+      ],
     ]);
     const layer = CoordinatorReportReactor.layer.pipe(
       Layer.provide(
@@ -213,6 +223,31 @@ describe("CoordinatorReportReactor", () => {
         });
         if (failure?.type !== "message.dispatch") return assert.fail("no failure wake");
         assert.include(failure.text, "It failed: No workspace folder.");
+      }),
+  );
+
+  it.effect(
+    "wakes the top coordinator with the pairing when a project coordinator answers what it sent",
+    () =>
+      Effect.gen(function* () {
+        const projectCoordinator = thread(CHILD, { title: "Coordinator", coordinator: true });
+        const [wake] = yield* react(runEvent(run()), {
+          coordinator: thread(COORDINATOR, { title: "Top coordinator" }),
+          child: projectCoordinator,
+          reply: "Started Invoice export from main.",
+        });
+        if (wake?.type !== "message.dispatch") return assert.fail("no wake");
+        assert.strictEqual(wake.threadId, COORDINATOR);
+        assert.include(wake.text, 'Thread "Coordinator" (threadId child) finished its turn');
+        assert.include(wake.text, 'You said: "Add a CSV export button."');
+        assert.include(wake.text, 'It answered: "Started Invoice export from main."');
+
+        // A coordinator never reports a turn to itself, which would loop.
+        const own = run({ userMessageId: FROM_ITSELF });
+        assert.lengthOf(
+          yield* react(runEvent(own), { child: projectCoordinator, childRun: own }),
+          0,
+        );
       }),
   );
 

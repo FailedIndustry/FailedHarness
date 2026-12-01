@@ -5,7 +5,6 @@ import {
   MessageId,
   type OwnerNotifyChannel,
   type OwnerNotifyUrgency,
-  type ProjectId,
   type RunId,
   type ThreadId,
   VoiceCallError,
@@ -22,6 +21,7 @@ import * as Effect from "effect/Effect";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
@@ -32,6 +32,8 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import { latestRun as readLatestRun, type LatestRun, stateOf } from "../project/threadState.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -50,7 +52,6 @@ export const VOICE_CALL_WEBHOOK_PATH = "/api/voice-calls/telnyx/webhook";
 export const VOICE_CALL_MEDIA_PATH = "/api/voice-calls/telnyx/media";
 
 const MAX_PIN_ATTEMPTS = 3;
-const STATUS_THREADS = 8;
 const READ_THREAD_CHARS = 1_200;
 // Telnyx joins up to ten segments into one text; longer is refused.
 const MAX_TEXT_CHARS = 1_200;
@@ -65,11 +66,12 @@ const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const PIN_INSTRUCTIONS = `You answer the owner's T3 Code phone line. Ask for their PIN. When they say digits, call check_pin with only the digits. Talk about nothing else until check_pin succeeds.`;
 
-const LINE_INSTRUCTIONS = `You are the owner's T3 Code phone line. They may be driving: answer in one or two short sentences, with no lists, links or code.
-You do not do the work. For new work, a change of plan, or anything that needs research or judgement, call send_message with the owner's words for the coordinator, tell them it is on its way, and carry on. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as system messages: pass each on in a sentence or two, saying what it answers.
+const LINE_INSTRUCTIONS = `You are the owner's T3 Code phone line, over all their projects. They may be driving: answer in one or two short sentences, with no lists, links or code.
+You do not do the work. For new work, a change of plan, or anything that needs research or judgement, call send_message with the owner's words, tell them it is on its way, and carry on. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as system messages: pass each on in a sentence or two, saying what it answers.
 For where things stand, call get_status; for one thread, read_thread. Answer a thread's question with answer_question; approvals need the app.
+When a tool says a name could mean several projects or threads, ask the owner which one.
 Send anything that reads badly aloud, such as a link or a long summary, with text_me.
-System messages also bring notices from the coordinator. Tell the owner the gist briefly.
+System messages also bring notices from the coordinators. Tell the owner the gist briefly.
 When the owner is done, say a short goodbye and call hang_up.`;
 
 const PIN_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
@@ -86,9 +88,13 @@ const PIN_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
 ];
 
 const threadName = { type: "string", description: "The thread's title, or part of it." };
+const projectName = {
+  type: "string",
+  description: "The project's name, or part of it. Omit to look across every project.",
+};
 const oneThread = {
   type: "object",
-  properties: { thread: threadName },
+  properties: { thread: threadName, project: projectName },
   required: ["thread"],
   additionalProperties: false,
 };
@@ -97,7 +103,7 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   {
     name: "get_status",
     description:
-      "The project's active threads and whether each is working, done, failed, or waiting for the owner.",
+      "Every project's active threads and whether each is working, done, failed, or waiting for the owner.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -109,18 +115,24 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   {
     name: "send_message",
     description:
-      "Send the owner's words to the coordinator, or to one thread. Returns at once; the reply arrives later.",
+      "Send the owner's words to a coordinator, or to one thread. Returns at once; the reply arrives later.",
     parameters: {
       type: "object",
       properties: {
         to: {
           type: "string",
-          description: "A thread's title, or part of it. Omit for the coordinator.",
+          description: "A thread's title, or part of it. Omit for a coordinator.",
+        },
+        project: {
+          type: "string",
+          description:
+            "The project's name, or part of it. With no thread, its coordinator. Omit both for the top coordinator.",
         },
         text: { type: "string", description: "The owner's words." },
         replyTo: {
           type: "string",
-          description: "The ref of a notice the owner is answering. Sends to the coordinator.",
+          description:
+            "The ref of a notice the owner is answering. Sends to whoever sent the notice.",
         },
         mode: {
           type: "string",
@@ -138,7 +150,11 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
     description: "Answer the question a thread waits on: one answer per part, in order.",
     parameters: {
       type: "object",
-      properties: { thread: threadName, answers: { type: "array", items: { type: "string" } } },
+      properties: {
+        thread: threadName,
+        project: projectName,
+        answers: { type: "array", items: { type: "string" } },
+      },
       required: ["thread", "answers"],
       additionalProperties: false,
     },
@@ -166,7 +182,6 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
 ];
 
 const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
 const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
 
@@ -225,6 +240,12 @@ interface CallSession {
   notify: ((text: string) => Effect.Effect<void>) | null;
 }
 
+/** Who the owner's words go to: a thread by name or id, or a coordinator. */
+type Recipient =
+  | { readonly kind: "thread"; readonly name: string; readonly project: string | undefined }
+  | { readonly kind: "thread-id"; readonly threadId: ThreadId }
+  | { readonly kind: "coordinator"; readonly project: string | undefined };
+
 /** A message the owner sent by call or text, whose run's ending they hear back about. */
 interface AwaitedReply {
   readonly request: string;
@@ -262,6 +283,8 @@ export class VoiceCalls extends Context.Service<
     readonly notifyOwner: (input: {
       readonly message: string;
       readonly urgency: OwnerNotifyUrgency;
+      /** The thread the owner's reply goes back to; without one, the top coordinator. */
+      readonly senderThreadId?: ThreadId | undefined;
     }) => Effect.Effect<
       {
         readonly channel: OwnerNotifyChannel;
@@ -304,12 +327,17 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const coordinators = yield* ProjectCoordinator.ProjectCoordinator;
+  const projects = yield* ProjectService.ProjectService;
   const connector = yield* Realtime.RealtimeConnector;
   const sessions = new Map<string, CallSession>();
   /** By `threadId:runId`, the run a message the owner sent went into. */
   const awaiting = new Map<string, AwaitedReply>();
   /** Notices that reached the owner and have no reply yet, oldest first. */
-  const notices: Array<{ readonly ref: string; readonly message: string }> = [];
+  const notices: Array<{
+    readonly ref: string;
+    readonly message: string;
+    readonly from: ThreadId | undefined;
+  }> = [];
   /** When the server rang or texted the owner on its own, within the last hour. */
   const reached = { call: [] as Array<number>, text: [] as Array<number> };
 
@@ -332,25 +360,33 @@ const make = Effect.gen(function* () {
   const overLimit = (channel: "call" | "text") =>
     `The owner was already ${channel === "call" ? "called" : "texted"} ${REACH_LIMIT[channel]} times in the last hour, so this went ${channel === "call" ? "by text" : "to the app only"}.`;
 
-  const remember = (ref: string, message: string) => {
-    notices.push({ ref, message });
+  const remember = (ref: string, message: string, from: ThreadId | undefined) => {
+    notices.push({ ref, message, from });
     if (notices.length > MAX_OPEN_NOTICES) notices.shift();
   };
   /**
    * Pairs the owner's reply with the notice it answers: the one whose ref it names, else the
-   * latest. The coordinator gets both and decides what the reply means.
+   * latest. It goes to whoever sent the notice, which gets both and decides what it means; words
+   * that answer no notice go to the top coordinator.
    */
-  const pairReply = (reply: string, ref?: string) => {
+  const pairReply = (
+    reply: string,
+    ref?: string,
+  ): { readonly text: string; readonly to: Recipient } => {
+    const top = { kind: "coordinator", project: undefined } as const;
     const mentions = (notice: { readonly ref: string }) =>
       new RegExp(`\\b${notice.ref}\\b`, "i").test(reply);
     const notice =
       ref === undefined
         ? (notices.findLast(mentions) ?? notices.at(-1))
         : notices.find((candidate) => candidate.ref === ref.trim().toUpperCase());
-    if (notice === undefined) return reply;
+    if (notice === undefined) return { text: reply, to: top };
     notices.splice(notices.indexOf(notice), 1);
     const words = reply.replace(new RegExp(`\\[?\\b${notice.ref}\\b\\]?:?`, "i"), "").trim();
-    return `Owner replied to ${notice.ref} "${notice.message}": ${words}`;
+    return {
+      text: `Owner replied to ${notice.ref} "${notice.message}": ${words}`,
+      to: notice.from === undefined ? top : { kind: "thread-id", threadId: notice.from },
+    };
   };
 
   const config = settingsService.getSettings.pipe(Effect.map((settings) => settings.voiceCalls));
@@ -447,67 +483,23 @@ const make = Effect.gen(function* () {
     return last?.type === "error" ? last.failure.message : "It recorded no reason.";
   });
 
-  const latestRun = (threadId: ThreadId) =>
-    projections
-      .getThreadRecords(threadId, ["runs", "runtimeRequests"], {
-        latestRunLimit: 1,
-        runtimeRequestStatuses: ["pending"],
-      })
-      .pipe(
-        Effect.map(({ runs, runtimeRequests }) => ({
-          run: runs.toSorted((a, b) => b.ordinal - a.ordinal)[0],
-          requests: runtimeRequests,
-        })),
-      );
+  const latestRun = (threadId: ThreadId) => readLatestRun(projections, threadId);
 
-  type LatestRun = Effect.Success<ReturnType<typeof latestRun>>;
+  const findThread = (name: string, project: string) =>
+    coordinators
+      .findThread({ name, project: project.trim() === "" ? undefined : project })
+      .pipe(Effect.result);
 
-  const stateOf = ({ run, requests }: LatestRun) =>
-    requests.length > 0
-      ? "waiting for the owner"
-      : run === undefined
-        ? "idle"
-        : ACTIVE_RUN_STATUSES.has(run.status)
-          ? "working"
-          : run.status === "completed"
-            ? "done"
-            : run.status === "failed"
-              ? "failed"
-              : "stopped";
-
-  const activeThreads = Effect.fn("VoiceCalls.activeThreads")(function* (projectId: ProjectId) {
-    const listed = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
-    return listed
-      .filter((thread) => thread.coordinator !== true && thread.settledAt === null)
-      .toSorted(
-        (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
-      );
-  });
-
-  const findThread = Effect.fn("VoiceCalls.findThread")(function* (
-    projectId: ProjectId,
-    name: string,
-  ) {
-    const wanted = name.trim().toLowerCase();
-    if (wanted === "") return null;
-    return (
-      (yield* activeThreads(projectId)).find((candidate) =>
-        candidate.title.toLowerCase().includes(wanted),
-      ) ?? null
-    );
-  });
-  const noThread = (name: string) => ({ error: `No active thread is called "${name}".` });
-
-  const getStatus = Effect.fn("VoiceCalls.getStatus")(function* (projectId: ProjectId) {
-    const active = yield* activeThreads(projectId);
-    const shown = active.slice(0, STATUS_THREADS);
-    const states = yield* Effect.forEach(shown, (thread) =>
-      latestRun(thread.id).pipe(
-        Effect.map((latest) => ({ title: thread.title, state: stateOf(latest) })),
-      ),
-    );
-    return { threads: states, notShown: active.length - shown.length };
-  });
+  const getStatus = coordinators.status.pipe(
+    Effect.map((status) => ({
+      projects: status.projects.map((entry) => ({
+        project: entry.project,
+        threads: entry.threads.map(({ title, state }) => ({ title, state })),
+        notShown: entry.notShown,
+      })),
+    })),
+    Effect.catch((error) => Effect.succeed({ error: error.message })),
+  );
 
   /** What a waiting thread asks the owner, as the app shows it. */
   const waitingOn = Effect.fn("VoiceCalls.waitingOn")(function* (
@@ -541,12 +533,10 @@ const make = Effect.gen(function* () {
     return item.title ?? (item.type === "command_execution" ? item.input : item.type);
   });
 
-  const readThread = Effect.fn("VoiceCalls.readThread")(function* (
-    projectId: ProjectId,
-    name: string,
-  ) {
-    const thread = yield* findThread(projectId, name);
-    if (thread === null) return noThread(name);
+  const readThread = Effect.fn("VoiceCalls.readThread")(function* (name: string, project: string) {
+    const found = yield* findThread(name, project);
+    if (found._tag === "Failure") return { error: found.failure.message };
+    const thread = found.success;
     const latest = yield* latestRun(thread.id);
     const { run } = latest;
     const state = stateOf(latest);
@@ -573,57 +563,100 @@ const make = Effect.gen(function* () {
     };
   });
 
-  /** Sends the owner's words as the owner, as the app's composer would; the reply comes back by `via`. */
+  /** Sends to a thread as the owner, as the app's composer would. */
+  const sendToThread = Effect.fn("VoiceCalls.sendToThread")(function* (input: {
+    readonly to: Exclude<Recipient, { readonly kind: "coordinator" }>;
+    readonly text: string;
+    readonly mode: (typeof SEND_MODES)[keyof typeof SEND_MODES];
+    readonly id: string;
+  }) {
+    const found =
+      input.to.kind === "thread"
+        ? yield* findThread(input.to.name, input.to.project ?? "")
+        : yield* threads
+            .getThreadShell(input.to.threadId)
+            .pipe(
+              Effect.map((shell) =>
+                shell === null
+                  ? Result.fail({ message: "That thread no longer exists." })
+                  : Result.succeed(shell),
+              ),
+            );
+    if (found._tag === "Failure") return yield* Effect.fail(found.failure);
+    const thread = found.success;
+    const sent = yield* threads.sendToThread({
+      projectId: thread.projectId,
+      commandId: CommandId.make(input.id),
+      threadId: thread.id,
+      messageId: MessageId.make(input.id),
+      text: input.text,
+      attachments: [],
+      mode: input.mode,
+      createdBy: "user",
+      creationSource: "server",
+    });
+    return {
+      threadId: thread.id,
+      runId: sent.run.id,
+      title: thread.coordinator === true ? null : thread.title,
+      delivery: sent.delivery,
+    };
+  });
+
+  /** Sends the owner's words as the owner; the reply comes back by `via`. */
   const sendMessage = Effect.fn("VoiceCalls.sendMessage")(function* (input: {
-    readonly projectId: ProjectId;
-    readonly to: string;
+    readonly to: Recipient;
     readonly text: string;
     readonly mode: keyof typeof SEND_MODES;
     readonly via: AwaitedReply["via"];
     /** Makes a retried delivery, such as a text Telnyx sends twice, one message. */
     readonly id?: string;
   }) {
-    const name = input.to.trim();
-    const toCoordinator = name === "" || name.toLowerCase() === "coordinator";
-    const target = toCoordinator ? null : yield* findThread(input.projectId, name);
-    if (!toCoordinator && target === null) return noThread(name);
-    const threadId =
-      target?.id ?? (yield* coordinators.open({ projectId: input.projectId })).threadId;
     const id = input.id ?? `voice-call:${yield* random.uuidV4()}`;
-    const messageId = MessageId.make(id);
-    const sent = yield* threads
-      .sendToThread({
-        projectId: input.projectId,
-        commandId: CommandId.make(id),
-        threadId,
-        messageId,
-        text: input.text,
-        attachments: [],
-        mode: SEND_MODES[input.mode],
-        createdBy: "user",
-        creationSource: "server",
-      })
-      .pipe(
-        Effect.map((result) => ({ ok: true as const, result })),
-        // A mode this thread or its provider cannot take is the caller's to hear, not a crash.
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
-      );
+    const mode = SEND_MODES[input.mode];
+    const to = input.to;
+    const delivered =
+      to.kind === "coordinator"
+        ? coordinators
+            .message({
+              project: to.project,
+              text: input.text,
+              mode,
+              createdBy: "user",
+              creationSource: "server",
+              id,
+            })
+            .pipe(
+              Effect.map((result) => ({
+                threadId: result.threadId,
+                runId: result.run.id,
+                title: to.project === undefined ? null : `${result.project} coordinator`,
+                delivery: result.delivery,
+              })),
+            )
+        : sendToThread({ to, text: input.text, mode, id });
+    const sent = yield* delivered.pipe(
+      Effect.map((result) => ({ ok: true as const, result })),
+      // A mode this thread or its provider cannot take is the caller's to hear, not a crash.
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
+    );
     if (!sent.ok) return { error: sent.error };
-    awaiting.set(`${threadId}:${sent.result.run.id}`, {
+    awaiting.set(`${sent.result.threadId}:${sent.result.runId}`, {
       request: input.text,
-      threadTitle: target?.title ?? null,
+      threadTitle: sent.result.title,
       via: input.via,
     });
-    return { messageId, delivery: sent.result.delivery };
+    return { messageId: MessageId.make(id), delivery: sent.result.delivery };
   });
 
   const answerQuestion = Effect.fn("VoiceCalls.answerQuestion")(function* (
-    projectId: ProjectId,
     name: string,
+    project: string,
     answers: ReadonlyArray<string>,
   ) {
-    const thread = yield* findThread(projectId, name);
-    if (thread === null) return noThread(name);
+    const found = yield* findThread(name, project);
+    if (found._tag === "Failure") return { error: found.failure.message };
+    const thread = found.success;
     const { requests } = yield* latestRun(thread.id);
     const request = requests.find((candidate) => candidate.kind === "user_input");
     if (request === undefined) return { error: `"${thread.title}" has no question waiting.` };
@@ -655,14 +688,12 @@ const make = Effect.gen(function* () {
     return { answered: true };
   });
 
-  const stopThread = Effect.fn("VoiceCalls.stopThread")(function* (
-    projectId: ProjectId,
-    name: string,
-  ) {
-    const thread = yield* findThread(projectId, name);
-    if (thread === null) return noThread(name);
+  const stopThread = Effect.fn("VoiceCalls.stopThread")(function* (name: string, project: string) {
+    const found = yield* findThread(name, project);
+    if (found._tag === "Failure") return { error: found.failure.message };
+    const thread = found.success;
     const result = yield* threads.interruptThread({
-      projectId,
+      projectId: thread.projectId,
       commandId: CommandId.make(`voice-call:${yield* random.uuidV4()}`),
       threadId: thread.id,
       reason: "The owner stopped it by phone.",
@@ -711,15 +742,14 @@ const make = Effect.gen(function* () {
   ) {
     const message = decodeText(payload);
     if (message._tag === "None") return;
-    // A text cannot carry a PIN, so it is only ever words for the coordinator, never an approval.
-    if (message.value.from.phone_number !== settings.ownerNumber || settings.projectId === null)
-      return;
+    // A text cannot carry a PIN, so it is only ever words for a coordinator, never an approval.
+    if (message.value.from.phone_number !== settings.ownerNumber) return;
     const text = message.value.text?.trim() ?? "";
     if (text === "") return;
+    const paired = pairReply(text);
     const sent = yield* sendMessage({
-      projectId: settings.projectId,
-      to: "",
-      text: pairReply(text),
+      to: paired.to,
+      text: paired.text,
       mode: "queue",
       via: "text",
       ...(message.value.id === undefined ? {} : { id: `voice-text:${message.value.id}` }),
@@ -753,7 +783,7 @@ const make = Effect.gen(function* () {
       if (type === "call.initiated" && payload.direction === "incoming") {
         // Caller ID can be spoofed, so a PIN is required too; without one, nobody is answered.
         const pin = yield* requireSettingsSecret(resolver, settings.pin);
-        if (payload.from !== settings.ownerNumber || pin === "" || settings.projectId === null) {
+        if (payload.from !== settings.ownerNumber || pin === "") {
           yield* client.hangup(payload.call_control_id);
           return 200;
         }
@@ -880,32 +910,41 @@ const make = Effect.gen(function* () {
           yield* sendText(settings, text("text"));
           return { sent: true };
         }
-        const projectId = settings.projectId;
-        if (projectId === null) return { error: "No project is set for calls." };
         switch (name) {
           case "get_status":
-            return yield* getStatus(projectId);
+            return yield* getStatus;
           case "read_thread":
-            return yield* readThread(projectId, text("thread"));
+            return yield* readThread(text("thread"), text("project"));
           case "send_message": {
             const mode = text("mode");
             const replyTo = text("replyTo");
+            const thread = text("to").trim();
+            const project = text("project").trim() === "" ? undefined : text("project");
+            const paired =
+              replyTo === ""
+                ? {
+                    text: text("text"),
+                    to:
+                      thread === "" || thread.toLowerCase() === "coordinator"
+                        ? ({ kind: "coordinator", project } as const)
+                        : ({ kind: "thread", name: thread, project } as const),
+                  }
+                : pairReply(text("text"), replyTo);
             return yield* sendMessage({
-              projectId,
-              to: replyTo === "" ? text("to") : "",
-              text: replyTo === "" ? text("text") : pairReply(text("text"), replyTo),
+              to: paired.to,
+              text: paired.text,
               mode: mode === "steer" || mode === "interrupt" ? mode : "queue",
               via: session,
             });
           }
           case "answer_question":
             return yield* answerQuestion(
-              projectId,
               text("thread"),
+              text("project"),
               Array.isArray(input.answers) ? input.answers.map(String) : [],
             );
           case "stop_thread":
-            return yield* stopThread(projectId, text("thread"));
+            return yield* stopThread(text("thread"), text("project"));
         }
         return { error: `There is no ${name} tool.` };
       });
@@ -1047,7 +1086,7 @@ const make = Effect.gen(function* () {
   });
 
   const notifyOwner: VoiceCalls["Service"]["notifyOwner"] = Effect.fn("VoiceCalls.notifyOwner")(
-    function* ({ message, urgency }) {
+    function* ({ message, urgency, senderThreadId }) {
       const ref = yield* newRef;
       const settings = yield* config.pipe(Effect.mapError(toVoiceCallError));
       if (!settings.enabled) return { channel: "app" as const, ref };
@@ -1056,7 +1095,7 @@ const make = Effect.gen(function* () {
       // Whatever its urgency, a notice reaches an owner already on the line there.
       const live = liveCall();
       if (live?.notify) {
-        remember(ref, message);
+        remember(ref, message, senderThreadId);
         yield* live.notify(spoken);
         return { channel: "on-call" as const, ref };
       }
@@ -1080,7 +1119,7 @@ const make = Effect.gen(function* () {
             ),
           );
           if (placed) {
-            remember(ref, message);
+            remember(ref, message, senderThreadId);
             return result("call");
           }
         } else downgrades.push(overLimit("call"));
@@ -1089,7 +1128,7 @@ const make = Effect.gen(function* () {
         downgrades.push(overLimit("text"));
         return result("app");
       }
-      remember(ref, message);
+      remember(ref, message, senderThreadId);
       yield* sendText(settings, texted);
       return result("text");
     },
@@ -1108,11 +1147,13 @@ const make = Effect.gen(function* () {
     runId: RunId,
   ) {
     const settings = yield* config;
-    if (!settings.enabled || settings.projectId === null) return;
+    if (!settings.enabled) return;
     const thread = yield* projections.findThread(threadId);
-    if (thread?.coordinator !== true || thread.projectId !== settings.projectId) return;
+    if (thread?.coordinator !== true) return;
+    const project = yield* projects.getById(thread.projectId);
+    const of = Option.match(project, { onNone: () => "", onSome: (shell) => ` of ${shell.title}` });
     yield* notifyOwner({
-      message: `Your coordinator failed: ${yield* failureOf(threadId, runId)}`,
+      message: `${thread.title}${of} failed: ${yield* failureOf(threadId, runId)}`,
       urgency: "normal",
     });
   });
@@ -1133,7 +1174,6 @@ const make = Effect.gen(function* () {
       ["telnyx-number", settings.telnyxNumber !== ""],
       ["owner-number", settings.ownerNumber !== ""],
       ["pin", settings.pin !== ""],
-      ["project", settings.projectId !== null],
       ["openai-api-key", hasOpenaiKey],
     ];
     return {

@@ -10,10 +10,14 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -135,11 +139,28 @@ export const layerFromProjectStore: Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
+  | ServerConfig.ServerConfig
+  | FileSystem.FileSystem
+  | Path.Path
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const path = yield* Path.Path;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const scratchRoot = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
+    // The No project's coordinator is the top one; that project may live at the link or its target.
+    const isScratchProject = Effect.fn("RuntimePolicyV2.isScratchProject")(
+      function* (projectId: ProjectId) {
+        const project = yield* projects.get(projectId);
+        if (Option.isNone(project)) return false;
+        const root = path.resolve(project.value.workspaceRoot);
+        if (root === scratchRoot) return true;
+        return root === (yield* fileSystem.realPath(scratchRoot));
+      },
+      Effect.orElseSucceed(() => false),
+    );
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
@@ -196,7 +217,13 @@ export const layerFromProjectStore: Layer.Layer<
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
-          ...(input.thread.coordinator === true ? { coordinator: true } : {}),
+          ...(input.thread.coordinator === true
+            ? {
+                coordinator: (yield* isScratchProject(input.thread.projectId))
+                  ? ("top" as const)
+                  : ("project" as const),
+              }
+            : {}),
         });
       }),
     });
