@@ -285,7 +285,11 @@ export function usePlayClaimAction({
   const play = async (claim: { readonly id: string; readonly title: string }) => {
     if (disabled) return;
     setPendingClaim(claim.id);
-    const result = await prepare.run({ reference: pullRequestUrl, mode: "worktree" });
+    const result = await prepare.run({
+      reference: pullRequestUrl,
+      mode: "worktree",
+      reviewedHead: head,
+    });
     setPendingClaim(null);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {

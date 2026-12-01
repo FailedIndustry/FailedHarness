@@ -30,6 +30,8 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   reply: vi.fn(),
   start: vi.fn(),
+  stop: vi.fn(),
+  prepare: vi.fn(),
 }));
 
 vi.mock("~/assets/assetUrls", () => ({
@@ -46,19 +48,27 @@ vi.mock("~/state/use-atom-command", () => ({
 vi.mock("~/state/sourceControlActions", () => ({
   usePreparePullRequestThreadAction: () => ({
     isAllowed: true,
-    run: async () => AsyncResult.success({ worktreePath: "/worktree", isOnPullRequestHead: true }),
+    run: (input: unknown) => state.prepare(input),
   }),
 }));
 vi.mock("~/state/harness", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
+  const Effect = await import("effect/Effect");
   const allowed = Atom.make(true);
   const snapshot = Atom.make(AsyncResult.success({ sessions: [], setups: [] }));
+  const command = (run: (value: unknown) => Promise<unknown>) => ({
+    label: "harness",
+    permissionAtom: () => allowed,
+    run: (_registry: unknown, value: unknown) => Effect.promise(() => run(value)),
+  });
   return {
     harnessSnapshotAtom: () => snapshot,
     harnessEnvironment: {
-      start: { permissionAtom: () => allowed, run: (value: unknown) => state.start(value) },
-      stop: {},
-      packet: {},
+      start: command((value) => state.start(value)),
+      stop: command((value) => state.stop(value)),
+      viewer: command(async () => ({ path: "/stream/" })),
+      mark: command(async () => null),
+      packet: command(async () => null),
     },
   };
 });
@@ -117,7 +127,8 @@ import { PacketMediaRow } from "./PacketMedia";
 import { PacketMediaViewer } from "./PacketMediaViewer";
 import { PacketSendBar } from "./PacketSendBar";
 import { PullRequestPacketTab } from "./PullRequestPacketTab";
-import { HarnessPlayDialogHost } from "../../harness/HarnessPlayDialog";
+import { HarnessPlayHost } from "../../harness/HarnessPlayView";
+import { SidebarProvider } from "../../ui/sidebar";
 import { closeHarnessPlay } from "../../harness/harnessPlayStore";
 import { packetVisuals } from "@t3tools/client-runtime/review-packet";
 
@@ -173,12 +184,39 @@ function setup(threads: ReadonlyArray<ReviewCommentThread>) {
   state.send.mockReset();
   state.reply.mockReset();
   state.start.mockReset();
+  state.stop.mockReset();
+  state.prepare.mockReset();
   closeHarnessPlay();
 }
 
-it("starts the selected playable claim as an isolated recording", async () => {
+it("plays the selected claim straight away, and stops it when the view closes", async () => {
   setup([]);
-  state.start.mockResolvedValue(AsyncResult.success({ id: "session" }));
+  state.prepare.mockResolvedValue(
+    AsyncResult.success({ worktreePath: "/worktree", isOnPullRequestHead: true }),
+  );
+  const session = {
+    id: "session",
+    projectId: "project",
+    worktreePath: "/worktree",
+    threadId: null,
+    claimId: "bag",
+    by: "person",
+    net: "isolated",
+    phase: "starting",
+    outbound: false,
+    streamed: true,
+    viewable: false,
+    recorded: true,
+    recording: null,
+    markCount: 0,
+    slot: 0,
+    startedAt: "2026-11-30T00:00:00.000Z",
+    endedAt: null,
+    error: null,
+    packet: null,
+  };
+  state.start.mockResolvedValue(session);
+  state.stop.mockResolvedValue({ ...session, phase: "stopped" });
   const claim = packet.claims[0]!;
   const review = {
     ...packet,
@@ -187,33 +225,25 @@ it("starts the selected playable claim as an isolated recording", async () => {
       { ...claim, id: "unplayable", title: "Another claim", evidence: [] },
     ],
   };
-  const view = (head: string) => (
-    <>
+  await using screen = await render(
+    <SidebarProvider>
       <PullRequestPacketTab
         environmentId={EnvironmentId.make("env")}
         projectId={ProjectId.make("project")}
         pullRequestUrl="https://github.com/acme/app/pull/1"
-        pullRequestHeadSha={head}
+        pullRequestHeadSha={"c".repeat(40)}
         change={change}
         packet={review}
         scrollerRef={() => {}}
         checkout={null}
         onOpenCode={null}
       />
-      <HarnessPlayDialogHost />
-    </>
+      <HarnessPlayHost />
+    </SidebarProvider>,
   );
-  await using screen = await render(view("c".repeat(40)));
   const play = screen.getByRole("button", { name: "Play this", exact: true });
-  await expect.element(play).not.toBeInTheDocument();
-  await screen.rerender(view(HEAD));
   expect(await play.all()).toHaveLength(1);
   await play.click();
-  const dialog = page.getByRole("dialog", { name: "Bag panel" });
-  await expect.element(dialog.getByRole("button", { name: "Start session" })).toBeVisible();
-  await expect.element(dialog.getByRole("button", { name: "Recorded" })).not.toBeInTheDocument();
-  await expect.element(dialog.getByRole("button", { name: "Isolated" })).not.toBeInTheDocument();
-  await dialog.getByRole("button", { name: "Start session" }).click();
   await vi.waitFor(() =>
     expect(state.start).toHaveBeenCalledWith({
       environmentId: "env",
@@ -227,7 +257,23 @@ it("starts the selected playable claim as an isolated recording", async () => {
       },
     }),
   );
-  closeHarnessPlay();
+  expect(state.prepare).toHaveBeenCalledWith({
+    reference: "https://github.com/acme/app/pull/1",
+    mode: "worktree",
+    reviewedHead: HEAD,
+  });
+  const view = page.getByRole("region", { name: "Harness session" });
+  await expect.element(view.getByRole("heading", { name: "Bag panel" })).toBeVisible();
+  await expect.element(view.getByText("Starting the game…")).toBeVisible();
+  await expect.element(view.getByRole("button", { name: "Start session" })).not.toBeInTheDocument();
+  await view.getByRole("button", { name: "Close and stop the session" }).click();
+  await expect.element(view).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(state.stop).toHaveBeenCalledWith({
+      environmentId: "env",
+      input: { sessionId: "session" },
+    }),
+  );
 });
 
 function Packet() {

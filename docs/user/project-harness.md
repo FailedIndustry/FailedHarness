@@ -12,7 +12,7 @@ The path is relative to the checkout's root, and it must name a file inside the 
 
 ## Approve the harness
 
-The harness is the project's own code and runs on the environment's machine with your permissions, outside any agent sandbox. T3 Code runs it only after a person approved the path for that project, under **Harness** in the project's settings or when you first play a branch. If a branch's `t3.json` names a different path, you are asked again. Approval covers the path, not the file's contents: playing a branch runs that branch's harness.
+The harness is the project's own code and runs on the environment's machine with your permissions, outside any agent sandbox. T3 Code runs it only after a person approved the path for that project, under **Harness** in the project's settings or when you first play a branch. If a branch's `t3.json` names a different path, you are asked again. Approval covers the path, not the file's contents: playing a branch runs that branch's harness. Playing a review packet's claim runs the project checkout's harness on the commit the packet was recorded on, so harness fixes reach older claims.
 
 Agents can start sessions only from a thread in Full access, as with the project's other commands. An organization's [managed policy](./managed-policy.md) can turn the harness off (`worktreeLayoutCommands: false`).
 
@@ -24,15 +24,15 @@ The harness keeps installed tools and downloads in a cache folder shared by the 
 
 ## Play a branch
 
-On a thread with its own worktree, or on a pull request whose branch has one, choose **Play this branch**, then **Start session**. The session is isolated from the network and records so you can mark moments. T3 Code opens the stream as soon as the harness makes it available, which can be while the game is still loading.
+On a thread with its own worktree, or on a pull request whose branch has one, choose **Play this branch**. The session starts right away and takes over the main area beside the sidebar, showing a loading state until the stream's first frame arrives. It is isolated from the network and records so you can mark moments.
 
 - **Marks.** A mark notes a moment, or with **last N seconds** what just happened, so it becomes evidence in the packet. Only recorded sessions take marks.
 - **Keyboard and pointer.** When T3 Code is served over HTTPS (for example with Tailscale Serve), the stream gets Escape and the clipboard. Over plain HTTP, Escape releases the pointer instead of reaching the game. Use the fullscreen button for keyboard lock.
 - **Network reach.** The video goes straight from the machine to your browser, so your device must be able to reach the machine's address, such as over your tailnet.
 
-**Stop** ends the session, then T3 Code assembles and stores its packet. A running session shows an indicator on its thread, so you can find it again from anywhere. The mobile app shows the session's state with **Mark** and **Stop**; play the stream from the desktop or web app.
+Closing the view ends the session, then T3 Code assembles and stores its packet and tells you how that went. A session an agent runs keeps running when you close its view. A running session shows an indicator on its thread, so you can find it again from anywhere. The mobile app shows the session's state with **Mark** and **Stop**; play the stream from the desktop or web app.
 
-On a pull request's **Packet** tab, **Play this** opens the scenario for that claim. The packet and checkout must match the reviewed revision. Mark a moment during the session to include new evidence when you stop.
+On a pull request's **Packet** tab, **Play this** opens the claim from the commit recorded in the packet, even if the pull request has moved on. T3 Code reuses a checkout of that commit when available. Otherwise it checks out the recorded commit separately so the pull request branch stays where it is. Mark a moment during the session to include new evidence when you stop.
 
 ## Run a playtest
 

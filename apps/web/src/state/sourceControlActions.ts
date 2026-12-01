@@ -317,6 +317,7 @@ export function usePreparePullRequestThreadAction(scope: SourceControlActionScop
     reference: string;
     mode: "local" | "worktree";
     threadId?: ThreadId;
+    reviewedHead?: string;
   }) => {
     const target = resolveScope(scope);
     if (target === null) {
@@ -351,6 +352,7 @@ export function usePreparePullRequestThreadAction(scope: SourceControlActionScop
         reference: input.reference,
         mode: input.mode,
         ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.reviewedHead === undefined ? {} : { reviewedHead: input.reviewedHead }),
       },
     });
   };
