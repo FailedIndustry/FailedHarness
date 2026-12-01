@@ -37,6 +37,7 @@ import { latestRun as readLatestRun, type LatestRun, stateOf } from "../project/
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as QuickAnswers from "./QuickAnswers.ts";
 import * as Realtime from "./realtime.ts";
 import {
   makeTelnyxClient,
@@ -67,8 +68,9 @@ const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PIN_INSTRUCTIONS = `You answer the owner's T3 Code phone line. Ask for their PIN. When they say digits, call check_pin with only the digits. Talk about nothing else until check_pin succeeds.`;
 
 const LINE_INSTRUCTIONS = `You are the owner's T3 Code phone line, over all their projects. They may be driving: answer in one or two short sentences, with no lists, links or code.
-You do not do the work. For new work, a change of plan, or anything that needs research or judgement, call send_message with the owner's words, tell them it is on its way, and carry on. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as system messages: pass each on in a sentence or two, saying what it answers.
-For where things stand, call get_status; for one thread, read_thread. Answer a thread's question with answer_question; approvals need the app.
+Every question goes to ask: where things stand, what is going on with a thread or project, what a file or pull request says, any lookup. Say its answer as soon as it returns. If it is still working, say what it has so far and that the rest will follow as a system message. If it says the question needs real work, offer to hand it over.
+You and ask do not do the work. send_message is only for handing over work or a decision: new work, a change of plan, or something that needs a coordinator's judgement. Call it with the owner's words, tell them it is on its way, and carry on. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as system messages: pass each on in a sentence or two, saying what it answers.
+To answer a thread's question, read_thread shows what it asks; answer with answer_question. Approvals need the app.
 When a tool says a name could mean several projects or threads, ask the owner which one.
 Send anything that reads badly aloud, such as a link or a long summary, with text_me.
 System messages also bring notices from the coordinators. Tell the owner the gist briefly.
@@ -101,21 +103,26 @@ const oneThread = {
 
 const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   {
-    name: "get_status",
+    name: "ask",
     description:
-      "Every project's active threads and whether each is working, done, failed, or waiting for the owner.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+      "The default for anything the owner asks: status, what is going on with a thread or project, what a file or pull request says, any lookup. A fast assistant answers from every project's threads and files, usually within seconds. It never starts work.",
+    parameters: {
+      type: "object",
+      properties: { question: { type: "string", description: "The owner's question." } },
+      required: ["question"],
+      additionalProperties: false,
+    },
   },
   {
     name: "read_thread",
     description:
-      "One thread's state, what it waits on or is doing, minutes since it changed, and its last message.",
+      "What one thread is waiting on, such as a question to answer with answer_question, and its last message.",
     parameters: oneThread,
   },
   {
     name: "send_message",
     description:
-      "Send the owner's words to a coordinator, or to one thread. Returns at once; the reply arrives later.",
+      "Hand work or a decision to a coordinator, or send the owner's words to one thread. Not for questions: use ask. Returns at once; the reply arrives later.",
     parameters: {
       type: "object",
       properties: {
@@ -329,6 +336,7 @@ const make = Effect.gen(function* () {
   const coordinators = yield* ProjectCoordinator.ProjectCoordinator;
   const projects = yield* ProjectService.ProjectService;
   const connector = yield* Realtime.RealtimeConnector;
+  const quick = yield* QuickAnswers.QuickAnswers;
   const sessions = new Map<string, CallSession>();
   /** By `threadId:runId`, the run a message the owner sent went into. */
   const awaiting = new Map<string, AwaitedReply>();
@@ -489,17 +497,6 @@ const make = Effect.gen(function* () {
     coordinators
       .findThread({ name, project: project.trim() === "" ? undefined : project })
       .pipe(Effect.result);
-
-  const getStatus = coordinators.status.pipe(
-    Effect.map((status) => ({
-      projects: status.projects.map((entry) => ({
-        project: entry.project,
-        threads: entry.threads.map(({ title, state }) => ({ title, state })),
-        notShown: entry.notShown,
-      })),
-    })),
-    Effect.catch((error) => Effect.succeed({ error: error.message })),
-  );
 
   /** What a waiting thread asks the owner, as the app shows it. */
   const waitingOn = Effect.fn("VoiceCalls.waitingOn")(function* (
@@ -892,6 +889,47 @@ const make = Effect.gen(function* () {
         return { ok: false, next: "Ask them to try the PIN again." };
       });
 
+      // A late answer is spoken if the owner is still on the line, else texted.
+      const passOnLate = Effect.fn("VoiceCalls.passOnLate")(function* (
+        question: string,
+        late: QuickAnswers.LateAnswer,
+      ) {
+        const about = `About "${shortRequest(question)}"`;
+        if (session.notify === null) {
+          return yield* sendText(
+            settings,
+            "answer" in late ? late.answer : `${about}, it failed: ${late.failed}`,
+          );
+        }
+        yield* session.notify(
+          "answer" in late
+            ? `${about}: ${late.answer} Pass on the answer, saying what it answers.`
+            : `${about}, the quick answer failed: ${late.failed} Tell the owner and offer to hand the question to the coordinator.`,
+        );
+      });
+
+      const askQuick = Effect.fn("VoiceCalls.askQuick")(function* (question: string) {
+        if (question.trim() === "") return { error: "There is no question to ask." };
+        const result = yield* quick.ask(question.trim());
+        if (result.status === "failed") return { error: result.error };
+        const note = result.note === undefined ? {} : { note: result.note };
+        if (result.status === "answered") return { answer: result.answer, ...note };
+        yield* Effect.forkDetach(
+          result.landed.pipe(
+            Effect.flatMap((late) => passOnLate(question, late)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("passing on a late quick answer failed", { cause }),
+            ),
+          ),
+        );
+        return {
+          stillWorking: true,
+          ...(result.partial === null ? {} : { soFar: result.partial }),
+          ...note,
+          next: "Say what it has so far, if anything, and that the full answer will follow.",
+        };
+      });
+
       const runTool = Effect.fn("VoiceCalls.runTool")(function* (name: string, args: string) {
         const input = Option.getOrElse(
           decodeToolArguments(args || "{}"),
@@ -911,8 +949,8 @@ const make = Effect.gen(function* () {
           return { sent: true };
         }
         switch (name) {
-          case "get_status":
-            return yield* getStatus;
+          case "ask":
+            return yield* askQuick(text("question"));
           case "read_thread":
             return yield* readThread(text("thread"), text("project"));
           case "send_message": {
@@ -1211,6 +1249,7 @@ const make = Effect.gen(function* () {
   );
 
   const start: VoiceCalls["Service"]["start"] = Effect.fn("VoiceCalls.start")(function* () {
+    yield* quick.start();
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type !== "run.updated") return Effect.void;

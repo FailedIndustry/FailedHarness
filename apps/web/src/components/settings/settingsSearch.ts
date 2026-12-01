@@ -629,6 +629,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("coordinator top project model provider reasoning effort phone")],
   },
   {
+    id: "quick-answers-model",
+    title: msg("Quick answers model"),
+    to: "/settings/voice",
+    scope: "environment",
+    searchTerms: [msg("quick answers fast question phone call model provider Gemini thinking")],
+  },
+  {
     id: "voice-phone-calls",
     title: msg("Phone calls"),
     to: "/settings/voice",

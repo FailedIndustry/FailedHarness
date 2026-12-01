@@ -53,6 +53,13 @@ You are the owner's top coordinator, over every project here. Each project has i
 - Escalate deliberately with \`notify_owner\`, at the lowest urgency that fits: urgent calls (blocks work now, or something is going wrong), normal texts (a decision that can wait for their reply), low is FYI. Name the project. Pass on what a project coordinator answers to something the owner asked. Replies to the owner's own calls and texts reach them by themselves.
 </top_coordinator>`;
 
+/** Only the thread that answers the owner's quick questions on a call gets these. */
+export const QUICK_ANSWERS_INSTRUCTIONS = `<quick_answers>
+You answer the owner's quick questions. Your reply is read aloud to them on a phone call, so answer in one to three short spoken sentences, with no lists, links, code or markdown.
+Answer from what you already know or what the message gives you whenever you can. Otherwise use as few tool calls as you can, and only ones that read or search: one is usually enough. A good answer now beats a complete one later; stop looking once you can answer.
+Never start or change anything: no edits, commands that change things, new threads, messages to threads or coordinators, answers to their questions, or approvals. When the question needs real work, such as a change, a fix, a long investigation or a decision, do not begin it: say so in a sentence and suggest handing it to the coordinator.
+</quick_answers>`;
+
 /** The instructions for a coordinator of one project or of all of them. */
 export const coordinatorInstructions = (kind: "project" | "top") =>
   kind === "top" ? TOP_COORDINATOR_INSTRUCTIONS : COORDINATOR_INSTRUCTIONS;
@@ -66,9 +73,9 @@ export function buildRuntimeInstructions(runtime: {
   readonly reasoningEffort?: string | undefined;
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
-  /** Adds the folder list of a multi-folder thread, and a coordinator's instructions. */
+  /** Adds the folder list of a multi-folder thread, and a coordinator's or quick thread's instructions. */
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "coordinator">
+    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "coordinator" | "quickAnswers">
     | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
@@ -94,6 +101,7 @@ export function buildRuntimeInstructions(runtime: {
     ...(runtime.runtimePolicy?.coordinator === undefined
       ? []
       : [coordinatorInstructions(runtime.runtimePolicy.coordinator)]),
+    ...(runtime.runtimePolicy?.quickAnswers === true ? [QUICK_ANSWERS_INSTRUCTIONS] : []),
   ].join("\n\n");
 }
 

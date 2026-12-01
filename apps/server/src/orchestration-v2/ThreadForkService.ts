@@ -100,11 +100,12 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         });
       }
       // The remote parent delegated the source thread, not its forks.
-      // Nor is a fork a step of the run its source was one of, or its project's coordinator.
+      // Nor is a fork a step of the run its source was one of, its project's coordinator or the quick thread.
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
         coordinator: _coordinator,
+        quickAnswers: _quickAnswers,
         ...inherited
       } = input.sourceProjection.thread;
       const targetThread: OrchestrationV2AppThread = {

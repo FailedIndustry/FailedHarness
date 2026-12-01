@@ -242,6 +242,16 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "coordinator");
     }),
   );
+
+  it.effect("marks only the quick-answers thread", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const quick = { ...thread, projectId: scratchProjectId, quickAnswers: true };
+      assert.isTrue((yield* policy.resolve({ thread: quick, modelSelection })).quickAnswers);
+      assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "quickAnswers");
+    }),
+  );
 });
 
 it.layer(layerTaskFolderPolicy)("RuntimePolicyV2 in a task folder", (it) => {

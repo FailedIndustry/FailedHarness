@@ -224,6 +224,7 @@ export const layerFromProjectStore: Layer.Layer<
                   : ("project" as const),
               }
             : {}),
+          ...(input.thread.quickAnswers === true ? { quickAnswers: true } : {}),
         });
       }),
     });

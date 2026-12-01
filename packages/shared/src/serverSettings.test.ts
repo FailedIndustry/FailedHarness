@@ -77,6 +77,20 @@ describe("fallbackTextGenerationModelSelection", () => {
       applyServerSettingsPatch(settings, { fallbackModelSelection: null }).fallbackModelSelection,
     ).toBeNull();
   });
+
+  it("replaces the quick answers model without carrying its options or other call settings", () => {
+    const quickModelSelection = { instanceId: ProviderInstanceId.make("claude"), model: "haiku" };
+    const settings = applyServerSettingsPatch(
+      {
+        ...DEFAULT_SERVER_SETTINGS,
+        voiceCalls: { ...DEFAULT_SERVER_SETTINGS.voiceCalls, pin: "4719" },
+      },
+      { voiceCalls: { quickModelSelection } },
+    );
+    expect(DEFAULT_SERVER_SETTINGS.voiceCalls.quickModelSelection.options).not.toEqual([]);
+    expect(settings.voiceCalls.quickModelSelection).toEqual(quickModelSelection);
+    expect(settings.voiceCalls.pin).toBe("4719");
+  });
   it("falls back to a configured non-default instance", () => {
     const configured = ProviderInstanceId.make("codex_work");
     const providerInstances = {

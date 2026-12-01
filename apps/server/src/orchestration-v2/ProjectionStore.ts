@@ -537,6 +537,7 @@ export type ActiveThreadListEntry = Pick<
   | "snoozedUntil"
   | "updatedAt"
   | "coordinator"
+  | "quickAnswers"
 >;
 
 export interface OlderSettledThreadsQuery {
@@ -1990,6 +1991,7 @@ export function threadShellFromProjection(
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
     ...(projection.thread.coordinator === true ? { coordinator: true } : {}),
+    ...(projection.thread.quickAnswers === true ? { quickAnswers: true } : {}),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -2312,6 +2314,7 @@ function shellFromState(input: {
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
     ...(input.state.thread.coordinator === true ? { coordinator: true } : {}),
+    ...(input.state.thread.quickAnswers === true ? { quickAnswers: true } : {}),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,
@@ -9789,6 +9792,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly settled_at: string | null;
         readonly snoozed_until: string | null;
         readonly coordinator: number | null;
+        readonly quick_answers: number | null;
       }>`
         SELECT
           t.thread_id,
@@ -9796,6 +9800,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           t.title,
           t.updated_at,
           json_extract(t.payload_json, '$.coordinator') AS coordinator,
+          json_extract(t.payload_json, '$.quickAnswers') AS quick_answers,
           json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
           json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
           json_extract(t.payload_json, '$.lineage.rootThreadId') AS root_thread_id,
@@ -9836,6 +9841,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         updatedAt: DateTime.makeUnsafe(row.updated_at),
         ...(row.coordinator === 1 ? { coordinator: true } : {}),
+        ...(row.quick_answers === 1 ? { quickAnswers: true } : {}),
       }));
     }, Effect.mapError(shellSnapshotReadError));
 

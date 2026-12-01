@@ -1417,6 +1417,16 @@ const QuietHoursTime = TrimmedString.check(Schema.isPattern(/^$|^([01]\d|2[0-3])
 const voiceCallText = TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("")));
 const voiceCallSecret = SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")));
 
+/**
+ * Answers quick questions asked on a call. Antigravity names its thinking option
+ * `thinking_level` (category `thought_level`); the server maps it if a session reports another id.
+ */
+export const DEFAULT_QUICK_MODEL_SELECTION: ModelSelection = {
+  instanceId: ProviderInstanceId.make("antigravity"),
+  model: "gemini-4-neon",
+  options: [{ id: "thinking_level", value: "low" }],
+};
+
 /** Talking to the coordinators over a Telnyx phone number. */
 export const VoiceCallSettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1441,6 +1451,10 @@ export const VoiceCallSettings = Schema.Struct({
   publicUrl: voiceCallText,
   /** The OpenAI Realtime voice calls are answered in. */
   voice: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("marin"))),
+  /** The fast model that answers questions asked on a call, in one warm thread. */
+  quickModelSelection: ModelSelection.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_QUICK_MODEL_SELECTION)),
+  ),
 });
 export type VoiceCallSettings = typeof VoiceCallSettings.Type;
 
@@ -1980,6 +1994,7 @@ export const ServerSettingsPatch = Schema.Struct({
       quietHoursEnd: Schema.optionalKey(QuietHoursTime),
       publicUrl: Schema.optionalKey(TrimmedString),
       voice: Schema.optionalKey(TrimmedString),
+      quickModelSelection: Schema.optionalKey(ModelSelection),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
