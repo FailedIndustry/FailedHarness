@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the test drives a real git checkout synchronously.
 import * as NodeChildProcess from "node:child_process";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
