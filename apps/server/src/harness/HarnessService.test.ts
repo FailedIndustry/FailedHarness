@@ -1,3 +1,5 @@
+import * as NodeChildProcess from "node:child_process";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -13,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -45,7 +48,7 @@ const path = require("node:path");
 const out = process.env.T3CODE_OUTPUT_PATH;
 const args = process.argv.slice(2);
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("T3CODE_")));
-fs.appendFileSync(process.env.FAKE_HARNESS_LOG ?? path.join(out, "calls.jsonl"), JSON.stringify({ args, env, cwd: process.cwd() }) + "\\n");
+fs.appendFileSync(process.env.FAKE_HARNESS_LOG ?? path.join(out, "calls.jsonl"), JSON.stringify({ args, env, cwd: process.cwd(), script: __filename }) + "\\n");
 const emit = (value, code = 0) => { process.stdout.write(JSON.stringify(value) + "\\n"); process.exit(code); };
 const sessionFile = path.join(out, "session.json");
 const session = fs.existsSync(sessionFile) ? JSON.parse(fs.readFileSync(sessionFile, "utf8")) : null;
@@ -130,6 +133,8 @@ interface HarnessTestOptions {
   readonly policy?: ManagedPolicyDocument;
   readonly env?: NodeJS.ProcessEnv;
   readonly processRunner?: Layer.Layer<ProcessRunner.ProcessRunner>;
+  /** The status the stream server's page answers with; 200 unless a test says otherwise. */
+  readonly streamStatus?: () => number;
 }
 
 const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
@@ -148,6 +153,19 @@ const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
       }),
     ),
     Layer.provide(options.processRunner ?? ProcessRunner.layer),
+    Layer.provide(
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(null, { status: options.streamStatus?.() ?? 200 }),
+            ),
+          ),
+        ),
+      ),
+    ),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-harness-state-" })),
     Layer.provide(
@@ -203,6 +221,7 @@ interface Call {
   readonly args: ReadonlyArray<string>;
   readonly env: Readonly<Record<string, string>>;
   readonly cwd: string;
+  readonly script: string;
 }
 
 const failureOf = <A, E>(exit: Exit.Exit<A, E>) =>
@@ -449,6 +468,7 @@ describe("HarnessService", () => {
     Effect.gen(function* () {
       const launching = yield* Deferred.make<ReadonlyArray<string>>();
       const ready = yield* Deferred.make<void>();
+      let streamStatus = 502;
       const head = "a".repeat(40);
       const output = (stdout: string): ProcessRunner.ProcessRunOutput => ({
         stdout,
@@ -506,6 +526,13 @@ describe("HarnessService", () => {
               "--no-record",
             ]);
             yield* TestClock.adjust("1 second");
+            // Named but not answering yet: no viewer may be sent to the proxy's error page.
+            expect((yield* harness.snapshot).sessions[0]).toMatchObject({
+              phase: "starting",
+              viewable: false,
+            });
+            streamStatus = 200;
+            yield* TestClock.adjust("1 second");
             const viewable = yield* harness.changes.pipe(
               Stream.flatMap((snapshot) => Stream.fromIterable(snapshot.sessions)),
               Stream.filter((session) => session.viewable),
@@ -525,9 +552,63 @@ describe("HarnessService", () => {
             expect(yield* Fiber.join(start)).toMatchObject({ phase: "running", viewable: true });
             expect(Option.isSome(yield* harness.streamTarget(session.id, token))).toBe(true);
           }),
-        { processRunner },
+        { processRunner, streamStatus: () => streamStatus },
       );
     }),
+  );
+
+  it.effect("plays a claim's old commit with the project checkout's harness", () =>
+    withHarness(({ fixture: { root, checkouts }, harness, approve, calls }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        yield* approve("harness/gw");
+        const [checkout] = checkouts as [string];
+        const git = (...args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync("git", ["-C", checkout, ...args], {
+            encoding: "utf8",
+          }).trim();
+        git("init", "-q");
+        git(
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@t",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "claim",
+        );
+        const session = yield* harness.start({
+          projectId,
+          worktreePath: checkout,
+          claim: { id: "trade-in-world", head: git("rev-parse", "HEAD") },
+          by: "person",
+          projectCommands: "permitted",
+        });
+        const [started] = yield* calls(checkout);
+        expect(started!.script).toBe(path.join(root, "harness", "gw"));
+        expect(started!.env.T3CODE_WORKTREE_PATH).toBe(checkout);
+
+        yield* harness.stop({ sessionId: session.id });
+        yield* harness.packet({ projectId, worktreePath: checkout, projectCommands: "permitted" });
+        expect((yield* calls(checkout)).map((call) => [call.args[0], call.script])).toEqual([
+          ["session", path.join(root, "harness", "gw")],
+          ["session", path.join(root, "harness", "gw")],
+          ["packet", path.join(root, "harness", "gw")],
+        ]);
+
+        // A branch played as itself keeps its own harness.
+        const [, other] = checkouts as [string, string];
+        yield* harness.start({
+          projectId,
+          worktreePath: other,
+          by: "agent",
+          projectCommands: "permitted",
+        });
+        expect((yield* calls(other))[0]!.script).toBe(path.join(other, "harness", "gw"));
+      }),
+    ),
   );
 
   it.effect(

@@ -41,6 +41,7 @@ import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -78,6 +79,7 @@ const VERB_TIMEOUTS = {
 
 const STATUS_POLL_INTERVAL = "15 seconds";
 const STREAM_START_POLL_INTERVAL = "1 second";
+const STREAM_PROBE_TIMEOUT = "2 seconds";
 const OUTPUT_MAX_BYTES = 1024 * 1024;
 
 /** What the stream proxy needs for one viewer: the fixed target and the credential to add. */
@@ -284,6 +286,7 @@ const make = Effect.gen(function* () {
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const processes = yield* ProcessRunner.ProcessRunner;
+  const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
@@ -362,18 +365,23 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Who asked, the checkout's `t3.json`, policy and the approval, read at every run so a file or
-   * approval that changed is what counts. Fails with the reason it may not run.
+   * Who asked, `t3.json`, policy and the approval, read at every run. A claim's old commit runs
+   * the project checkout's harness (`"project"`), which has the fixes made since it was recorded.
    */
-  const clear = Effect.fnUntraced(function* (input: {
-    readonly projectId: ProjectId;
-    readonly worktreePath?: string | undefined;
-    readonly projectCommands: ProjectCommandsNow;
-  }) {
+  const clear = Effect.fnUntraced(function* (
+    input: {
+      readonly projectId: ProjectId;
+      readonly worktreePath?: string | undefined;
+      readonly projectCommands: ProjectCommandsNow;
+    },
+    harnessOf: "checkout" | "project" = "checkout",
+  ) {
     const projectRoot = yield* readProjectRoot(input.projectId);
     const checkout =
       input.worktreePath === undefined ? projectRoot : path.resolve(input.worktreePath);
-    const declared = yield* declaredIn(checkout);
+    const fromProject = harnessOf === "project" ? yield* declaredIn(projectRoot) : null;
+    const harnessHome = fromProject === null ? checkout : projectRoot;
+    const declared = fromProject ?? (yield* declaredIn(checkout));
     if (declared === null) return yield* refuse("not-declared");
     const asked: ProjectCommands =
       typeof input.projectCommands === "string"
@@ -386,7 +394,7 @@ const make = Effect.gen(function* () {
         `${commandsOffBy}'s policy turns project commands off, the harness included.`,
       );
     if (!(yield* isApproved(input.projectId, declared))) return yield* refuse("not-approved");
-    const executable = yield* executableIn(checkout, declared);
+    const executable = yield* executableIn(harnessHome, declared);
     if (executable === null) return yield* refuse("not-found");
     return { projectId: input.projectId, projectRoot, checkout, executable } as CheckoutContext;
   });
@@ -629,7 +637,7 @@ const make = Effect.gen(function* () {
 
   const start: HarnessService["Service"]["start"] = Effect.fn("HarnessService.start")(
     function* (input) {
-      const context = yield* clear(input);
+      const context = yield* clear(input, input.claim === undefined ? "checkout" : "project");
       const existing = live.get(context.checkout);
       // Checked and claimed in one step, so two starts of one checkout cannot both pass.
       if (claimed.has(context.checkout) || (existing !== undefined && isLive(existing.session))) {
@@ -644,6 +652,22 @@ const make = Effect.gen(function* () {
       );
     },
   );
+
+  /** Whether the stream server answers its page yet; only a server error or no answer is "not yet". */
+  const streamAnswers = (target: Omit<HarnessStreamTarget, "revoked">) =>
+    httpClient
+      .execute(
+        HttpClientRequest.get(`${target.origin}${target.basePath}`).pipe(
+          target.authorization === null
+            ? (request) => request
+            : HttpClientRequest.setHeader("authorization", target.authorization),
+        ),
+      )
+      .pipe(
+        Effect.map((response) => response.status < 500),
+        Effect.timeout(STREAM_PROBE_TIMEOUT),
+        Effect.orElseSucceed(() => false),
+      );
 
   const watchStartupStream = Effect.fn("HarnessService.watchStartupStream")(function* (
     entry: LiveSession,
@@ -663,6 +687,9 @@ const make = Effect.gen(function* () {
       if (attach?.path !== entry.env.T3CODE_STREAM_PATH) continue;
       const target = streamTargetFor(attach, entry.session.slot);
       if (target === null || entry.session.phase !== "starting") continue;
+      // The harness names the address before its stream server listens there; a viewer let in
+      // earlier would get the proxy's "not answering" page instead of the stream.
+      if (!(yield* streamAnswers(target))) continue;
       entry.target = target;
       yield* update(entry, { viewable: true });
       return yield* Effect.never;
@@ -977,7 +1004,12 @@ const make = Effect.gen(function* () {
 
   const packet: HarnessService["Service"]["packet"] = Effect.fn("HarnessService.packet")(
     function* (input) {
-      const context = yield* clear(input);
+      const played =
+        input.worktreePath === undefined ? undefined : live.get(path.resolve(input.worktreePath));
+      const context = yield* clear(
+        input,
+        played?.session.claimId === undefined ? "checkout" : "project",
+      );
       const env = yield* envFor(context, yield* assignSlot(context.projectId, context.checkout));
       const output = yield* checkoutLocks.withLock(
         context.checkout,
@@ -1166,6 +1198,7 @@ export const layerLive = layer.pipe(
       ManagedPolicy.layer,
       ProjectStore.layer,
       ProcessRunner.layer,
+      FetchHttpClient.layer,
     ),
   ),
 );

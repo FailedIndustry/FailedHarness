@@ -58,6 +58,7 @@ import {
   sanitizeFeatureBranchName,
 } from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   type ChangeRequestTerminology,
   UNKNOWN_SOURCE_CONTROL_CLIENT,
@@ -832,6 +833,7 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const reviewCheckoutLocks = yield* KeyedLock.make<string>();
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   // Git fetches from a remote's first URL; `config --get` returns the last of several.
@@ -3749,6 +3751,7 @@ export const make = Effect.gen(function* () {
   const preparePullRequestThread: GitManager["Service"]["preparePullRequestThread"] = Effect.fn(
     "preparePullRequestThread",
   )(function* (input) {
+    const reviewedHead = input.mode === "worktree" ? input.reviewedHead : undefined;
     const maybeRunSetupScript = (worktreePath: string) => {
       if (!input.threadId) {
         return Effect.void;
@@ -3777,6 +3780,59 @@ export const make = Effect.gen(function* () {
         reference: normalizedReference,
       });
       const pullRequest = toResolvedPullRequest(pullRequestSummary);
+
+      if (reviewedHead !== undefined) {
+        return yield* reviewCheckoutLocks.withLock(
+          rootWorktreePath,
+          Effect.gen(function* () {
+            const [existing] = yield* gitCore.listWorktreePaths(input.cwd, reviewedHead);
+            if (existing !== undefined) {
+              return {
+                pullRequest,
+                branch: pullRequest.headBranch,
+                worktreePath: existing,
+                isOnPullRequestHead: true,
+              };
+            }
+
+            const resolveReviewedHead = gitCore.resolveCommit({
+              cwd: input.cwd,
+              revision: reviewedHead,
+            });
+            yield* resolveReviewedHead.pipe(
+              Effect.catch(() =>
+                changeRequestHeadRef(input.cwd, pullRequest.number).pipe(
+                  Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd: input.cwd, ref })),
+                  Effect.andThen(resolveReviewedHead),
+                ),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new GitManagerError({
+                    operation: "preparePullRequestThread",
+                    cwd: input.cwd,
+                    detail:
+                      "The review packet's commit could not be found locally or in the pull request.",
+                    cause,
+                  }),
+              ),
+            );
+            // A detached checkout leaves the PR branch and any work in progress at their own heads.
+            const { worktree } = yield* createWorktree({
+              cwd: input.cwd,
+              refName: reviewedHead,
+              path: null,
+            });
+            yield* maybeRunSetupScript(worktree.path);
+            return {
+              pullRequest,
+              branch: pullRequest.headBranch,
+              worktreePath: worktree.path,
+              isOnPullRequestHead: true,
+            };
+          }),
+        );
+      }
 
       if (input.mode === "local") {
         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
@@ -4139,20 +4195,25 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(
       Effect.tap((result) =>
-        gitCore
-          .writeConfigValue({
-            cwd: input.cwd,
-            key: checkedOutPullRequestKey(result.branch),
-            value: result.pullRequest.url,
-          })
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("GitManager.preparePullRequestThread could not mark the branch", {
-                branch: result.branch,
-                cause,
-              }),
-            ),
-          ),
+        reviewedHead !== undefined
+          ? Effect.void
+          : gitCore
+              .writeConfigValue({
+                cwd: input.cwd,
+                key: checkedOutPullRequestKey(result.branch),
+                value: result.pullRequest.url,
+              })
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning(
+                    "GitManager.preparePullRequestThread could not mark the branch",
+                    {
+                      branch: result.branch,
+                      cause,
+                    },
+                  ),
+                ),
+              ),
       ),
       Effect.ensuring(invalidateStatus(input.cwd)),
     );
