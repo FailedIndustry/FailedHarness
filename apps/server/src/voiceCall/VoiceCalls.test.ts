@@ -3,12 +3,15 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
-  MessageId,
+  type MessageId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ServerCommand,
   type ServerSettings,
+  type VoiceCallSettings,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -64,13 +67,23 @@ const OWNER = "+15550100";
 const LINE = "+15550199";
 const PROJECT = ProjectId.make("project-app");
 const COORDINATOR = ThreadId.make("coordinator");
-const REPORT = MessageId.make("message:coordinator-request:coordinator:request-1");
+const WORKER = ThreadId.make("thread-invoices");
 const REPLY = "Started Invoice export from main. Nothing needs you.";
+const FAILURE = "The workspace folder /home/user/app no longer exists.";
 const FAKE_MODEL_PATH = "/fake-openai-realtime";
 
 type Json = { readonly [key: string]: unknown };
 
-const settings = (openaiKey: string) =>
+/** What the fake projections answer with; tests change it between steps. */
+interface World {
+  workerRunStatus: "running" | "completed" | "failed";
+  pending: ReadonlyArray<{ readonly id: RuntimeRequestId; readonly kind: string }>;
+  steerable: boolean;
+}
+
+const QUESTION = RuntimeRequestId.make("request-1");
+
+const settings = (openaiKey: string, overrides: Partial<VoiceCallSettings>) =>
   ({
     cloudSpeechCredentials: { openai: openaiKey, xai: "", openrouter: "" },
     voiceCalls: {
@@ -82,19 +95,34 @@ const settings = (openaiKey: string) =>
       telnyxNumber: LINE,
       ownerNumber: OWNER,
       pin: "4719",
-      callMe: "needs-you",
+      notifyCeiling: "call",
+      quietHoursStart: "",
+      quietHoursEnd: "",
       publicUrl: "https://host.example",
       voice: "marin",
+      ...overrides,
     },
   }) as unknown as ServerSettings;
 
-const harness = Effect.fn("test.voiceCalls.harness")(function* (openaiKey = "sk-test") {
+const harness = Effect.fn("test.voiceCalls.harness")(function* (
+  options: { readonly openaiKey?: string; readonly calls?: Partial<VoiceCallSettings> } = {},
+) {
   const telnyxRequests = yield* Queue.unbounded<{ url: string; body: Json }>();
-  const sent = yield* Queue.unbounded<{ text: string; messageId: MessageId }>();
+  const sent = yield* Queue.unbounded<{
+    threadId: ThreadId;
+    text: string;
+    mode: string;
+    messageId: MessageId;
+    runId: RunId;
+  }>();
+  const commands = yield* Queue.unbounded<OrchestrationV2ServerCommand | { type: "interrupt" }>();
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const toModel = yield* Queue.unbounded<Json>();
   const modelWriter = yield* Deferred.make<Socket.Writer>();
   const fakeModelUrl = yield* Deferred.make<string>();
+  const world: World = { workerRunStatus: "running", pending: [], steerable: true };
+  const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
+  let runs = 0;
 
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
@@ -132,7 +160,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (openaiKey = "sk-
   const dependencies = Layer.mergeAll(
     Layer.succeed(HttpClient.HttpClient, http),
     Layer.mock(ServerSettingsModule.ServerSettingsService)({
-      getSettings: Effect.succeed(settings(openaiKey)),
+      getSettings: Effect.succeed(settings(options.openaiKey ?? "sk-test", options.calls ?? {})),
     }),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.succeed(
@@ -146,20 +174,81 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (openaiKey = "sk-
       streamDomainEvents: Stream.fromQueue(domainEvents),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
-      findThread: () =>
-        Effect.succeed({ id: COORDINATOR, coordinator: true, projectId: PROJECT } as never),
-      getThreadRecords: () => Effect.succeed({ messages: [{ text: REPLY }] } as never),
-      getMessagesById: (_threadId, ids) =>
+      findThread: (id) =>
         Effect.succeed(
-          new Map(
-            ids.map((id) => [id, { id, notification: { outcome: "updated" } }] as const),
-          ) as never,
+          (id === COORDINATOR
+            ? { id, coordinator: true, projectId: PROJECT }
+            : { id, projectId: PROJECT }) as never,
         ),
+      getThreadRecords: (threadId, _fields, filter) =>
+        Effect.sync(() => {
+          if (filter?.turnItemRequestIds !== undefined)
+            return {
+              turnItems: [
+                {
+                  type: "user_input_request",
+                  requestId: QUESTION,
+                  questions: [
+                    {
+                      id: "format",
+                      question: "Which format should the export use?",
+                      options: [
+                        { label: "CSV", description: "Comma separated", value: "csv" },
+                        { label: "PDF", description: "Printable" },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            } as never;
+          if (filter?.turnItemStatuses !== undefined)
+            return {
+              turnItems: [{ type: "command_execution", title: null, input: "vp test", ordinal: 2 }],
+            } as never;
+          if (filter?.turnItemTypes !== undefined)
+            return {
+              turnItems: [{ type: "error", ordinal: 1, failure: { message: FAILURE } }],
+            } as never;
+          if (filter?.messageRunIds !== undefined) return { messages: [{ text: REPLY }] } as never;
+          return {
+            runs:
+              threadId === WORKER
+                ? [{ id: RunId.make("worker-run"), ordinal: 1, status: world.workerRunStatus }]
+                : [],
+            runtimeRequests: threadId === WORKER ? world.pending : [],
+          } as never;
+        }),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
+      listProjectThreads: () =>
+        Effect.succeed([
+          { id: COORDINATOR, title: "Coordinator", coordinator: true, settledAt: null, updatedAt },
+          { id: WORKER, title: "Invoice export", settledAt: null, updatedAt },
+        ] as never),
       sendToThread: (input) =>
-        Queue.offer(sent, { text: input.text, messageId: input.messageId }).pipe(
-          Effect.as({ run: { id: RunId.make("run-1") } } as never),
+        Effect.gen(function* () {
+          if (input.mode !== "queue" && !world.steerable)
+            return yield* new ThreadManagementService.ThreadManagementNoSteerableRunError({
+              threadId: input.threadId,
+              mode: input.mode === "restart" ? "restart" : "steer",
+            });
+          const runId = RunId.make(`run-${++runs}`);
+          yield* Queue.offer(sent, {
+            threadId: input.threadId,
+            text: input.text,
+            mode: input.mode,
+            messageId: input.messageId,
+            runId,
+          });
+          return {
+            run: { id: runId },
+            delivery: input.mode === "queue" ? "queued" : "steered",
+          } as never;
+        }),
+      dispatch: (command) => Queue.offer(commands, command).pipe(Effect.as({} as never)),
+      interruptThread: () =>
+        Queue.offer(commands, { type: "interrupt" }).pipe(
+          Effect.as({ type: "interrupt_requested" } as never),
         ),
     }),
     Layer.mock(ProjectCoordinator.ProjectCoordinator)({
@@ -192,8 +281,10 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (openaiKey = "sk-
   yield* calls.start();
   return {
     origin,
+    world,
     telnyxRequests,
     sent,
+    commands,
     domainEvents,
     toModel,
     calls,
@@ -202,6 +293,14 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (openaiKey = "sk-
         Effect.flatMap((writer) => writer.write(JSON.stringify(event))),
         Effect.orDie,
       ),
+    runEnded: (threadId: ThreadId, runId: RunId, status: "completed" | "failed") =>
+      Queue.offer(domainEvents, {
+        id: `event-${runId}`,
+        threadId,
+        occurredAt: DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"),
+        type: "run.updated",
+        payload: { id: runId, status, userMessageId: "unused" },
+      } as never),
   };
 });
 
@@ -235,6 +334,27 @@ const incoming = (from: string) => ({
   },
 });
 
+const callEvent = (type: string, clientState: unknown, extra: Json = {}) => ({
+  data: {
+    event_type: type,
+    payload: { call_control_id: "call-2", client_state: clientState, ...extra },
+  },
+});
+
+let textIds = 0;
+const textFrom = (from: string, text: string) => ({
+  data: {
+    event_type: "message.received",
+    payload: {
+      id: `message-${++textIds}`,
+      direction: "inbound",
+      from: { phone_number: from, carrier: "Carrier", line_type: "Wireless" },
+      to: [{ phone_number: LINE }],
+      text,
+    },
+  },
+});
+
 const toolCall = (name: string, args: Json) => ({
   type: "response.function_call_arguments.done",
   call_id: `call-${name}`,
@@ -263,6 +383,39 @@ const spokenNote = Effect.fn("test.voiceCalls.spokenNote")(function* (queue: Que
   assert.strictEqual(note.type, "conversation.item.create");
   assert.strictEqual((yield* Queue.take(queue)).type, "response.create");
   return (note.item as { content: Array<{ text: string }> }).content[0]!.text;
+});
+
+/** Joins a call's media socket as Telnyx would, once the call is answered. */
+const joinCall = Effect.fn("test.voiceCalls.joinCall")(function* (
+  origin: string,
+  streamUrl: string,
+) {
+  const local = streamUrl.replace("wss://host.example", origin.replace("http", "ws"));
+  const phone = new WebSocket(local, { headers: sign(streamUrl, yield* nowSeconds) } as never);
+  const toPhone = yield* Queue.unbounded<Json>();
+  phone.addEventListener("message", ({ data }) => {
+    Queue.offerUnsafe(toPhone, JSON.parse(String(data)));
+  });
+  yield* Effect.promise(
+    () => new Promise((resolve) => phone.addEventListener("open", resolve, { once: true })),
+  );
+  phone.send(JSON.stringify({ event: "start", start: { call_control_id: "call-1" } }));
+  yield* Effect.addFinalizer(() => Effect.sync(() => phone.close()));
+  return { phone, toPhone, local };
+});
+
+/** Answers the owner's incoming call and gets through the PIN. */
+const verifiedCall = Effect.fn("test.voiceCalls.verifiedCall")(function* (
+  h: Effect.Success<ReturnType<typeof harness>>,
+) {
+  yield* postWebhook(h.origin, incoming(OWNER));
+  const answer = yield* Queue.take(h.telnyxRequests);
+  const call = yield* joinCall(h.origin, String(answer.body.stream_url));
+  yield* Queue.take(h.toModel);
+  yield* spokenNote(h.toModel);
+  yield* h.speakAsModel(toolCall("check_pin", { digits: "4719" }));
+  const unlocked = yield* toolResult(h.toModel);
+  return { ...call, unlocked };
 });
 
 describe("makeTelnyxClient", () => {
@@ -317,11 +470,40 @@ describe("verifyTelnyxSignature", () => {
   });
 });
 
+describe("channelFor", () => {
+  const calls = (overrides: Partial<VoiceCallSettings>) =>
+    settings("", overrides).voiceCalls as VoiceCallSettings;
+  const at = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+
+  it("maps urgency to a channel, capped by the ceiling", () => {
+    const open = calls({});
+    expect(VoiceCalls.channelFor("urgent", open, at("12:00"))).toBe("call");
+    expect(VoiceCalls.channelFor("normal", open, at("12:00"))).toBe("text");
+    expect(VoiceCalls.channelFor("low", open, at("12:00"))).toBe("app");
+    expect(VoiceCalls.channelFor("urgent", calls({ notifyCeiling: "text" }), at("12:00"))).toBe(
+      "text",
+    );
+    expect(VoiceCalls.channelFor("normal", calls({ notifyCeiling: "app" }), at("12:00"))).toBe(
+      "app",
+    );
+  });
+
+  it("turns a call in quiet hours, even across midnight, into a text", () => {
+    const night = calls({ quietHoursStart: "22:00", quietHoursEnd: "07:00" });
+    expect(VoiceCalls.channelFor("urgent", night, at("23:30"))).toBe("text");
+    expect(VoiceCalls.channelFor("urgent", night, at("06:59"))).toBe("text");
+    expect(VoiceCalls.channelFor("urgent", night, at("07:00"))).toBe("call");
+    expect(VoiceCalls.channelFor("normal", night, at("23:30"))).toBe("text");
+    const lunch = calls({ quietHoursStart: "12:00", quietHoursEnd: "13:00" });
+    expect(VoiceCalls.channelFor("urgent", lunch, at("12:30"))).toBe("text");
+    expect(VoiceCalls.channelFor("urgent", lunch, at("13:30"))).toBe("call");
+  });
+});
+
 describe("VoiceCalls", () => {
   it.live("bridges the owner's call to the voice model behind a PIN, with T3 tools", () =>
     Effect.gen(function* () {
-      const { origin, telnyxRequests, sent, domainEvents, toModel, speakAsModel } =
-        yield* harness();
+      const { origin, telnyxRequests, sent, toModel, speakAsModel, runEnded } = yield* harness();
 
       assert.strictEqual(
         yield* postWebhook(origin, incoming(OWNER), { "telnyx-timestamp": "1" }),
@@ -338,21 +520,11 @@ describe("VoiceCalls", () => {
         stream_bidirectional_codec: "PCMU",
       });
       const streamUrl = String(answer.body.stream_url);
-      const local = streamUrl.replace("wss://host.example", origin.replace("http", "ws"));
+      const { phone, toPhone, local } = yield* joinCall(origin, streamUrl);
       assert.strictEqual(
         (yield* realHttp(HttpClientRequest.get(local.replace("ws", "http")))).status,
         403,
       );
-
-      const phone = new WebSocket(local, { headers: sign(streamUrl, yield* nowSeconds) } as never);
-      const toPhone = yield* Queue.unbounded<Json>();
-      phone.addEventListener("message", ({ data }) => {
-        Queue.offerUnsafe(toPhone, JSON.parse(String(data)));
-      });
-      yield* Effect.promise(
-        () => new Promise((resolve) => phone.addEventListener("open", resolve, { once: true })),
-      );
-      phone.send(JSON.stringify({ event: "start", start: { call_control_id: "call-1" } }));
 
       // Until the PIN is right the model has only check_pin, and the server refuses the rest.
       const locked = yield* Queue.take(toModel);
@@ -369,10 +541,13 @@ describe("VoiceCalls", () => {
       yield* speakAsModel(toolCall("check_pin", { digits: "4 7 1 9" }));
       const unlocked = yield* toolResult(toModel);
       assert.strictEqual(unlocked.output.ok, true);
-      assert.includeMembers(toolNames(unlocked.reconfigured!), [
+      assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
         "get_status",
         "read_thread",
-        "send_to_coordinator",
+        "send_message",
+        "answer_question",
+        "stop_thread",
+        "text_me",
         "hang_up",
       ]);
 
@@ -390,19 +565,20 @@ describe("VoiceCalls", () => {
       yield* speakAsModel({ type: "input_audio_buffer.speech_started" });
       assert.deepStrictEqual(yield* Queue.take(toPhone), { event: "clear" });
 
-      // Work goes to the coordinator without waiting; its answer is spoken when it lands.
-      yield* speakAsModel(toolCall("send_to_coordinator", { request: "Add a CSV export." }));
-      assert.deepStrictEqual((yield* toolResult(toModel)).output, { sent: true });
+      // Work goes to the coordinator without waiting; its answer is spoken, tied to the request.
+      yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
+      const queued = (yield* toolResult(toModel)).output;
       const request = yield* Queue.take(sent);
-      assert.strictEqual(request.text, "Add a CSV export.");
-      yield* Queue.offer(domainEvents, {
-        id: "event-1",
+      assert.deepStrictEqual(queued, { messageId: request.messageId, delivery: "queued" });
+      assert.deepInclude(request, {
         threadId: COORDINATOR,
-        occurredAt: DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"),
-        type: "run.updated",
-        payload: { id: RunId.make("run-1"), status: "completed", userMessageId: request.messageId },
-      } as never);
-      assert.include(yield* spokenNote(toModel), REPLY);
+        text: "Add a CSV export.",
+        mode: "queue",
+      });
+      yield* runEnded(COORDINATOR, request.runId, "completed");
+      const reply = yield* spokenNote(toModel);
+      assert.include(reply, 'About "Add a CSV export."');
+      assert.include(reply, REPLY);
 
       // Hanging up waits for Telnyx to finish playing the goodbye.
       yield* speakAsModel(toolCall("hang_up", {}));
@@ -414,34 +590,242 @@ describe("VoiceCalls", () => {
       });
       phone.send(JSON.stringify({ event: "mark", mark: { name: "hang-up" } }));
       assert.include((yield* Queue.take(telnyxRequests)).url, "/calls/call-1/actions/hangup");
-      phone.close();
     }).pipe(Effect.scoped),
   );
 
-  it.live("phones the owner when the coordinator relays something that needs them", () =>
+  it.live("steers or interrupts a thread, and says why a mode or a run failed", () =>
     Effect.gen(function* () {
-      const { telnyxRequests, domainEvents } = yield* harness();
-      yield* Queue.offer(domainEvents, {
-        id: "event-1",
-        threadId: COORDINATOR,
-        occurredAt: DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"),
-        type: "run.updated",
-        payload: { id: RunId.make("run-2"), status: "completed", userMessageId: REPORT },
-      } as never);
-      const dial = yield* Queue.take(telnyxRequests);
-      assert.isTrue(dial.url.endsWith("/v2/calls"));
-      assert.deepInclude(dial.body, {
-        connection_id: "connection-1",
+      const h = yield* harness();
+      yield* verifiedCall(h);
+
+      yield* h.speakAsModel(
+        toolCall("send_message", { to: "invoice", text: "Use semicolons.", mode: "steer" }),
+      );
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
+      const steered = yield* Queue.take(h.sent);
+      assert.deepInclude(steered, { threadId: WORKER, mode: "steer" });
+
+      yield* h.speakAsModel(
+        toolCall("send_message", {
+          to: "invoice",
+          text: "Start over with PDF.",
+          mode: "interrupt",
+        }),
+      );
+      yield* toolResult(h.toModel);
+      assert.strictEqual((yield* Queue.take(h.sent)).mode, "restart");
+
+      h.world.steerable = false;
+      yield* h.speakAsModel(
+        toolCall("send_message", { to: "invoice", text: "Also XLSX.", mode: "steer" }),
+      );
+      assert.include(
+        String((yield* toolResult(h.toModel)).output.error),
+        "no running turn that can be steered",
+      );
+      yield* h.speakAsModel(toolCall("send_message", { to: "billing", text: "Hello" }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "No active thread");
+
+      // The steered run fails: the owner hears what it was about and the run's own reason.
+      yield* h.runEnded(WORKER, steered.runId, "failed");
+      const failed = yield* spokenNote(h.toModel);
+      assert.include(failed, 'About "Use semicolons." (Invoice export)');
+      assert.include(failed, FAILURE);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("reads a thread, answers its question, stops it, and texts a link", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "invoice" }));
+      const working = (yield* toolResult(h.toModel)).output;
+      assert.deepInclude(working, { title: "Invoice export", state: "working", doing: "vp test" });
+      assert.strictEqual(working.minutesSinceChange, 5);
+      assert.strictEqual(working.lastMessage, REPLY);
+
+      h.world.pending = [{ id: QUESTION, kind: "user_input" }];
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "invoice" }));
+      const waiting = (yield* toolResult(h.toModel)).output;
+      assert.strictEqual(waiting.state, "waiting for the owner");
+      assert.include(String(waiting.waitingOn), "Which format should the export use?");
+
+      yield* h.speakAsModel(toolCall("answer_question", { thread: "invoice", answers: ["csv"] }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answered: true });
+      assert.deepInclude(yield* Queue.take(h.commands), {
+        type: "runtime-request.respond",
+        threadId: WORKER,
+        requestId: QUESTION,
+        answers: { format: "csv" },
+      });
+
+      // Only questions are answered by voice; an approval is never one.
+      h.world.pending = [{ id: RuntimeRequestId.make("approval-1"), kind: "command" }];
+      yield* h.speakAsModel(toolCall("answer_question", { thread: "invoice", answers: ["yes"] }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "no question");
+
+      yield* h.speakAsModel(toolCall("stop_thread", { thread: "invoice" }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { stopping: true });
+      assert.deepStrictEqual(yield* Queue.take(h.commands), { type: "interrupt" });
+
+      yield* h.speakAsModel(toolCall("text_me", { text: "https://github.com/acme/app/pull/41" }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { sent: true });
+      const text = yield* Queue.take(h.telnyxRequests);
+      assert.isTrue(text.url.endsWith("/v2/messages"));
+      assert.deepStrictEqual(text.body, {
         from: LINE,
         to: OWNER,
-        webhook_url: `https://host.example${VoiceCalls.VOICE_CALL_WEBHOOK_PATH}`,
+        text: "https://github.com/acme/app/pull/41",
       });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("takes texts from the owner only, and texts the coordinator's reply back", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const unsigned = JSON.stringify(textFrom(OWNER, "Ship it"));
+      assert.strictEqual(
+        yield* postWebhook(h.origin, textFrom(OWNER, "Ship it"), sign(unsigned, 1)),
+        401,
+      );
+      assert.strictEqual(yield* postWebhook(h.origin, textFrom("+15550111", "Ship it")), 200);
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      assert.strictEqual(yield* postWebhook(h.origin, textFrom(OWNER, "Add a CSV export.")), 200);
+      const request = yield* Queue.take(h.sent);
+      assert.deepInclude(request, {
+        threadId: COORDINATOR,
+        text: "Add a CSV export.",
+        mode: "queue",
+      });
+      yield* h.runEnded(COORDINATOR, request.runId, "completed");
+      const reply = yield* Queue.take(h.telnyxRequests);
+      assert.isTrue(reply.url.endsWith("/v2/messages"));
+      assert.deepStrictEqual(reply.body, { from: LINE, to: OWNER, text: REPLY });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("pairs the owner's texted replies with the notices they answer", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const first = yield* h.calls.notifyOwner({
+        message: "Invoice export asks: CSV or PDF?",
+        urgency: "normal",
+      });
+      const second = yield* h.calls.notifyOwner({
+        message: "Auth refresh wants to change the session length.",
+        urgency: "normal",
+      });
+      assert.strictEqual(first.channel, "text");
+      assert.notStrictEqual(first.ref, second.ref);
+      assert.strictEqual(
+        (yield* Queue.take(h.telnyxRequests)).body.text,
+        `[${first.ref}] Invoice export asks: CSV or PDF?`,
+      );
+      yield* Queue.take(h.telnyxRequests);
+
+      // A bare reply answers the latest notice; one that names a ref answers that notice.
+      yield* postWebhook(h.origin, textFrom(OWNER, "Keep it at an hour."));
+      assert.strictEqual(
+        (yield* Queue.take(h.sent)).text,
+        `Owner replied to ${second.ref} "Auth refresh wants to change the session length.": Keep it at an hour.`,
+      );
+      yield* postWebhook(h.origin, textFrom(OWNER, `${first.ref.toLowerCase()}: CSV`));
+      assert.strictEqual(
+        (yield* Queue.take(h.sent)).text,
+        `Owner replied to ${first.ref} "Invoice export asks: CSV or PDF?": CSV`,
+      );
+      // Both answered, so the next text is new words for the coordinator.
+      yield* postWebhook(h.origin, textFrom(OWNER, "What is running?"));
+      assert.strictEqual((yield* Queue.take(h.sent)).text, "What is running?");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("calls for urgent notices and texts instead when nobody or voicemail answers", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      assert.deepInclude(yield* h.calls.notifyOwner({ message: "FYI", urgency: "low" }), {
+        channel: "app",
+      });
+      assert.strictEqual(yield* Queue.size(h.telnyxRequests), 0);
+
+      const missed = yield* h.calls.notifyOwner({ message: "Main is broken.", urgency: "urgent" });
+      assert.strictEqual(missed.channel, "call");
+      const dial = yield* Queue.take(h.telnyxRequests);
+      assert.isTrue(dial.url.endsWith("/v2/calls"));
+      assert.deepInclude(dial.body, { to: OWNER, answering_machine_detection: "detect" });
+      yield* postWebhook(h.origin, callEvent("call.hangup", dial.body.client_state));
+      assert.deepInclude((yield* Queue.take(h.telnyxRequests)).body, {
+        to: OWNER,
+        text: `[${missed.ref}] Main is broken.`,
+      });
+
+      const voicemail = yield* h.calls.notifyOwner({
+        message: "Deploy failed.",
+        urgency: "urgent",
+      });
+      const second = yield* Queue.take(h.telnyxRequests);
+      yield* postWebhook(h.origin, callEvent("call.answered", second.body.client_state));
+      yield* postWebhook(
+        h.origin,
+        callEvent("call.machine.detection.ended", second.body.client_state, { result: "machine" }),
+      );
+      assert.include((yield* Queue.take(h.telnyxRequests)).url, "/calls/call-2/actions/hangup");
+      assert.strictEqual(
+        (yield* Queue.take(h.telnyxRequests)).body.text,
+        `[${voicemail.ref}] Deploy failed.`,
+      );
+      // The hangup that follows sends nothing more.
+      yield* postWebhook(h.origin, callEvent("call.hangup", second.body.client_state));
+      assert.strictEqual(yield* Queue.size(h.telnyxRequests), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps urgent notices to a text under a text ceiling", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ calls: { notifyCeiling: "text" } });
+      const notice = yield* h.calls.notifyOwner({ message: "Main is broken.", urgency: "urgent" });
+      assert.strictEqual(notice.channel, "text");
+      assert.isTrue((yield* Queue.take(h.telnyxRequests)).url.endsWith("/v2/messages"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("speaks notices on the owner's call, and pairs what they say back", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+      const notice = yield* h.calls.notifyOwner({
+        message: "Invoice export asks: CSV or PDF?",
+        urgency: "low",
+      });
+      assert.strictEqual(notice.channel, "on-call");
+      const spoken = yield* spokenNote(h.toModel);
+      assert.include(spoken, "Invoice export asks: CSV or PDF?");
+      assert.include(spoken, `replyTo ${notice.ref}`);
+
+      yield* h.speakAsModel(toolCall("send_message", { text: "CSV", replyTo: notice.ref }));
+      yield* toolResult(h.toModel);
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: COORDINATOR,
+        text: `Owner replied to ${notice.ref} "Invoice export asks: CSV or PDF?": CSV`,
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("tells the owner when the coordinator's own run fails", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* h.runEnded(COORDINATOR, RunId.make("coordinator-run"), "failed");
+      const text = yield* Queue.take(h.telnyxRequests);
+      assert.isTrue(text.url.endsWith("/v2/messages"));
+      assert.include(String(text.body.text), `Your coordinator failed: ${FAILURE}`);
     }).pipe(Effect.scoped),
   );
 
   it.live("reports what setup still needs and places a test call to the owner", () =>
     Effect.gen(function* () {
-      const unready = yield* harness("");
+      const unready = yield* harness({ openaiKey: "" });
       assert.deepStrictEqual(yield* unready.calls.status, {
         webhookUrl: `https://host.example${VoiceCalls.VOICE_CALL_WEBHOOK_PATH}`,
         missing: ["openai-api-key"],
@@ -453,6 +837,7 @@ describe("VoiceCalls", () => {
       const dial = yield* Queue.take(telnyxRequests);
       assert.isTrue(dial.url.endsWith("/v2/calls"));
       assert.deepInclude(dial.body, { from: LINE, to: OWNER });
+      assert.notProperty(dial.body, "answering_machine_detection");
     }).pipe(Effect.scoped),
   );
 });

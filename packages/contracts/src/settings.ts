@@ -1407,9 +1407,12 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
-/** When the server phones the owner about work their coordinator heard back on. */
-export const VoiceCallsCallMe = Schema.Literals(["off", "needs-you", "always"]);
-export type VoiceCallsCallMe = typeof VoiceCallsCallMe.Type;
+/** The loudest way the server may reach the owner; an urgent call above it becomes a text. */
+export const OwnerNotifyCeiling = Schema.Literals(["call", "text", "app"]);
+export type OwnerNotifyCeiling = typeof OwnerNotifyCeiling.Type;
+
+/** A wall-clock time on the host, "HH:MM"; empty is unset. */
+const QuietHoursTime = TrimmedString.check(Schema.isPattern(/^$|^([01]\d|2[0-3]):[0-5]\d$/));
 
 const voiceCallText = TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("")));
 const voiceCallSecret = SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")));
@@ -1430,7 +1433,12 @@ export const VoiceCallSettings = Schema.Struct({
   ownerNumber: voiceCallText,
   /** Digits an incoming call must give before it reaches the coordinator. */
   pin: voiceCallSecret,
-  callMe: VoiceCallsCallMe.pipe(Schema.withDecodingDefault(Effect.succeed("needs-you" as const))),
+  notifyCeiling: OwnerNotifyCeiling.pipe(
+    Schema.withDecodingDefault(Effect.succeed("call" as const)),
+  ),
+  /** Between these host times an urgent call becomes a text. Both empty: no quiet hours. */
+  quietHoursStart: QuietHoursTime.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  quietHoursEnd: QuietHoursTime.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Public https origin Telnyx reaches this server at; empty uses the T3 Connect tunnel. */
   publicUrl: voiceCallText,
   /** The OpenAI Realtime voice calls are answered in. */
@@ -1966,7 +1974,9 @@ export const ServerSettingsPatch = Schema.Struct({
       telnyxNumber: Schema.optionalKey(TrimmedString),
       ownerNumber: Schema.optionalKey(TrimmedString),
       pin: Schema.optionalKey(SettingsSecretValue),
-      callMe: Schema.optionalKey(VoiceCallsCallMe),
+      notifyCeiling: Schema.optionalKey(OwnerNotifyCeiling),
+      quietHoursStart: Schema.optionalKey(QuietHoursTime),
+      quietHoursEnd: Schema.optionalKey(QuietHoursTime),
       publicUrl: Schema.optionalKey(TrimmedString),
       voice: Schema.optionalKey(TrimmedString),
     }),

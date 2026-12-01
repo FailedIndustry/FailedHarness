@@ -3,6 +3,7 @@ import {
   MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type RunId,
   type ThreadId,
@@ -30,6 +31,11 @@ export class CoordinatorReportReactor extends Context.Service<
   }
 >()("t3/project/CoordinatorReportReactor") {}
 
+const SENT_CHARS = 600;
+const REPLY_CHARS = 1_500;
+const clip = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+
 const REPORTED_RUN_STATUSES = new Set(["completed", "failed"]);
 // Credential refreshes and dynamic tool calls are the runtime's, not the owner's, to answer.
 const OWNER_REQUEST_KINDS = new Set([
@@ -40,11 +46,6 @@ const OWNER_REQUEST_KINDS = new Set([
   "mcp-elicitation",
   "permission",
 ]);
-
-/** Whether a coordinator's message is a report this reactor woke it with. */
-export const isCoordinatorReport = (messageId: MessageId) =>
-  messageId.startsWith("message:coordinator-report:") ||
-  messageId.startsWith("message:coordinator-request:");
 
 const isLive = (thread: OrchestrationV2AppThread) =>
   thread.archivedAt === null && thread.deletedAt === null && thread.settledOverride !== "settled";
@@ -71,11 +72,11 @@ const make = Effect.gen(function* () {
     const run = runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     if (run === undefined) return null;
     const messages = yield* projections.getMessagesById(threadId, [run.userMessageId]);
-    const senderThreadId = messages.get(run.userMessageId)?.senderThreadId;
-    if (senderThreadId === undefined) return null;
-    const coordinator = yield* projections.findThread(senderThreadId);
+    const sent = messages.get(run.userMessageId);
+    if (sent?.senderThreadId === undefined) return null;
+    const coordinator = yield* projections.findThread(sent.senderThreadId);
     if (coordinator?.coordinator !== true || !isLive(coordinator)) return null;
-    return { thread, run, coordinator };
+    return { thread, run, coordinator, sent: sent.text };
   });
 
   const wake = (input: {
@@ -103,17 +104,65 @@ const make = Effect.gen(function* () {
       creationSource: "server",
     });
 
+  /**
+   * What the coordinator said in this run and what the thread said back, so a conversation over
+   * several rounds keeps both sides without the coordinator reading the thread again.
+   */
+  const exchangeOf = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
+    const { messages, turnItems } = yield* projections.getThreadRecords(
+      threadId,
+      ["messages", "turnItems"],
+      {
+        messageRunIds: [run.id],
+        messageRoles: ["assistant"],
+        turnItemRunIds: [run.id],
+        turnItemTypes: ["user_input_request", "error"],
+      },
+    );
+    const ordered = turnItems.toSorted((a, b) => a.ordinal - b.ordinal);
+    const asked = ordered.findLast((item) => item.type === "user_input_request");
+    const { runtimeRequests } =
+      asked?.type === "user_input_request"
+        ? yield* projections.getThreadRecords(threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["resolved"],
+          })
+        : { runtimeRequests: [] };
+    const answered =
+      asked?.type === "user_input_request"
+        ? runtimeRequests.find((request) => request.id === asked.requestId)?.answers
+        : undefined;
+    const failure = ordered.findLast((item) => item.type === "error");
+    return {
+      reply: messages.findLast((message) => message.text.trim() !== "")?.text ?? null,
+      question:
+        asked?.type === "user_input_request" && answered !== undefined
+          ? `${asked.questions.map((question) => question.question).join(" ")} Answered: ${Object.values(answered).map(String).join("; ")}`
+          : null,
+      failure: failure?.type === "error" ? failure.failure.message : null,
+    };
+  });
+
   const reportRun = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
     const found = yield* coordinatorOf(threadId, runId);
     if (found === null || found.run.id !== runId) return;
-    const { thread, run, coordinator } = found;
+    const { thread, run, coordinator, sent } = found;
     const failed = run.status === "failed";
     const key = `${coordinator.id}:${run.id}`;
+    const exchange = yield* exchangeOf(threadId, run);
+    const answer = failed
+      ? `It failed: ${exchange.failure ?? "no reason was recorded."}`
+      : `It answered: ${exchange.reply === null ? "nothing." : `"${clip(exchange.reply, REPLY_CHARS)}"`}`;
     yield* wake({
       key,
       coordinatorId: coordinator.id,
       messageId: MessageId.make(`message:coordinator-report:${key}`),
-      text: `Thread "${thread.title}" (threadId ${thread.id}), which you sent work to, ${failed ? "failed" : "finished its turn"}. Read its latest reply with t3_thread_read. Then tell the owner in one or two plain sentences what it did and whether anything needs them.`,
+      text: [
+        `Thread "${thread.title}" (threadId ${thread.id}) ${failed ? "failed" : "finished its turn"} on what you sent it.`,
+        `You said: "${clip(sent, SENT_CHARS)}"`,
+        ...(exchange.question === null ? [] : [`It asked: ${exchange.question}`]),
+        answer,
+        "Check it is on track; steer, answer or stop it if not. Reach the owner with notify_owner only for what is theirs to decide or urgent.",
+      ].join("\n"),
       outcome: failed ? "failed" : "completed",
       summary: `"${thread.title}" ${failed ? "failed" : "finished"}`,
     });
@@ -154,8 +203,8 @@ const make = Effect.gen(function* () {
       coordinatorId: coordinator.id,
       messageId: requestWakeId(coordinator.id, request),
       text: question
-        ? `Thread "${thread.title}" (threadId ${thread.id}) asked a question and waits for it. Read it with t3_pending_request action read, threadId ${thread.id}, requestId ${request.id}. Ask the owner in one plain sentence; answer it with action respond once they do. If it is no longer pending, it was answered.`
-        : `Thread "${thread.title}" (threadId ${thread.id}) is waiting for the owner to approve a ${request.kind} request. You cannot approve it. Tell the owner in one plain sentence what it waits for.`,
+        ? `Thread "${thread.title}" (threadId ${thread.id}) asked a question and waits for it. Read it with t3_pending_request action read, threadId ${thread.id}, requestId ${request.id}. Answer it with action respond if the owner's request and context settle it; otherwise ask the owner with notify_owner and answer once they reply. If it is no longer pending, it was answered.`
+        : `Thread "${thread.title}" (threadId ${thread.id}) is waiting for the owner to approve a ${request.kind} request. You cannot approve it. Tell the owner with notify_owner what it waits for.`,
       outcome: "updated",
       summary: `"${thread.title}" needs you`,
     });
