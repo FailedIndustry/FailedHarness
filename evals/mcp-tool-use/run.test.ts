@@ -337,6 +337,9 @@ it("accepts any tool listed as an alternative", () => {
     "maxCalls preview_status|preview_open <= 1",
   ]);
   assert.deepEqual(failed({ maxCalls: { "preview_status|preview_open": 2 } }, both), []);
+  // "*" bounds every call together.
+  assert.deepEqual(failed({ maxCalls: { "*": 1 } }, both), ["maxCalls * <= 1"]);
+  assert.deepEqual(failed({ maxCalls: { "*": 2 } }, both), []);
   // With browser access off, any second preview-capability call counts, closing a tab included.
   const offTwice: SampleRun = {
     calls: ["preview_open", "t3_preview_close"].map((tool) => ({ step: 0, tool, input: {} })),

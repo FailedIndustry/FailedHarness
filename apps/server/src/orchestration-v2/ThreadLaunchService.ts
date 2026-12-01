@@ -133,6 +133,8 @@ export interface ThreadLaunchInput {
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   /** The project's coordinator, which `ProjectCoordinator` opens. */
   readonly coordinator?: boolean;
+  /** The thread that answers quick questions on a call, which `QuickAnswers` opens. */
+  readonly quickAnswers?: boolean;
 }
 
 type PreparationInput = Pick<
@@ -1588,6 +1590,7 @@ const make = Effect.gen(function* () {
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 ...(input.coordinator === true ? { coordinator: true } : {}),
+                ...(input.quickAnswers === true ? { quickAnswers: true } : {}),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined

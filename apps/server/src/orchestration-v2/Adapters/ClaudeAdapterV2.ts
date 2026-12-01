@@ -2589,6 +2589,8 @@ export function makeClaudeQueryOptions(input: {
   readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
   /** A coordinator thread, whose system prompt says how to coordinate. */
   readonly coordinator?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["coordinator"];
+  /** The quick-answers thread, whose system prompt keeps it brief and read-only. */
+  readonly quickAnswers?: boolean;
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -2762,6 +2764,7 @@ export function makeClaudeQueryOptions(input: {
             cwd: input.cwd,
             workspace: input.workspace,
             coordinator: input.coordinator,
+            quickAnswers: input.quickAnswers,
           },
         }) +
           (input.mcpServers === undefined
@@ -14264,6 +14267,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnInput.runtimePolicy.coordinator === undefined
               ? {}
               : { coordinator: turnInput.runtimePolicy.coordinator }),
+            ...(turnInput.runtimePolicy.quickAnswers === true ? { quickAnswers: true } : {}),
             attachmentsDir,
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.

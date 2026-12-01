@@ -46,6 +46,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as VoiceCallHttp from "./http.ts";
+import * as QuickAnswers from "./QuickAnswers.ts";
 import * as Realtime from "./realtime.ts";
 import { makeTelnyxClient, verifyTelnyxSignature } from "./telnyx.ts";
 import * as VoiceCalls from "./VoiceCalls.ts";
@@ -78,6 +79,7 @@ const PROJECT_TITLES = new Map([
   [GLUT, "GlutWorks"],
 ]);
 const REPLY = "Started Invoice export from main. Nothing needs you.";
+const QUICK_ANSWER = "Invoice export is running its tests; nothing needs you.";
 const FAILURE = "The workspace folder /home/user/app no longer exists.";
 const FAKE_MODEL_PATH = "/fake-openai-realtime";
 
@@ -88,6 +90,8 @@ interface World {
   workerRunStatus: "running" | "completed" | "failed";
   pending: ReadonlyArray<{ readonly id: RuntimeRequestId; readonly kind: string }>;
   steerable: boolean;
+  /** What the quick thread answers the next question with. */
+  quick: QuickAnswers.QuickAnswer;
 }
 
 const QUESTION = RuntimeRequestId.make("request-1");
@@ -130,7 +134,13 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   const toModel = yield* Queue.unbounded<Json>();
   const modelWriter = yield* Deferred.make<Socket.Writer>();
   const fakeModelUrl = yield* Deferred.make<string>();
-  const world: World = { workerRunStatus: "running", pending: [], steerable: true };
+  const world: World = {
+    workerRunStatus: "running",
+    pending: [],
+    steerable: true,
+    quick: { status: "answered", answer: QUICK_ANSWER },
+  };
+  const asked = yield* Queue.unbounded<string>();
   const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
   let runs = 0;
   const workers = [
@@ -349,6 +359,10 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       }),
     ),
     Layer.succeed(ServerActivation.ServerActivation, Effect.void),
+    Layer.mock(QuickAnswers.QuickAnswers)({
+      start: () => Effect.void,
+      ask: (question) => Queue.offer(asked, question).pipe(Effect.as(world.quick)),
+    }),
   );
   const context = yield* Layer.build(
     HttpRouter.serve(Layer.mergeAll(VoiceCallHttp.routesLayer, fakeModel), {
@@ -367,6 +381,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   return {
     origin,
     world,
+    asked,
     telnyxRequests,
     sent,
     commands,
@@ -620,14 +635,14 @@ describe("VoiceCalls", () => {
         { type: "audio/pcmu" },
       );
       assert.include(yield* spokenNote(toModel), "PIN");
-      yield* speakAsModel(toolCall("get_status", {}));
+      yield* speakAsModel(toolCall("ask", { question: "What is running?" }));
       assert.include(String((yield* toolResult(toModel)).output.error), "PIN");
 
       yield* speakAsModel(toolCall("check_pin", { digits: "4 7 1 9" }));
       const unlocked = yield* toolResult(toModel);
       assert.strictEqual(unlocked.output.ok, true);
       assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
-        "get_status",
+        "ask",
         "read_thread",
         "send_message",
         "answer_question",
@@ -969,50 +984,32 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live(
-    "works across projects: status of all, a named project's coordinator, and asks back",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* harness();
-        yield* verifiedCall(h);
+  it.live("works across projects: a named project's coordinator, and asks back", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
 
-        yield* h.speakAsModel(toolCall("get_status", {}));
-        assert.deepStrictEqual((yield* toolResult(h.toModel)).output, {
-          projects: [
-            {
-              project: "App",
-              threads: [{ title: "Invoice export", state: "working" }],
-              notShown: 0,
-            },
-            {
-              project: "GlutWorks",
-              threads: [{ title: "CSV export", state: "done" }],
-              notShown: 0,
-            },
-          ],
-        });
+      // "Tell GlutWorks to …" goes to that project's coordinator, and its answer comes back.
+      yield* h.speakAsModel(
+        toolCall("send_message", { project: "GlutWorks", text: "Ship the CSV export." }),
+      );
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
+      const told = yield* Queue.take(h.sent);
+      assert.deepInclude(told, { threadId: GLUT_COORDINATOR, text: "Ship the CSV export." });
+      yield* h.runEnded(GLUT_COORDINATOR, told.runId, "completed");
+      assert.include(
+        yield* spokenNote(h.toModel),
+        'About "Ship the CSV export." (GlutWorks coordinator)',
+      );
 
-        // "Tell GlutWorks to …" goes to that project's coordinator, and its answer comes back.
-        yield* h.speakAsModel(
-          toolCall("send_message", { project: "GlutWorks", text: "Ship the CSV export." }),
-        );
-        assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
-        const told = yield* Queue.take(h.sent);
-        assert.deepInclude(told, { threadId: GLUT_COORDINATOR, text: "Ship the CSV export." });
-        yield* h.runEnded(GLUT_COORDINATOR, told.runId, "completed");
-        assert.include(
-          yield* spokenNote(h.toModel),
-          'About "Ship the CSV export." (GlutWorks coordinator)',
-        );
+      yield* h.speakAsModel(toolCall("send_message", { project: "glut", text: "Hello" }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which one");
 
-        yield* h.speakAsModel(toolCall("send_message", { project: "glut", text: "Hello" }));
-        assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which one");
-
-        yield* h.speakAsModel(toolCall("read_thread", { thread: "export" }));
-        assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which project");
-        yield* h.speakAsModel(toolCall("read_thread", { thread: "export", project: "GlutWorks" }));
-        assert.strictEqual((yield* toolResult(h.toModel)).output.title, "CSV export");
-      }).pipe(Effect.scoped),
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "export" }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which project");
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "export", project: "GlutWorks" }));
+      assert.strictEqual((yield* toolResult(h.toModel)).output.title, "CSV export");
+    }).pipe(Effect.scoped),
   );
 
   it.live("sends the owner's reply to whichever coordinator sent the notice", () =>
@@ -1044,6 +1041,49 @@ describe("VoiceCalls", () => {
         threadId: COORDINATOR,
         text: "What is running in GlutWorks?",
       });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("answers a question on the call from the quick thread, not a coordinator", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+
+      yield* h.speakAsModel(toolCall("ask", { question: "  What is Invoice export doing? " }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER });
+      assert.strictEqual(yield* Queue.take(h.asked), "What is Invoice export doing?");
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      // When the quick model can't run, the owner hears which model answered instead.
+      const note = "The quick answers model can't run, so the default model answered.";
+      h.world.quick = { status: "answered", answer: QUICK_ANSWER, note };
+      yield* h.speakAsModel(toolCall("ask", { question: "What is running?" }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER, note });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says a slow answer is coming, then speaks it on the call when it lands", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+      const landed = yield* Deferred.make<QuickAnswers.LateAnswer>();
+      h.world.quick = {
+        status: "working",
+        partial: "Invoice export is still testing.",
+        landed: Deferred.await(landed),
+      };
+
+      yield* h.speakAsModel(toolCall("ask", { question: "Why did the CSV tests fail?" }));
+      const working = (yield* toolResult(h.toModel)).output;
+      assert.deepInclude(working, {
+        stillWorking: true,
+        soFar: "Invoice export is still testing.",
+      });
+
+      yield* Deferred.succeed(landed, { answer: "A date column was parsed as text." });
+      const spoken = yield* spokenNote(h.toModel);
+      assert.include(spoken, 'About "Why did the CSV tests fail?"');
+      assert.include(spoken, "A date column was parsed as text.");
     }).pipe(Effect.scoped),
   );
 });

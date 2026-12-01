@@ -92,13 +92,14 @@ export function withCreationProvenance(
 ): OrchestrationV2Command {
   switch (command.type) {
     case "thread.create": {
-      // Only the server stamps a link's origin, a coordinator or a first message, so a client cannot.
+      // Only the server stamps a link's origin, a thread's role or a first message, so a client cannot.
       const {
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
         coordinator: _coordinator,
+        quickAnswers: _quickAnswers,
         ...rest
       } = command;
       return { ...rest, ...provenance };

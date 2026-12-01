@@ -4,6 +4,7 @@ import {
   AGENT_FEEDBACK_INSTRUCTIONS,
   buildRuntimeInstructions,
   COORDINATOR_INSTRUCTIONS,
+  QUICK_ANSWERS_INSTRUCTIONS,
   TOP_COORDINATOR_INSTRUCTIONS,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
@@ -182,5 +183,22 @@ describe("buildRuntimeInstructions", () => {
     );
     expect(COORDINATOR_INSTRUCTIONS).toMatchSnapshot();
     expect(TOP_COORDINATOR_INSTRUCTIONS).toMatchSnapshot();
+  });
+
+  it("gives the quick-answers thread its instructions and no other thread", () => {
+    const base = {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      cwd: "/work/scratch",
+    } as const;
+    const plain = buildRuntimeInstructions({ harness: "Antigravity", runtimePolicy: base });
+    assert.notInclude(plain, "<quick_answers>");
+    assert.equal(
+      buildRuntimeInstructions({
+        harness: "Antigravity",
+        runtimePolicy: { ...base, quickAnswers: true },
+      }),
+      `${plain}\n\n${QUICK_ANSWERS_INSTRUCTIONS}`,
+    );
   });
 });

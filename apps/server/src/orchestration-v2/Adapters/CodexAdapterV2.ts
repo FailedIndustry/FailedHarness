@@ -177,6 +177,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import {
   buildWorkspaceInstructions,
   coordinatorInstructions,
+  QUICK_ANSWERS_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -1012,13 +1013,29 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
               value: coordinatorInstructions(input.runtimePolicy.coordinator),
             },
           };
+    const quickAnswersContext =
+      input.runtimePolicy.quickAnswers === true
+        ? {
+            t3_code_quick_answers: {
+              kind: "application" as const,
+              value: QUICK_ANSWERS_INSTRUCTIONS,
+            },
+          }
+        : undefined;
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
       coordinatorContext === undefined &&
+      quickAnswersContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...coordinatorContext, ...appContext };
+        : {
+            ...t3Context,
+            ...workspaceContext,
+            ...coordinatorContext,
+            ...quickAnswersContext,
+            ...appContext,
+          };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
