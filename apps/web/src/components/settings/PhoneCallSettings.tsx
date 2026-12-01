@@ -122,7 +122,7 @@ function PhoneCallSection({
         serverScoped
         title={gt("Phone calls")}
         description={gt(
-          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. What you ask goes to the top coordinator over every project, unless you name one. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
+          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. On a call, the quick answers model answers questions; work you hand over goes to the top coordinator over every project, unless you name one. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
           { environment: label },
         )}
         control={

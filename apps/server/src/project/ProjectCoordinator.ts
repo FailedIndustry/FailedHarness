@@ -35,6 +35,10 @@ const COORDINATOR_TITLE = "Coordinator";
 const TOP_COORDINATOR_TITLE = "Top coordinator";
 const STATUS_THREADS = 8;
 
+/** A thread doing the owner's work, not a coordinator or the quick-answers thread. */
+const isWork = (thread: ActiveThreadListEntry) =>
+  thread.coordinator !== true && thread.quickAnswers !== true;
+
 export class ProjectCoordinatorError extends Schema.TaggedError<ProjectCoordinatorError>()(
   "ProjectCoordinatorError",
   { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
@@ -323,7 +327,7 @@ const make = Effect.gen(function* () {
     const byProject = yield* Effect.forEach(projectIds, (projectId) =>
       Effect.gen(function* () {
         const here = active.filter((thread) => thread.projectId === projectId);
-        const work = here.filter((thread) => thread.coordinator !== true);
+        const work = here.filter(isWork);
         const shown = work.slice(0, STATUS_THREADS);
         return {
           projectId,
@@ -357,9 +361,7 @@ const make = Effect.gen(function* () {
       project === undefined || project.trim() === "" ? undefined : yield* findProject(project);
     const where = scope === undefined ? "" : ` in "${scope.title}"`;
     if (wanted === "") return yield* new ProjectCoordinatorError({ reason: "Name a thread." });
-    const candidates = (yield* activeThreads(scope?.id)).filter(
-      (thread) => thread.coordinator !== true,
-    );
+    const candidates = (yield* activeThreads(scope?.id)).filter(isWork);
     const exact = candidates.filter((thread) => thread.title.toLowerCase() === wanted);
     const matches =
       exact.length > 0

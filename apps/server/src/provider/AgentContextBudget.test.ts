@@ -5,6 +5,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   COORDINATOR_INSTRUCTIONS,
+  QUICK_ANSWERS_INSTRUCTIONS,
   TOP_COORDINATOR_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -175,6 +176,8 @@ it.effect("agent context matches the committed budget", () =>
       coordinatorInstructionsBytes: utf8Bytes(COORDINATOR_INSTRUCTIONS),
       // Only the top coordinator, over every project, carries these instead.
       topCoordinatorInstructionsBytes: utf8Bytes(TOP_COORDINATOR_INSTRUCTIONS),
+      // Only the thread that answers quick questions on a call carries these.
+      quickAnswersInstructionsBytes: utf8Bytes(QUICK_ANSWERS_INSTRUCTIONS),
       // The model sees these fields. outputSchema and annotations are protocol metadata.
       mcpToolListJsonBytes: utf8Bytes(
         JSON.stringify(

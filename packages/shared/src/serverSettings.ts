@@ -609,6 +609,14 @@ export function applyServerSettingsPatch(
     ...(patch.coordinatorModelSelection !== undefined
       ? { coordinatorModelSelection: patch.coordinatorModelSelection }
       : {}),
+    ...(patch.voiceCalls?.quickModelSelection !== undefined
+      ? {
+          voiceCalls: {
+            ...next.voiceCalls,
+            quickModelSelection: patch.voiceCalls.quickModelSelection,
+          },
+        }
+      : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),

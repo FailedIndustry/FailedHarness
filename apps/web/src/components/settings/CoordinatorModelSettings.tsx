@@ -16,7 +16,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
-/** The model every coordinator starts on, the top one and each project's. */
+/** The model every coordinator starts on, and the one that answers quick questions on a call. */
 export function CoordinatorModelSettings() {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -56,6 +56,26 @@ export function CoordinatorModelSettings() {
       return;
     }
     updateSettings({ coordinatorModelSelection: next });
+  };
+  const quick = settings.voiceCalls.quickModelSelection;
+  const quickEntry = entries.find((candidate) => candidate.instanceId === quick.instanceId);
+  const quickModelOptions = getCustomModelOptionsByInstance(
+    settings,
+    providers,
+    quick.instanceId,
+    quick.model,
+  );
+  const setQuickModel = (next: ModelSelection) => {
+    const reason = modelDisabledReason(next.instanceId, next.model);
+    if (reason) {
+      toastManager.add({
+        type: "error",
+        title: gt("Quick answers model not saved"),
+        description: reason,
+      });
+      return;
+    }
+    updateSettings({ voiceCalls: { quickModelSelection: next } });
   };
 
   return (
@@ -119,6 +139,50 @@ export function CoordinatorModelSettings() {
                 }
                 aria-label={gt("Choose a coordinator model")}
               />
+            </div>
+          )
+        }
+      />
+      <SettingsRow
+        serverScoped
+        {...setting("quick-answers-model")}
+        description={gt(
+          "The fast model that answers questions you ask on a phone call, from one read-only thread. When it can't run, the default model answers and the call says so.",
+        )}
+        control={
+          connectedEnvironments.length === 0 ? (
+            <span className="text-sm text-muted-foreground">
+              <T>Connect an environment first.</T>
+            </span>
+          ) : (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+              <ProviderModelPicker
+                environmentId={environment?.environmentId ?? null}
+                activeInstanceId={quick.instanceId}
+                model={quick.model}
+                lockedProvider={null}
+                instanceEntries={entries}
+                modelOptionsByInstance={quickModelOptions}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                triggerAriaLabel={gt("Quick answers model")}
+                getModelDisabledReason={modelDisabledReason}
+                onInstanceModelChange={(instanceId, model) =>
+                  setQuickModel(pickModelSelection(quick, instanceId, model))
+                }
+              />
+              {quickEntry ? (
+                <TraitsPicker
+                  provider={quickEntry.driverKind}
+                  models={quickEntry.models}
+                  model={quick.model}
+                  modelOptions={quick.options ?? []}
+                  allowPromptInjectedEffort={false}
+                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  onModelOptionsChange={(options) =>
+                    setQuickModel(createModelSelection(quick.instanceId, quick.model, options))
+                  }
+                />
+              ) : null}
             </div>
           )
         }

@@ -2,9 +2,9 @@
 
 Talk to your [coordinators](./thread-sidebar.md#hand-work-to-the-project-coordinator) by phone: call or text a number to ask where things stand across every project or to hand over work, and hear from them when they need you. Calls work anywhere a phone call does, including CarPlay and Android Auto.
 
-What you ask goes to the **top coordinator**, which oversees every project and passes each request to the right project's coordinator. Name a project ("tell GlutWorks to …") and it goes straight to that project's coordinator.
+Questions on a call get a **quick answer**: a fast model reads your threads and files and answers in a few seconds, on the same call. Work you hand over goes to the **top coordinator**, which oversees every project and passes each request to the right project's coordinator. Name a project ("tell GlutWorks to …") and it goes straight to that project's coordinator.
 
-The call is answered by [OpenAI Realtime](https://platform.openai.com/docs/guides/realtime), a fast voice model that only passes things along: it checks status and reads threads itself, and hands anything that needs thinking to a coordinator without making you wait. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI hears the call; the coordinator's model sees what is handed to it.
+The call is answered by [OpenAI Realtime](https://platform.openai.com/docs/guides/realtime), a fast voice model that only passes things along. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI hears the call; the quick answers model sees your questions; the coordinator's model sees what is handed to it.
 
 ## Set up
 
@@ -19,7 +19,7 @@ The call is answered by [OpenAI Realtime](https://platform.openai.com/docs/guide
 
 Call your Telnyx number and say your PIN (or key it in, then **#**). Then just talk:
 
-- Ask what is running in every project, or how one thread is doing: whether it is working, done, failed or waiting for you, what it is doing now, and what it last said.
+- Ask anything: what is running, how one thread is doing, what a file or pull request says. You hear the answer in a few seconds. If it takes longer, you hear what it has so far, and the rest when it is ready. It only reads: a question that needs real work gets an offer to hand it over.
 - Hand over new work. Without a project it goes to the top coordinator; with one, to that project's coordinator. You hear the answer on the same call when it is ready, along with what it answers. If it fails, you hear why.
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
@@ -49,4 +49,5 @@ If you are already on a call, you hear it there. Each notice starts with a short
 - The OpenAI key is the same one **Transcribe with → OpenAI** uses, so you enter it once.
 - OpenAI bills Realtime by the minute of audio, on top of Telnyx's per-minute and per-text rates. Telnyx also charges for the voicemail check on urgent calls.
 - Notice codes are kept while the host runs. After a restart, a reply to an older notice reaches the top coordinator as a plain text.
+- Quick answers run on **Settings → Voice → Quick answers model**, Gemini 4 Neon on Antigravity at low thinking by default, in one read-only thread under **No project** that is reused from question to question. If that model can't run, the default model for new threads answers, and the call says so.
 - Settings from before the top coordinator chose one project for calls. That choice is no longer used: calls cover every project.
