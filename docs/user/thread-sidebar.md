@@ -28,9 +28,10 @@ Each project can have one **Coordinator**: a thread you talk to instead of openi
 - **Ask for work**: The coordinator starts a new worktree thread for each request and passes your words on unchanged, under a short note on which branch to start from and which open pull requests touch the same folders. A request that builds on an open change goes up as a pull request stacked on it; a follow-up to an existing change goes to the thread already working on it.
 - **Ask where things stand**: It answers from your [review queue](./source-control.md#your-review-queue): what needs you, what is with agents, and what is ready to go in.
 - **What it never does**: It does not edit files, push, merge, mark pull requests ready, or resolve review comments.
-- **Model**: It runs on your default model for new threads, or the model you used last, and the threads it starts use the same model unless you name another.
+- **Model**: It runs on the **Coordinator model** in **Settings → Voice** when one is chosen; otherwise on your default model for new threads, or the model you used last. The threads it starts use the same model unless you name another.
 - **Hears back**: When a thread it sent work to finishes, fails, asks a question, or waits for an approval, the coordinator tells you in a line or two. It can pass your answer to a question on, but you approve permission requests yourself. Work you send a thread directly does not report to it.
 - **Start over**: Settle or archive it like any thread; the next **Open coordinator** makes a new one.
+- **Top coordinator**: The **No project** coordinator oversees every project. It routes what you ask to the right project's coordinator, answers status across projects, and takes questions project coordinators send up, reaching you when something is yours to decide. It is also the one [phone calls and texts](./phone-calls.md) reach first.
 
 ## Sidebar layout and organization
 

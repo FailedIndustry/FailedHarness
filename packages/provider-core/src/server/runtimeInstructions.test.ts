@@ -4,6 +4,7 @@ import {
   AGENT_FEEDBACK_INSTRUCTIONS,
   buildRuntimeInstructions,
   COORDINATOR_INSTRUCTIONS,
+  TOP_COORDINATOR_INSTRUCTIONS,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
 
@@ -156,7 +157,7 @@ describe("buildRuntimeInstructions", () => {
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
   });
 
-  it("gives a project's coordinator its instructions and every other thread none", () => {
+  it("gives each kind of coordinator its instructions and every other thread none", () => {
     const base = {
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -164,17 +165,22 @@ describe("buildRuntimeInstructions", () => {
     } as const;
     const plain = buildRuntimeInstructions({ harness: "Codex", runtimePolicy: base });
     assert.notInclude(plain, "<project_coordinator>");
+    assert.notInclude(plain, "<top_coordinator>");
     assert.equal(
       buildRuntimeInstructions({
         harness: "Codex",
-        runtimePolicy: { ...base, coordinator: false },
+        runtimePolicy: { ...base, coordinator: "project" },
       }),
-      plain,
-    );
-    assert.equal(
-      buildRuntimeInstructions({ harness: "Codex", runtimePolicy: { ...base, coordinator: true } }),
       `${plain}\n\n${COORDINATOR_INSTRUCTIONS}`,
     );
+    assert.equal(
+      buildRuntimeInstructions({
+        harness: "Codex",
+        runtimePolicy: { ...base, coordinator: "top" },
+      }),
+      `${plain}\n\n${TOP_COORDINATOR_INSTRUCTIONS}`,
+    );
     expect(COORDINATOR_INSTRUCTIONS).toMatchSnapshot();
+    expect(TOP_COORDINATOR_INSTRUCTIONS).toMatchSnapshot();
   });
 });

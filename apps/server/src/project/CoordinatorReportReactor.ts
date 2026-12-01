@@ -20,8 +20,10 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 
 /**
- * Wakes a project's coordinator when a turn it asked for ends or stops for the owner, so it can
- * tell the owner without being asked. Only turns the coordinator's own message started report.
+ * Wakes a coordinator when a turn it asked for ends or stops for the owner, so it can tell the
+ * owner without being asked. Only turns the coordinator's own message started report, whether in
+ * a thread or in another coordinator: a project coordinator it messaged, or the top coordinator it
+ * asked up.
  */
 export class CoordinatorReportReactor extends Context.Service<
   CoordinatorReportReactor,
@@ -60,10 +62,8 @@ const make = Effect.gen(function* () {
   /** The live coordinator whose message started this run of `threadId`, if one did. */
   const coordinatorOf = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId | undefined) {
     const thread = yield* projections.findThread(threadId);
-    // A coordinator reporting to itself would loop; subagents report to their own parent.
-    if (thread === null || thread.coordinator === true || thread.lineage.parentThreadId !== null) {
-      return null;
-    }
+    // Subagents report to their own parent.
+    if (thread === null || thread.lineage.parentThreadId !== null) return null;
     const { runs } = yield* projections.getThreadRecords(
       threadId,
       ["runs"],
@@ -74,6 +74,8 @@ const make = Effect.gen(function* () {
     const messages = yield* projections.getMessagesById(threadId, [run.userMessageId]);
     const sent = messages.get(run.userMessageId);
     if (sent?.senderThreadId === undefined) return null;
+    // A coordinator reporting to itself would loop.
+    if (sent.senderThreadId === threadId) return null;
     const coordinator = yield* projections.findThread(sent.senderThreadId);
     if (coordinator?.coordinator !== true || !isLive(coordinator)) return null;
     return { thread, run, coordinator, sent: sent.text };
@@ -161,7 +163,7 @@ const make = Effect.gen(function* () {
         `You said: "${clip(sent, SENT_CHARS)}"`,
         ...(exchange.question === null ? [] : [`It asked: ${exchange.question}`]),
         answer,
-        "Check it is on track; steer, answer or stop it if not. Reach the owner with notify_owner only for what is theirs to decide or urgent.",
+        "Check it is on track; steer, answer or stop it if not. Escalate only what is the owner's to decide or urgent, as your instructions say.",
       ].join("\n"),
       outcome: failed ? "failed" : "completed",
       summary: `"${thread.title}" ${failed ? "failed" : "finished"}`,
@@ -203,7 +205,7 @@ const make = Effect.gen(function* () {
       coordinatorId: coordinator.id,
       messageId: requestWakeId(coordinator.id, request),
       text: question
-        ? `Thread "${thread.title}" (threadId ${thread.id}) asked a question and waits for it. Read it with t3_pending_request action read, threadId ${thread.id}, requestId ${request.id}. Answer it with action respond if the owner's request and context settle it; otherwise ask the owner with notify_owner and answer once they reply. If it is no longer pending, it was answered.`
+        ? `Thread "${thread.title}" (threadId ${thread.id}) asked a question and waits for it. Read it with t3_pending_request action read, threadId ${thread.id}, requestId ${request.id}. Answer it with action respond if the owner's request and context settle it; otherwise escalate it as your instructions say and answer once you hear back. If it is no longer pending, it was answered.`
         : `Thread "${thread.title}" (threadId ${thread.id}) is waiting for the owner to approve a ${request.kind} request. You cannot approve it. Tell the owner with notify_owner what it waits for.`,
       outcome: "updated",
       summary: `"${thread.title}" needs you`,

@@ -3,7 +3,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
-import { COORDINATOR_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  COORDINATOR_INSTRUCTIONS,
+  TOP_COORDINATOR_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -56,6 +59,7 @@ import { SourceControlRepositoryService } from "../sourceControl/SourceControlRe
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import { VoiceCalls } from "../voiceCall/VoiceCalls.ts";
+import { ProjectCoordinator } from "../project/ProjectCoordinator.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
@@ -111,6 +115,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ThreadSearch)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
   Layer.mock(VoiceCalls)({}),
+  Layer.mock(ProjectCoordinator)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -168,6 +173,8 @@ it.effect("agent context matches the committed budget", () =>
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
       // Only a project's coordinator thread carries these, on top of the context above.
       coordinatorInstructionsBytes: utf8Bytes(COORDINATOR_INSTRUCTIONS),
+      // Only the top coordinator, over every project, carries these instead.
+      topCoordinatorInstructionsBytes: utf8Bytes(TOP_COORDINATOR_INSTRUCTIONS),
       // The model sees these fields. outputSchema and annotations are protocol metadata.
       mcpToolListJsonBytes: utf8Bytes(
         JSON.stringify(

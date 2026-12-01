@@ -3,7 +3,6 @@ import {
   AuthSettingsWriteScope,
   type EnvironmentId,
   type OwnerNotifyCeiling,
-  type ProjectId,
   type SettingsSecretValue,
   type VoiceCallRequirement,
   type VoiceCallSettings,
@@ -18,7 +17,6 @@ import { CheckIcon, CopyIcon, PhoneOutgoingIcon } from "lucide-react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -32,7 +30,6 @@ import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 
-const NO_PROJECT = "none";
 // OpenAI Realtime's built-in voices; names are the API's own, so they stay untranslated.
 const VOICES = [
   "marin",
@@ -48,7 +45,7 @@ const VOICES = [
 ];
 const isSet = (value: SettingsSecretValue) => value !== "";
 
-/** Talking to a project's coordinator over a Telnyx phone number, set up on the hosting server. */
+/** Talking to the coordinators over a Telnyx phone number, set up on the hosting server. */
 export function PhoneCallSettings() {
   const { environment, label } = useAccessEnvironment(null);
   const settings = environment?.serverConfig?.settings;
@@ -78,7 +75,6 @@ function PhoneCallSection({
   const setting = useSearchableSetting();
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const update = useUpdateEnvironmentSettings(environmentId);
-  const projects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
   const status = useAtomValue(serverEnvironment.voiceCallStatus({ environmentId, input: {} }));
   const callMe = useAtomCommand(serverEnvironment.voiceCallMe);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
@@ -95,7 +91,6 @@ function PhoneCallSection({
     "telnyx-number": gt("Telnyx number"),
     "owner-number": gt("your number"),
     pin: gt("PIN"),
-    project: gt("project"),
     "openai-api-key": gt("OpenAI API key"),
   };
   const ceilingLabels: Record<OwnerNotifyCeiling, string> = {
@@ -127,7 +122,7 @@ function PhoneCallSection({
         serverScoped
         title={gt("Phone calls")}
         description={gt(
-          "Call or text your Telnyx number to talk to a project's coordinator, and hear from it when it needs you. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
+          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. What you ask goes to the top coordinator over every project, unless you name one. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
           { environment: label },
         )}
         control={
@@ -147,38 +142,6 @@ function PhoneCallSection({
       ) : null}
       {calls.enabled && !unsupported ? (
         <>
-          <SettingsRow
-            serverScoped
-            title={gt("Project")}
-            description={gt("Calls talk to this project's coordinator.")}
-            control={
-              <Select
-                value={calls.projectId ?? NO_PROJECT}
-                disabled={disabled}
-                onValueChange={(next) =>
-                  save({
-                    projectId: next === null || next === NO_PROJECT ? null : (next as ProjectId),
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Project")}>
-                  <SelectValue>
-                    {(value: string) =>
-                      projects.find((project) => project.id === value)?.title ??
-                      gt("Choose a project")
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup alignItemWithTrigger={false}>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.title}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
           <SettingsRow
             serverScoped
             title={gt("Your number")}

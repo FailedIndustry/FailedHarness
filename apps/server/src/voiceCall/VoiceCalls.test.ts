@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
-  type MessageId,
+  MessageId,
   ProjectId,
   RunId,
   RuntimeRequestId,
@@ -42,6 +42,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as VoiceCallHttp from "./http.ts";
@@ -66,8 +67,16 @@ const sign = (signed: string, timestamp: number) => ({
 const OWNER = "+15550100";
 const LINE = "+15550199";
 const PROJECT = ProjectId.make("project-app");
+const GLUT = ProjectId.make("project-glut");
+/** The top coordinator, over every project. */
 const COORDINATOR = ThreadId.make("coordinator");
+const GLUT_COORDINATOR = ThreadId.make("glut-coordinator");
 const WORKER = ThreadId.make("thread-invoices");
+const GLUT_WORKER = ThreadId.make("thread-glut-export");
+const PROJECT_TITLES = new Map([
+  [PROJECT, "App"],
+  [GLUT, "GlutWorks"],
+]);
 const REPLY = "Started Invoice export from main. Nothing needs you.";
 const FAILURE = "The workspace folder /home/user/app no longer exists.";
 const FAKE_MODEL_PATH = "/fake-openai-realtime";
@@ -88,6 +97,7 @@ const settings = (openaiKey: string, overrides: Partial<VoiceCallSettings>) =>
     cloudSpeechCredentials: { openai: openaiKey, xai: "", openrouter: "" },
     voiceCalls: {
       enabled: true,
+      // Configs from before the top coordinator name a project; it is ignored now.
       projectId: PROJECT,
       telnyxApiKey: "telnyx-key",
       telnyxPublicKey: PUBLIC_KEY,
@@ -123,6 +133,31 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   const world: World = { workerRunStatus: "running", pending: [], steerable: true };
   const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
   let runs = 0;
+  const workers = [
+    { id: WORKER, projectId: PROJECT, title: "Invoice export", settledAt: null, updatedAt },
+    { id: GLUT_WORKER, projectId: GLUT, title: "CSV export", settledAt: null, updatedAt },
+  ];
+  const coordinatorError = (reason: string) =>
+    new ProjectCoordinator.ProjectCoordinatorError({ reason });
+  const recordSend = (input: {
+    readonly threadId: ThreadId;
+    readonly text: string;
+    readonly mode: string;
+    readonly messageId: MessageId;
+  }) =>
+    Effect.gen(function* () {
+      if (input.mode !== "queue" && !world.steerable)
+        return yield* new ThreadManagementService.ThreadManagementNoSteerableRunError({
+          threadId: input.threadId,
+          mode: input.mode === "restart" ? "restart" : "steer",
+        });
+      const runId = RunId.make(`run-${++runs}`);
+      yield* Queue.offer(sent, { ...input, runId });
+      return {
+        run: { id: runId },
+        delivery: input.mode === "queue" ? ("queued" as const) : ("steered" as const),
+      };
+    });
 
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
@@ -177,7 +212,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       findThread: (id) =>
         Effect.succeed(
           (id === COORDINATOR
-            ? { id, coordinator: true, projectId: PROJECT }
+            ? { id, title: "Coordinator", coordinator: true, projectId: PROJECT }
             : { id, projectId: PROJECT }) as never,
         ),
       getThreadRecords: (threadId, _fields, filter) =>
@@ -220,39 +255,89 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
         }),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
-      listProjectThreads: () =>
-        Effect.succeed([
-          { id: COORDINATOR, title: "Coordinator", coordinator: true, settledAt: null, updatedAt },
-          { id: WORKER, title: "Invoice export", settledAt: null, updatedAt },
-        ] as never),
+      getThreadShell: (id) =>
+        Effect.succeed({
+          id,
+          projectId: id === GLUT_COORDINATOR ? GLUT : PROJECT,
+          title: "Coordinator",
+          coordinator: true,
+        } as never),
       sendToThread: (input) =>
-        Effect.gen(function* () {
-          if (input.mode !== "queue" && !world.steerable)
-            return yield* new ThreadManagementService.ThreadManagementNoSteerableRunError({
-              threadId: input.threadId,
-              mode: input.mode === "restart" ? "restart" : "steer",
-            });
-          const runId = RunId.make(`run-${++runs}`);
-          yield* Queue.offer(sent, {
-            threadId: input.threadId,
-            text: input.text,
-            mode: input.mode,
-            messageId: input.messageId,
-            runId,
-          });
-          return {
-            run: { id: runId },
-            delivery: input.mode === "queue" ? "queued" : "steered",
-          } as never;
-        }),
+        recordSend({
+          threadId: input.threadId,
+          text: input.text,
+          mode: input.mode,
+          messageId: input.messageId,
+        }) as never,
       dispatch: (command) => Queue.offer(commands, command).pipe(Effect.as({} as never)),
       interruptThread: () =>
         Queue.offer(commands, { type: "interrupt" }).pipe(
           Effect.as({ type: "interrupt_requested" } as never),
         ),
     }),
+    // Routing by name is ProjectCoordinator's, tested there; this stands in with its answers.
     Layer.mock(ProjectCoordinator.ProjectCoordinator)({
-      open: () => Effect.succeed({ threadId: COORDINATOR, created: false }),
+      status: Effect.succeed({
+        projects: [
+          {
+            projectId: PROJECT,
+            project: "App",
+            coordinatorThreadId: null,
+            threads: [{ threadId: WORKER, title: "Invoice export", state: "working" }],
+            notShown: 0,
+          },
+          {
+            projectId: GLUT,
+            project: "GlutWorks",
+            coordinatorThreadId: GLUT_COORDINATOR,
+            threads: [{ threadId: GLUT_WORKER, title: "CSV export", state: "done" }],
+            notShown: 0,
+          },
+        ],
+      }),
+      findThread: ({ name, project }) =>
+        Effect.gen(function* () {
+          if (project !== undefined && !"glutworks".includes(project.toLowerCase()))
+            return yield* coordinatorError(`No project is called "${project}".`);
+          const matches = workers.filter(
+            (worker) =>
+              (project === undefined || worker.projectId === GLUT) &&
+              worker.title.toLowerCase().includes(name.toLowerCase()),
+          );
+          if (matches.length === 0)
+            return yield* coordinatorError(`No active thread is called "${name}".`);
+          if (matches.length > 1)
+            return yield* coordinatorError(
+              `"${name}" matches threads in "App" and "GlutWorks". Ask which project.`,
+            );
+          return matches[0] as never;
+        }),
+      message: (input) =>
+        Effect.gen(function* () {
+          const project = input.project?.toLowerCase();
+          if (project !== undefined && project !== "glutworks")
+            return yield* coordinatorError(
+              `"${input.project}" could be "GlutWorks" or "GlutTools". Ask which one.`,
+            );
+          const threadId = project === undefined ? COORDINATOR : GLUT_COORDINATOR;
+          const messageId = MessageId.make(input.id ?? "message");
+          const result = yield* recordSend({
+            threadId,
+            text: input.text,
+            mode: input.mode,
+            messageId,
+          }).pipe(Effect.mapError((error) => coordinatorError(error.message)));
+          return {
+            threadId,
+            project: project === undefined ? "No project" : "GlutWorks",
+            messageId,
+            run: result.run as never,
+            delivery: result.delivery,
+          };
+        }),
+    }),
+    Layer.mock(ProjectService.ProjectService)({
+      getById: (id) => Effect.succeedSome({ id, title: PROJECT_TITLES.get(id) } as never),
     }),
     Layer.succeed(
       Realtime.RealtimeConnector,
@@ -625,6 +710,8 @@ describe("VoiceCalls", () => {
       );
       yield* h.speakAsModel(toolCall("send_message", { to: "billing", text: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "No active thread");
+      yield* h.speakAsModel(toolCall("send_message", { to: "export", text: "Hello" }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which project");
 
       // The steered run fails: the owner hears what it was about and the run's own reason.
       yield* h.runEnded(WORKER, steered.runId, "failed");
@@ -860,7 +947,7 @@ describe("VoiceCalls", () => {
       yield* h.runEnded(COORDINATOR, RunId.make("coordinator-run"), "failed");
       const text = yield* Queue.take(h.telnyxRequests);
       assert.isTrue(text.url.endsWith("/v2/messages"));
-      assert.include(String(text.body.text), `Your coordinator failed: ${FAILURE}`);
+      assert.include(String(text.body.text), `Coordinator of App failed: ${FAILURE}`);
     }).pipe(Effect.scoped),
   );
 
@@ -879,6 +966,84 @@ describe("VoiceCalls", () => {
       assert.isTrue(dial.url.endsWith("/v2/calls"));
       assert.deepInclude(dial.body, { from: LINE, to: OWNER });
       assert.notProperty(dial.body, "answering_machine_detection");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "works across projects: status of all, a named project's coordinator, and asks back",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness();
+        yield* verifiedCall(h);
+
+        yield* h.speakAsModel(toolCall("get_status", {}));
+        assert.deepStrictEqual((yield* toolResult(h.toModel)).output, {
+          projects: [
+            {
+              project: "App",
+              threads: [{ title: "Invoice export", state: "working" }],
+              notShown: 0,
+            },
+            {
+              project: "GlutWorks",
+              threads: [{ title: "CSV export", state: "done" }],
+              notShown: 0,
+            },
+          ],
+        });
+
+        // "Tell GlutWorks to …" goes to that project's coordinator, and its answer comes back.
+        yield* h.speakAsModel(
+          toolCall("send_message", { project: "GlutWorks", text: "Ship the CSV export." }),
+        );
+        assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
+        const told = yield* Queue.take(h.sent);
+        assert.deepInclude(told, { threadId: GLUT_COORDINATOR, text: "Ship the CSV export." });
+        yield* h.runEnded(GLUT_COORDINATOR, told.runId, "completed");
+        assert.include(
+          yield* spokenNote(h.toModel),
+          'About "Ship the CSV export." (GlutWorks coordinator)',
+        );
+
+        yield* h.speakAsModel(toolCall("send_message", { project: "glut", text: "Hello" }));
+        assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which one");
+
+        yield* h.speakAsModel(toolCall("read_thread", { thread: "export" }));
+        assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which project");
+        yield* h.speakAsModel(toolCall("read_thread", { thread: "export", project: "GlutWorks" }));
+        assert.strictEqual((yield* toolResult(h.toModel)).output.title, "CSV export");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("sends the owner's reply to whichever coordinator sent the notice", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const fromGlut = yield* h.calls.notifyOwner({
+        message: "GlutWorks: ship the CSV export today?",
+        urgency: "normal",
+        senderThreadId: GLUT_COORDINATOR,
+      });
+      const fromTop = yield* h.calls.notifyOwner({
+        message: "Both projects want the auth library.",
+        urgency: "normal",
+        senderThreadId: COORDINATOR,
+      });
+      yield* Queue.take(h.telnyxRequests);
+      yield* Queue.take(h.telnyxRequests);
+
+      yield* postWebhook(h.origin, textFrom(OWNER, `${fromGlut.ref} yes`));
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: GLUT_COORDINATOR,
+        text: `Owner replied to ${fromGlut.ref} "GlutWorks: ship the CSV export today?": yes`,
+      });
+      yield* postWebhook(h.origin, textFrom(OWNER, `${fromTop.ref}: share it`));
+      assert.strictEqual((yield* Queue.take(h.sent)).threadId, COORDINATOR);
+      // Words that answer no notice are new, and go to the top coordinator to route.
+      yield* postWebhook(h.origin, textFrom(OWNER, "What is running in GlutWorks?"));
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: COORDINATOR,
+        text: "What is running in GlutWorks?",
+      });
     }).pipe(Effect.scoped),
   );
 });

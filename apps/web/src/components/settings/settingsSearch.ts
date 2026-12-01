@@ -622,6 +622,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("mic input audio device order priority preferred")],
   },
   {
+    id: "coordinator-model",
+    title: msg("Coordinator model"),
+    to: "/settings/voice",
+    scope: "environment",
+    searchTerms: [msg("coordinator top project model provider reasoning effort phone")],
+  },
+  {
     id: "voice-phone-calls",
     title: msg("Phone calls"),
     to: "/settings/voice",

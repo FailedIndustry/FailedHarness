@@ -53,7 +53,7 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import {
-  COORDINATOR_INSTRUCTIONS,
+  coordinatorInstructions,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
@@ -76,6 +76,7 @@ import { ReviewQueueToolkit } from "../../apps/server/src/mcp/toolkits/reviewQue
 import { HarnessToolkit } from "../../apps/server/src/mcp/toolkits/harness/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OwnerToolkit } from "../../apps/server/src/mcp/toolkits/owner/tools.ts";
+import { CoordinatorToolkit } from "../../apps/server/src/mcp/toolkits/coordinator/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
@@ -360,8 +361,8 @@ export const McpToolUseCase = Schema.Struct({
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
-    /** The thread is its project's coordinator, so T3's text tells it how to coordinate. */
-    coordinator: Schema.optional(Schema.Boolean),
+    /** The thread is a project's coordinator or the top one, so T3's text tells it how to coordinate. */
+    coordinator: Schema.optional(Schema.Literals(["project", "top"])),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -523,6 +524,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   HtmlToolkit,
   MessageToolkit,
   OwnerToolkit,
+  CoordinatorToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -612,6 +614,8 @@ const visibleT3Tools = (options: {
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
+type CoordinatorKind = "project" | "top";
+
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
  * `browser` say whether the thread holds the `device` and `preview` capabilities, as agent device
@@ -622,7 +626,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
-  coordinator = false,
+  coordinator?: CoordinatorKind,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -637,7 +641,7 @@ const claudeQueryOptions = (
     agentFeedback,
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
-    ...(coordinator ? { coordinator } : {}),
+    ...(coordinator === undefined ? {} : { coordinator }),
   };
   return makeClaudeQueryOptions(input);
 };
@@ -648,7 +652,7 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
-  coordinator = false,
+  coordinator?: CoordinatorKind,
 ) => {
   const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, coordinator);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
@@ -742,8 +746,8 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: Contracts.AgentFeedbackMode;
-    /** The project's coordinator: T3's text says how to coordinate. */
-    readonly coordinator?: boolean;
+    /** A project's coordinator or the top one: T3's text says how to coordinate. */
+    readonly coordinator?: CoordinatorKind | undefined;
     readonly arm?: Arm;
   },
 ) => {
@@ -851,8 +855,8 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: Contracts.AgentFeedbackMode;
-    /** The project's coordinator: T3's text says how to coordinate. */
-    readonly coordinator?: boolean;
+    /** A project's coordinator or the top one: T3's text says how to coordinate. */
+    readonly coordinator?: CoordinatorKind | undefined;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -896,9 +900,9 @@ const buildCodexBase = (
     { browser: options.browserAccess ?? true, device: options.deviceAccess ?? true },
   );
   const coordinatorContext =
-    options.coordinator === true
-      ? { t3_code_coordinator: { value: COORDINATOR_INSTRUCTIONS } }
-      : {};
+    options.coordinator === undefined
+      ? {}
+      : { t3_code_coordinator: { value: coordinatorInstructions(options.coordinator) } };
   input.push(
     ...Object.entries({ ...context, ...coordinatorContext }).map(([key, entry]) =>
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
@@ -3330,7 +3334,7 @@ const main = Effect.gen(function* () {
     links: boolean,
     forge: boolean,
     agentFeedback: Contracts.AgentFeedbackMode = "off",
-    coordinator = false,
+    coordinator?: CoordinatorKind,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3374,9 +3378,9 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}:${setup.coordinator === true}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}:${setup.coordinator ?? "none"}`;
   const base = yield* buildFor("top", true, true, false, true);
-  const bases = new Map<string, Base>([["top:true:true:false:true:off:false", base]]);
+  const bases = new Map<string, Base>([["top:true:true:false:true:off:none", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
@@ -3398,7 +3402,7 @@ const main = Effect.gen(function* () {
         links === "true",
         forge === "true",
         feedback as Contracts.AgentFeedbackMode,
-        coordinator === "true",
+        coordinator === "none" ? undefined : (coordinator as CoordinatorKind),
       ),
     );
   }

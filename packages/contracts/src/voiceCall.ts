@@ -9,7 +9,6 @@ export const VoiceCallRequirement = Schema.Literals([
   "telnyx-number",
   "owner-number",
   "pin",
-  "project",
   "openai-api-key",
 ]);
 export type VoiceCallRequirement = typeof VoiceCallRequirement.Type;

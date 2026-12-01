@@ -1,0 +1,128 @@
+import type { ModelSelection } from "@t3tools/contracts";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { T, useGT } from "gt-react";
+
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import { providerInstanceEntriesFor } from "../../providerInstances";
+import { useEnvironmentProviders } from "../../state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME, SettingsRow, SettingsSection } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
+import { useSettingsScope } from "./SettingsScopeContext";
+import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+
+/** The model every coordinator starts on, the top one and each project's. */
+export function CoordinatorModelSettings() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const { environment, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers =
+    (environment?.serverConfig
+      ? providersByEnvironment.get(environment.environmentId)
+      : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const entries = providerInstanceEntriesFor(providers, settings, null);
+  const available = entries.filter((entry) => entry.enabled && entry.isAvailable);
+  const chosen = settings.coordinatorModelSelection;
+  const seed: ModelSelection | null =
+    settings.defaultModelSelection ??
+    (available[0] === undefined || available[0].models[0] === undefined
+      ? null
+      : { instanceId: available[0].instanceId, model: available[0].models[0].slug });
+  const selection = chosen ?? seed;
+  const entry = entries.find((candidate) => candidate.instanceId === selection?.instanceId);
+  const modelOptions = getCustomModelOptionsByInstance(
+    settings,
+    providers,
+    selection?.instanceId,
+    selection?.model,
+  );
+  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const setModel = (next: ModelSelection | null) => {
+    const reason = next ? modelDisabledReason(next.instanceId, next.model) : null;
+    if (reason) {
+      toastManager.add({
+        type: "error",
+        title: gt("Coordinator model not saved"),
+        description: reason,
+      });
+      return;
+    }
+    updateSettings({ coordinatorModelSelection: next });
+  };
+
+  return (
+    <SettingsSection title={gt("Coordinators")}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["coordinatorModelSelection"]}
+        {...setting("coordinator-model")}
+        description={gt(
+          "The model the top coordinator and each project's coordinator start on. When off, they use the default model for new threads, else the last one used.",
+        )}
+        control={
+          connectedEnvironments.length === 0 ? (
+            <span className="text-sm text-muted-foreground">
+              <T>Connect an environment first.</T>
+            </span>
+          ) : (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+              {chosen !== null && selection !== null ? (
+                <>
+                  <ProviderModelPicker
+                    environmentId={environment?.environmentId ?? null}
+                    activeInstanceId={selection.instanceId}
+                    model={selection.model}
+                    lockedProvider={null}
+                    instanceEntries={entries}
+                    modelOptionsByInstance={modelOptions}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    triggerAriaLabel={gt("Coordinator model")}
+                    getModelDisabledReason={modelDisabledReason}
+                    onInstanceModelChange={(instanceId, model) =>
+                      setModel(pickModelSelection(selection, instanceId, model))
+                    }
+                  />
+                  {entry ? (
+                    <TraitsPicker
+                      provider={entry.driverKind}
+                      models={entry.models}
+                      model={selection.model}
+                      modelOptions={selection.options ?? []}
+                      allowPromptInjectedEffort={false}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      onModelOptionsChange={(options) =>
+                        setModel(
+                          createModelSelection(selection.instanceId, selection.model, options),
+                        )
+                      }
+                    />
+                  ) : null}
+                </>
+              ) : null}
+              <Switch
+                checked={chosen !== null}
+                disabled={chosen === null && seed === null}
+                onCheckedChange={(checked) =>
+                  setModel(
+                    checked && seed !== null
+                      ? createModelSelection(seed.instanceId, seed.model, seed.options)
+                      : null,
+                  )
+                }
+                aria-label={gt("Choose a coordinator model")}
+              />
+            </div>
+          )
+        }
+      />
+    </SettingsSection>
+  );
+}
