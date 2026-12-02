@@ -17,7 +17,7 @@ The call is answered by [OpenAI Realtime](https://platform.openai.com/docs/guide
 
 ## Call in
 
-Call your Telnyx number and say your PIN (or key it in, then **#**). Then just talk:
+Call your Telnyx number and say your PIN (or key it in, then **#**). You first hear where things stand: what waits for you, what failed, what finished and what is still working. Then just talk:
 
 - Ask anything: what is running, how one thread is doing, what a file or pull request says. You hear the answer in a few seconds. If it takes longer, you hear what it has so far, and the rest when it is ready. It only reads: a question that needs real work gets an offer to hand it over.
 - Hand over new work. Without a project it goes to the top coordinator; with one, to that project's coordinator. You hear the answer on the same call when it is ready, along with what it answers. If it fails, you hear why.
@@ -35,7 +35,7 @@ Text your Telnyx number. Your text goes to the top coordinator as if you had sai
 When a thread a coordinator started finishes, fails or needs you, its coordinator looks first. It answers what it can and keeps threads on track. Questions that span projects, and decisions it thinks are yours, go up to the top coordinator, which answers them or asks you. Anything urgent reaches you straight away, from whichever coordinator sees it:
 
 - **Urgent** news is a call. If you don't answer, or voicemail does, it arrives as a text instead.
-- **Normal** news is a text.
+- **Normal** news is a text. That includes a thread finishing work you asked for, or failing at it.
 - Anything else stays in the app.
 
 If you are already on a call, you hear it there. Each notice starts with a short code, like `[K7Q2]`. Reply to the text and your answer goes to the coordinator that sent the notice, along with the notice it answers. When several are waiting, start your reply with the code to say which one you mean; otherwise it answers the latest.
