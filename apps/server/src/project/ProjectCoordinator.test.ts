@@ -47,6 +47,8 @@ interface World {
   readonly sent: Array<ThreadManagementService.ThreadManagementSendInput>;
   /** Each thread's latest run status; absent is idle. */
   readonly runs: Map<ThreadId, string>;
+  /** Threads whose turn ended with a subagent still going. */
+  readonly background: Set<ThreadId>;
   readonly modes: Map<ThreadId, RuntimeMode>;
   scratchMade: number;
 }
@@ -74,6 +76,9 @@ const harness = (world: World, settings: Partial<ServerSettingsContract> = {}) =
                 runtimeMode: world.modes.get(threadId) ?? "full-access",
                 interactionMode: "default",
                 worktreePath: world.worktrees.get(threadId) ?? null,
+                pendingBackgroundTasks: world.background.has(threadId)
+                  ? [{ taskId: "task-1", kind: "subagent" }]
+                  : [],
               } as never;
             }),
           dispatch: (command) =>
@@ -174,6 +179,7 @@ const makeWorld = (): World => ({
   missing: new Set(),
   sent: [],
   runs: new Map(),
+  background: new Set(),
   modes: new Map(),
   scratchMade: 0,
 });
@@ -393,6 +399,30 @@ describe("ProjectCoordinator", () => {
         coordinatorThreadId: null,
         threads: [{ threadId: docs, title: "Docs site", state: "failed" }],
       });
+    }).pipe(Effect.provide(harness(world)));
+  });
+
+  it.effect("reports a thread whose turn ended with a subagent still going as working", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
+      const mining = yield* addThread(world, { id: "mining", projectId, title: "Mining" });
+      const crafting = yield* addThread(world, { id: "crafting", projectId, title: "Crafting" });
+      const broken = yield* addThread(world, { id: "broken", projectId, title: "Broken" });
+      world.runs.set(mining, "completed");
+      world.runs.set(crafting, "completed");
+      world.runs.set(broken, "failed");
+      world.background.add(mining);
+      world.background.add(broken);
+
+      const { projects } = yield* coordinator.status;
+      expect(projects[0]?.threads).toEqual(
+        expect.arrayContaining([
+          { threadId: mining, title: "Mining", state: "working" },
+          { threadId: crafting, title: "Crafting", state: "done" },
+          { threadId: broken, title: "Broken", state: "failed" },
+        ]),
+      );
     }).pipe(Effect.provide(harness(world)));
   });
 
