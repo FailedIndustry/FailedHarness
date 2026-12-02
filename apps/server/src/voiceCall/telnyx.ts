@@ -60,6 +60,24 @@ export const TelnyxMessagePayload = Schema.Struct({
   text: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+/**
+ * A `message.finalized` delivery report for a text this server sent. Telnyx accepts a text with
+ * a 2xx and only says here whether the carrier took it.
+ */
+export const TelnyxDeliveryPayload = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  text: Schema.optional(Schema.NullOr(Schema.String)),
+  to: Schema.Array(Schema.Struct({ status: Schema.optional(Schema.String) })),
+  errors: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        code: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+        title: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+
 /** The envelope Call Control and Messaging webhooks share; the payload depends on the event. */
 export const TelnyxWebhook = Schema.Struct({
   data: Schema.Struct({
