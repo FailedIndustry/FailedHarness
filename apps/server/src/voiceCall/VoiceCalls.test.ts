@@ -641,6 +641,11 @@ describe("VoiceCalls", () => {
       yield* speakAsModel(toolCall("check_pin", { digits: "4 7 1 9" }));
       const unlocked = yield* toolResult(toModel);
       assert.strictEqual(unlocked.output.ok, true);
+      // Getting through opens with where things stand, most pressing first.
+      assert.include(
+        String(unlocked.output.next),
+        'Finished: "CSV export" in GlutWorks. Still working: "Invoice export" in App.',
+      );
       assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
         "ask",
         "read_thread",
