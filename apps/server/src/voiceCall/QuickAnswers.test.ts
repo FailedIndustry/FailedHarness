@@ -87,6 +87,8 @@ interface World {
   >;
   /** What the quick thread has said in its latest run. */
   said: ReadonlyArray<string>;
+  /** The requests and tool calls of the quick thread's latest run. */
+  turnItems: ReadonlyArray<{ readonly type: string; readonly status: string }>;
   readonly missing: Set<string>;
 }
 
@@ -97,11 +99,14 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
   >();
   const dispatched = yield* Queue.unbounded<OrchestrationV2ServerCommand>();
   const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  /** Offered each time a run's requests and tool calls are read. */
+  const checks = yield* Queue.unbounded<ThreadId>();
   const world: World = {
     providers: [antigravity],
     shells: new Map(),
     runs: new Map(),
     said: [],
+    turnItems: [],
     missing: new Set(),
   };
   const latestOf = (threadId: ThreadId) =>
@@ -128,7 +133,7 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
                 : world.said
               ).map((text) => ({ text })),
             } as never;
-          if (filter?.turnItemTypes !== undefined) return { turnItems: [] } as never;
+          if (filter?.turnItemTypes !== undefined) return { turnItems: world.turnItems } as never;
           if (filter?.runIds !== undefined)
             return {
               runs: filter.runIds.flatMap((id) => {
@@ -138,7 +143,11 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
             } as never;
           const latest = latestOf(threadId);
           return { runs: latest === undefined ? [] : [latest], runtimeRequests: [] } as never;
-        }),
+        }).pipe(
+          Effect.tap(() =>
+            filter?.turnItemTypes === undefined ? Effect.void : Queue.offer(checks, threadId),
+          ),
+        ),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       listProjectThreads: () => Effect.succeed([]),
@@ -252,7 +261,7 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       type: "runtime-request.updated",
       payload: { id: RuntimeRequestId.make(`request-${kind}`), kind, status: "pending" },
     } as never);
-  return { quick, world, launches, sent, dispatched, runEnded, requested };
+  return { quick, world, launches, sent, dispatched, runEnded, requested, checks };
 });
 
 describe("QuickAnswers", () => {
@@ -354,7 +363,7 @@ describe("QuickAnswers", () => {
       yield* h.quick.warm;
       yield* Queue.take(h.launches);
       const warmUp = yield* Queue.take(h.sent);
-      assert.include(warmUp.text, "Reply with only: Ready.");
+      assert.include(warmUp.text, "reply with only: Ready.");
       assert.strictEqual(warmUp.mode, "queue");
       // A second call's warm-up leaves a busy thread alone.
       yield* h.quick.warm;
@@ -403,6 +412,35 @@ describe("QuickAnswers", () => {
       yield* h.runEnded({ runId: question.runId, status: "completed" });
       yield* Fiber.join(asking);
       assert.strictEqual(yield* Queue.size(h.dispatched), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("tells the owner once when the warm-up's read had to ask for approval", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      yield* h.quick.warm;
+      const warmUp = yield* Queue.take(h.sent);
+      assert.include(warmUp.text, "t3_project_list");
+      h.world.turnItems = [
+        { type: "dynamic_tool", status: "failed" },
+        { type: "approval_request", status: "waiting" },
+      ];
+      yield* h.runEnded({ runId: warmUp.runId, status: "completed" });
+      yield* Queue.take(h.checks);
+      h.world.turnItems = [];
+
+      const first = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      const told = yield* Fiber.join(first);
+      assert.strictEqual(told.status, "answered");
+      if (told.status !== "answered") return;
+      assert.include(told.note, "failed its check when the call began");
+      assert.include(told.note, "nobody can approve on a call");
+
+      const second = yield* Effect.forkChild(h.quick.ask("And now?"));
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(second), { status: "answered", answer: ANSWER });
     }).pipe(Effect.scoped),
   );
 
