@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,12 +43,19 @@ const QUICK_THREAD_TITLE = "Quick answers";
 /** A fresh thread after this many questions keeps the context, and so each answer, short. */
 const MAX_QUESTIONS = 20;
 const STATUS_CHARS = 6_000;
-const LATEST_CHARS = 200;
+const LATEST_CHARS = 300;
 /** Says what the list leaves out, or the model reports those threads as not existing. */
 const BRIEF_HEADING =
   "Every project and its active threads now (not listed: settled threads, coordinators and this quick answers thread):";
-/** Starts the agent's session before the first question, which otherwise waits about 5 s for it. */
-const WARM_UP = "The owner just called and has not asked anything yet. Reply with only: Ready.";
+/** Sent once when a run ends without a word, as Antigravity's does after a declined request. */
+const NUDGE =
+  "That ended without an answer. Answer the owner's last question now from what you already have, without calling tools.";
+/**
+ * Starts the agent's session before the first question, which otherwise waits about 5 s for it,
+ * and makes one real read, so a thread that cannot read is known before the owner asks.
+ */
+const WARM_UP =
+  "The owner just called and has not asked anything yet. Check that you can read: call T3's `t3_project_list` tool once, then reply with only: Ready.";
 
 export class QuickAnswersError extends Schema.TaggedError<QuickAnswersError>()(
   "QuickAnswersError",
@@ -67,7 +75,7 @@ export type QuickAnswer =
   | {
       readonly status: "answered";
       readonly answer: string;
-      /** Why another model answered, when the quick one is unavailable. */
+      /** Why another model answered, or what the check at the start of the call found wrong. */
       readonly note?: string;
     }
   | { readonly status: "failed"; readonly error: string }
@@ -140,6 +148,8 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
   const waiters = new Map<string, Deferred.Deferred<string>>();
   let current: ThreadId | null = null;
   let warming: RunId | null = null;
+  /** What the latest warm-up check found wrong, until an answer has told the owner. */
+  let unhealthy: string | null = null;
 
   const fail = (reason: string) => (cause: unknown) => new QuickAnswersError({ reason, cause });
 
@@ -289,20 +299,30 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       ),
   );
 
-  const latestWords = (threadId: ThreadId) =>
+  /** The thread's branch and what its agent said last in its latest run; its shell carries no words. */
+  const detailOf = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
-      Effect.map((shell) => {
-        const latest = shell?.latestVisibleMessage;
-        const text = latest?.text.replaceAll(/\s+/g, " ").trim() ?? "";
-        if (latest == null || text === "") return "";
-        const words = text.length <= LATEST_CHARS ? text : `${text.slice(0, LATEST_CHARS)}…`;
-        return ` ${latest.role === "assistant" ? "It last said" : "It was last told"}: ${words}`;
-      }),
-      Effect.orElseSucceed(() => ""),
+      Effect.flatMap((shell) =>
+        Effect.gen(function* () {
+          const branch = shell?.branch == null ? "" : `, branch ${shell.branch}`;
+          if (shell === null || shell.latestRunId === null) return { branch, latest: "" };
+          const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+            messageRunIds: [shell.latestRunId],
+            messageRoles: ["assistant"],
+          });
+          const text =
+            messages
+              .map((message) => message.text.replaceAll(/\s+/g, " ").trim())
+              .findLast((words) => words !== "") ?? "";
+          const words = text.length <= LATEST_CHARS ? text : `${text.slice(0, LATEST_CHARS)}…`;
+          return { branch, latest: text === "" ? "" : ` It last said: ${words}` };
+        }),
+      ),
+      Effect.orElseSucceed(() => ({ branch: "", latest: "" })),
     );
 
   /**
-   * Every project's active threads with their ids and latest words, so most questions need no
+   * Every project's active threads with their ids, branches and latest words, so most questions need no
    * tool call and a closer look is one read, not a search first.
    */
   const statusBrief = coordinators.status.pipe(
@@ -313,10 +333,10 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
           Effect.forEach(
             entry.threads,
             (thread) =>
-              latestWords(thread.threadId).pipe(
+              detailOf(thread.threadId).pipe(
                 Effect.map(
-                  (latest) =>
-                    `  - ${thread.title} (${thread.state}, threadId ${thread.threadId}).${latest}`,
+                  ({ branch, latest }) =>
+                    `  - ${thread.title} (${thread.state}, threadId ${thread.threadId}${branch}).${latest}`,
                 ),
               ),
             { concurrency: "unbounded" },
@@ -390,18 +410,21 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     return { threadId, runId: sent.run.id, note };
   });
 
-  /** Sends the question; the returned deferred ends with its run. */
-  const send = Effect.fn("QuickAnswers.send")(function* (question: string) {
-    const sent = yield* deliver(
-      statusBrief.pipe(
-        Effect.map((brief) =>
-          brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
-        ),
+  const asQuestion = (question: string) =>
+    statusBrief.pipe(
+      Effect.map((brief) =>
+        brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
       ),
     );
-    // Only `onlyIfQuiet` skips a send.
+
+  /** Sends `write`'s text; the returned deferred ends with its run. */
+  const send = Effect.fn("QuickAnswers.send")(function* (
+    write: Effect.Effect<string>,
+    options?: { readonly onlyIfQuiet: boolean },
+  ) {
+    const sent = yield* deliver(write, options);
     if (sent === undefined)
-      return yield* new QuickAnswersError({ reason: "The question was not sent." });
+      return yield* new QuickAnswersError({ reason: "The quick thread is busy." });
     const { threadId, runId, note } = sent;
     const key = `${threadId}:${runId}`;
     const ended = yield* Deferred.make<string>();
@@ -414,10 +437,47 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     return { threadId, runId, ended, note };
   });
 
-  const warm: QuickAnswers["Service"]["warm"] = deliver(Effect.succeed(WARM_UP), {
+  /** What the warm-up's read shows is wrong with the thread, or null when nothing is. */
+  const checked = Effect.fn("QuickAnswers.checked")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    status: string,
+  ) {
+    // A question cut the warm-up short, which says nothing about the thread.
+    if (status !== "completed" && status !== "failed") return null;
+    if (status === "failed") return yield* failureOf(threadId, runId, status);
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [runId],
+      turnItemTypes: ["approval_request", "user_input_request", "dynamic_tool"],
+    });
+    if (turnItems.some((item) => item.type !== "dynamic_tool"))
+      return "it had to ask before reading with T3's tools, and nobody can approve on a call";
+    if (turnItems.some((item) => item.status === "failed"))
+      return "its read with T3's tools failed";
+    return (yield* replyOf(threadId, runId)) === null ? "it ended without a word" : null;
+  });
+
+  const warm: QuickAnswers["Service"]["warm"] = send(Effect.succeed(WARM_UP), {
     onlyIfQuiet: true,
   }).pipe(
-    Effect.tap((sent) => Effect.sync(() => (warming = sent?.runId ?? warming))),
+    Effect.tap((sent) => Effect.sync(() => (warming = sent.runId))),
+    Effect.flatMap((sent) =>
+      // Detached: the check ends after the PIN step that started it.
+      Effect.forkDetach(
+        Deferred.await(sent.ended).pipe(
+          Effect.flatMap((status) => checked(sent.threadId, sent.runId, status)),
+          Effect.tap((fault) =>
+            fault === null
+              ? Effect.void
+              : Effect.logWarning("The quick thread failed its read check.", { fault }),
+          ),
+          Effect.tap((fault) => Effect.sync(() => (unhealthy = fault))),
+          Effect.ignore,
+        ),
+      ),
+    ),
+    // A busy thread needs no warm-up.
+    Effect.catchTags({ QuickAnswersError: () => Effect.void }),
     Effect.catchCause((cause) => Effect.logWarning("Could not warm the quick thread.", { cause })),
     Effect.asVoid,
     Effect.withSpan("QuickAnswers.warm"),
@@ -458,37 +518,80 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     threadId: ThreadId,
     runId: RunId,
     status: string,
-  ): Effect.fn.Return<LateAnswer> {
+  ): Effect.fn.Return<LateAnswer | undefined> {
     if (status !== "completed") return { failed: yield* failureOf(threadId, runId, status) };
-    return { answer: (yield* replyOf(threadId, runId)) ?? "It finished without an answer." };
+    const answer = yield* replyOf(threadId, runId);
+    return answer === null ? undefined : { answer };
+  });
+
+  type Sent = Effect.Success<ReturnType<typeof send>>;
+
+  interface Started {
+    readonly asked: Sent;
+    /** The run to read a partial answer from: the question's, or the nudge's after it. */
+    readonly latest: { run: Sent };
+    readonly landed: Effect.Effect<LateAnswer>;
+  }
+
+  /** The run's answer, asking once more when it ended without a word. */
+  const settle = Effect.fn("QuickAnswers.settle")(function* (
+    asked: Sent,
+    latest: { run: Sent },
+  ): Effect.fn.Return<LateAnswer> {
+    const first = yield* outcomeOf(asked.threadId, asked.runId, yield* Deferred.await(asked.ended));
+    if (first !== undefined) return first;
+    const silent = { failed: "It ended without an answer." };
+    const again = yield* send(Effect.succeed(NUDGE)).pipe(Effect.option);
+    if (Option.isNone(again)) return silent;
+    latest.run = again.value;
+    return (
+      (yield* outcomeOf(
+        again.value.threadId,
+        again.value.runId,
+        yield* Deferred.await(again.value.ended),
+      )) ?? silent
+    );
   });
 
   const ask: QuickAnswers["Service"]["ask"] = Effect.fn("QuickAnswers.ask")(
     function* (question) {
-      let sent: Effect.Success<ReturnType<typeof send>> | null = null;
+      let started: Started | null = null;
       // The wait includes opening the thread, but never cuts a send in half.
-      const waited = yield* Effect.uninterruptible(send(question)).pipe(
-        Effect.tap((result) => Effect.sync(() => (sent = result))),
-        Effect.flatMap((result) => Deferred.await(result.ended)),
+      const waited = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const asked = yield* send(asQuestion(question));
+          const latest = { run: asked };
+          // Detached: the answer may land after the wait, and after the call that asked.
+          const settling = yield* Effect.forkDetach(settle(asked, latest));
+          return (started = { asked, latest, landed: Fiber.join(settling) });
+        }),
+      ).pipe(
+        Effect.flatMap((begun) => begun.landed),
         Effect.timeoutOption(options.answerWithin),
       );
-      const asked = sent as Effect.Success<ReturnType<typeof send>> | null;
-      if (asked === null)
+      const begun = started as Started | null;
+      if (begun === null)
         return { status: "failed" as const, error: "The quick thread took too long to open." };
-      const note = asked.note === undefined ? {} : { note: asked.note };
-      if (Option.isSome(waited)) {
-        const outcome = yield* outcomeOf(asked.threadId, asked.runId, waited.value);
-        return "failed" in outcome
-          ? { status: "failed" as const, error: outcome.failed }
-          : { status: "answered" as const, answer: outcome.answer, ...note };
-      }
+      const fault = unhealthy;
+      unhealthy = null;
+      const notes = [
+        ...(begun.asked.note === undefined ? [] : [begun.asked.note]),
+        ...(fault === null
+          ? []
+          : [
+              `Quick answers failed its check when the call began: ${fault}. Its answers may lack detail.`,
+            ]),
+      ];
+      const note = notes.length === 0 ? {} : { note: notes.join(" ") };
+      if (Option.isSome(waited))
+        return "failed" in waited.value
+          ? { status: "failed" as const, error: waited.value.failed }
+          : { status: "answered" as const, answer: waited.value.answer, ...note };
       return {
         status: "working" as const,
-        partial: yield* replyOf(asked.threadId, asked.runId),
+        partial: yield* replyOf(begun.latest.run.threadId, begun.latest.run.runId),
         ...note,
-        landed: Deferred.await(asked.ended).pipe(
-          Effect.flatMap((status) => outcomeOf(asked.threadId, asked.runId, status)),
-        ),
+        landed: begun.landed,
       };
     },
     (effect) =>
