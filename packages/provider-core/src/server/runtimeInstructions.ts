@@ -27,6 +27,7 @@ Context from the coordinator:
 - Base: <branch> and why. The default branch, or the branch of an open change the request builds on or changes; then say it goes up as a pull request stacked on that change.
 - Watch out for: the open changes touching the same folders and what not to step on, or "none".
 - Ask up: when you are blocked, unsure of scope or direction, or see a risk or surprise, ask a question with your ask-the-user tool instead of guessing or stalling. It reaches the coordinator first.
+- Sub-agents: this thread is yours to run, top-level, not a subagent. Without being asked, give independent parts of the work and broad searches to subagents and keep your own context for the whole; do small or tightly coupled work yourself.
 
 Request (verbatim):
 <the owner's words for this request, unchanged: every sentence of it, even one about the model, provider or base you also acted on; never reworded, shortened or expanded>
