@@ -133,13 +133,27 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+/** The quick-answers thread runs T3's tools unasked, so it may only read with them. */
+const refuseQuickAnswers = ({ caller }: Caller) =>
+  caller?.quickAnswers === true
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "The quick answers thread only reads. Tell the owner this needs handing to the coordinator.",
+        }),
+      )
+    : Effect.void;
+
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
+  Effect.tap(refuseQuickAnswers),
   Effect.tap(assertLiveCaller),
 );
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
+  Effect.tap(refuseQuickAnswers),
   Effect.tap(assertLiveCaller),
 );
 

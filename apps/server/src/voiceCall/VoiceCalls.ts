@@ -879,6 +879,7 @@ const make = Effect.gen(function* () {
         if (pin !== "" && sameSecret(digits.replace(/\D/g, ""), pin)) {
           session.verified = true;
           yield* configure;
+          yield* Effect.forkDetach(quick.warm);
           return { ok: true, next: "Tell the owner they are through and ask what they need." };
         }
         session.pinAttempts += 1;

@@ -388,6 +388,27 @@ it.effect("refuses a change when the calling thread cannot be read", () =>
   ),
 );
 
+it.effect.each([
+  ["reads", "ran"],
+  ["reads_as_caller", "ran"],
+  ["writes", "capability_denied"],
+  ["acts_as_caller", "capability_denied"],
+  ["writes_threads", "capability_denied"],
+  ["starts_threads", "capability_denied"],
+] as const)("lets the quick answers thread read but not change: %s", ([tool, expected]) =>
+  call(tool, fullAccess).pipe(
+    Effect.map((outcome) => expect(outcome).toBe(expected)),
+    Effect.provide(
+      probeServer(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (threadId) =>
+            Effect.succeed({ ...liveThreadShell(threadId), quickAnswers: true }),
+        }),
+      ),
+    ),
+  ),
+);
+
 const box = EnvironmentId.make("environment-box");
 const here = EnvironmentId.make("environment");
 const linkedProbe = {
