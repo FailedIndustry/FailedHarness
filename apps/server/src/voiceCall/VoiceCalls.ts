@@ -33,7 +33,12 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { latestRun as readLatestRun, type LatestRun, stateOf } from "../project/threadState.ts";
+import {
+  holdsCompletion,
+  latestRun as readLatestRun,
+  type LatestRun,
+  stateOf,
+} from "../project/threadState.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -536,7 +541,7 @@ const make = Effect.gen(function* () {
     const thread = found.success;
     const latest = yield* latestRun(thread.id);
     const { run } = latest;
-    const state = stateOf(latest);
+    const state = stateOf(latest, holdsCompletion(yield* threads.getThreadShell(thread.id)));
     const reply = run === undefined ? null : yield* replyOf(thread.id, run.id);
     const now = yield* Clock.currentTimeMillis;
     return {

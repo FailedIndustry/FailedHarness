@@ -28,7 +28,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
-import { latestRun, stateOf, type ThreadState } from "./threadState.ts";
+import { holdsCompletion, latestRun, stateOf, type ThreadState } from "./threadState.ts";
 import { threadWorkspaceRoot } from "./threadWorkspaceRoot.ts";
 
 const COORDINATOR_TITLE = "Coordinator";
@@ -337,11 +337,11 @@ const make = Effect.gen(function* () {
               (thread) => thread.coordinator === true && thread.settledOverride !== "settled",
             )?.id ?? null,
           threads: yield* Effect.forEach(shown, (thread) =>
-            latestRun(projections, thread.id).pipe(
-              Effect.map((latest) => ({
+            Effect.all([latestRun(projections, thread.id), threads.getThreadShell(thread.id)]).pipe(
+              Effect.map(([latest, shell]) => ({
                 threadId: thread.id,
                 title: thread.title,
-                state: stateOf(latest),
+                state: stateOf(latest, holdsCompletion(shell)),
               })),
               Effect.mapError(fail("Could not read a thread's runs.")),
             ),
