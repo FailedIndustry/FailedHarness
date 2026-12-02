@@ -362,6 +362,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     Layer.mock(QuickAnswers.QuickAnswers)({
       start: () => Effect.void,
       ask: (question) => Queue.offer(asked, question).pipe(Effect.as(world.quick)),
+      warm: Effect.void,
     }),
   );
   const context = yield* Layer.build(

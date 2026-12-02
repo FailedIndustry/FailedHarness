@@ -7,6 +7,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type RunId,
   type RuntimeMode,
+  type ServerProvider,
   type ServerProviderModel,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -45,11 +46,8 @@ const LATEST_CHARS = 200;
 /** Says what the list leaves out, or the model reports those threads as not existing. */
 const BRIEF_HEADING =
   "Every project and its active threads now (not listed: settled threads, coordinators and this quick answers thread):";
-/**
- * T3's own tools and edits inside the thread's empty scratch folder run unasked. T3's tools refuse
- * this thread anything but reads, and whatever else would ask is declined in `start`.
- */
-const RUNTIME_MODE: RuntimeMode = "auto-accept-edits";
+/** Starts the agent's session before the first question, which otherwise waits about 5 s for it. */
+const WARM_UP = "The owner just called and has not asked anything yet. Reply with only: Ready.";
 
 export class QuickAnswersError extends Schema.TaggedError<QuickAnswersError>()(
   "QuickAnswersError",
@@ -92,6 +90,8 @@ export class QuickAnswers extends Context.Service<
      * `answerWithin`. A run still going by then is returned as working, with what it said so far.
      */
     readonly ask: (question: string) => Effect.Effect<QuickAnswer>;
+    /** Opens the thread and starts its session, so the first question of a call finds it running. */
+    readonly warm: Effect.Effect<void>;
   }
 >()("t3/voiceCall/QuickAnswers") {}
 
@@ -139,8 +139,17 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
   /** By `threadId:runId`: resolves with the run's final status once it ends. */
   const waiters = new Map<string, Deferred.Deferred<string>>();
   let current: ThreadId | null = null;
+  let warming: RunId | null = null;
 
   const fail = (reason: string) => (cause: unknown) => new QuickAnswersError({ reason, cause });
+
+  /**
+   * T3's own tools run unasked in both modes, and T3 refuses this thread the ones that change
+   * something. In Auto the agent also runs the commands its own review passes, such as `git log`.
+   * Whatever still asks is declined in `start`.
+   */
+  const runtimeModeOf = (provider: ServerProvider | undefined): RuntimeMode =>
+    provider?.supportedRuntimeModes?.includes("auto") === true ? "auto" : "auto-accept-edits";
 
   /** The quick model when its instance can run it, else the default model, saying why. */
   const chooseModel = Effect.fn("QuickAnswers.chooseModel")(function* () {
@@ -148,9 +157,8 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       Effect.mapError(fail("Could not read settings.")),
     );
     const wanted = settings.voiceCalls.quickModelSelection;
-    const provider = (yield* registry.getProviders).find(
-      (candidate) => candidate.instanceId === wanted.instanceId,
-    );
+    const providers = yield* registry.getProviders;
+    const provider = providers.find((candidate) => candidate.instanceId === wanted.instanceId);
     const model = provider?.models.find((candidate) => candidate.slug === wanted.model);
     if (
       provider !== undefined &&
@@ -163,6 +171,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       const matched = matchReasoningOptions(wanted.options, model);
       return {
         selection: matched === undefined ? wanted : { ...wanted, options: matched },
+        runtimeMode: runtimeModeOf(provider),
         note: undefined,
       };
     }
@@ -179,6 +188,9 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       });
     return {
       selection: fallback,
+      runtimeMode: runtimeModeOf(
+        providers.find((candidate) => candidate.instanceId === fallback.instanceId),
+      ),
       note: `The quick answers model can't run (${missing}), so the default model, ${fallback.model}, answered.`,
     };
   });
@@ -213,6 +225,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
   const usable = Effect.fn("QuickAnswers.usable")(function* (
     threadId: ThreadId,
     selection: ModelSelection,
+    runtimeMode: RuntimeMode,
   ) {
     const shell = yield* threads.getThreadShell(threadId);
     if (shell === null) return "gone" as const;
@@ -221,14 +234,14 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     // A question still running there is answered there; only a quiet thread is replaced.
     if (run !== undefined && ACTIVE_RUN_STATUSES.has(run.status)) return "usable" as const;
     if (!sameSelection(shell.modelSelection, selection)) return "retire" as const;
-    if (shell.runtimeMode !== RUNTIME_MODE) return "retire" as const;
+    if (shell.runtimeMode !== runtimeMode) return "retire" as const;
     if ((run?.ordinal ?? 0) >= MAX_QUESTIONS) return "retire" as const;
     if (yield* workspaceMissing(threadId)) return "retire" as const;
     return "usable" as const;
   });
 
   const openThread = Effect.fn("QuickAnswers.openThread")(
-    function* (selection: ModelSelection) {
+    function* (selection: ModelSelection, runtimeMode: RuntimeMode) {
       const { projectId } = yield* managedFolders.ensureScratchProject;
       // After a restart, the thread a previous run of the server kept warm.
       const candidates =
@@ -241,7 +254,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
               .map((thread) => thread.id)
           : [current];
       for (const threadId of candidates) {
-        const state = yield* usable(threadId, selection);
+        const state = yield* usable(threadId, selection, runtimeMode);
         if (state === "usable") {
           current = threadId;
           return { threadId, projectId };
@@ -255,7 +268,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
         title: QUICK_THREAD_TITLE,
         titleRenamed: true,
         modelSelection: selection,
-        runtimeMode: RUNTIME_MODE,
+        runtimeMode,
         // Plan mode is a slower planning mode on some agents, such as Antigravity.
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
@@ -343,14 +356,20 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       Effect.orElseSucceed(() => undefined),
     );
 
-  /** Opens or reuses the thread and sends the question; the returned deferred ends with its run. */
-  const send = Effect.fn("QuickAnswers.send")(function* (question: string) {
-    const { selection, note } = yield* chooseModel();
-    const { threadId, projectId } = yield* opening.withPermits(1)(openThread(selection));
-    const { requests } = yield* latestRun(projections, threadId).pipe(
+  /** Opens or reuses the thread and sends it `text`, which `write` may build from its status brief. */
+  const deliver = Effect.fn("QuickAnswers.deliver")(function* (
+    write: Effect.Effect<string>,
+    options?: { readonly onlyIfQuiet: boolean },
+  ) {
+    const { selection, runtimeMode, note } = yield* chooseModel();
+    const { threadId, projectId } = yield* opening.withPermits(1)(
+      openThread(selection, runtimeMode),
+    );
+    const { run, requests } = yield* latestRun(projections, threadId).pipe(
       Effect.mapError(fail("Could not read the quick thread.")),
     );
-    const brief = yield* statusBrief;
+    const busy = run !== undefined && ACTIVE_RUN_STATUSES.has(run.status);
+    if (busy && options?.onlyIfQuiet === true) return undefined;
     const id = `quick-answers:${yield* random.uuidV4()}`;
     const sent = yield* threads
       .sendToThread({
@@ -358,26 +377,51 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
         commandId: CommandId.make(id),
         threadId,
         messageId: MessageId.make(id),
-        text: brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
+        text: yield* write,
         attachments: [],
-        // An earlier question still waiting on a request would block this one.
-        mode: requests.length > 0 ? "restart" : "queue",
+        // A warm-up still running, or an earlier question waiting on a request, would hold this one up.
+        mode: requests.length > 0 || (busy && run.id === warming) ? "restart" : "queue",
         createdBy: "user",
         creationSource: "server",
       })
       .pipe(
         Effect.mapError((error) => new QuickAnswersError({ reason: error.message, cause: error })),
       );
-    const key = `${threadId}:${sent.run.id}`;
+    return { threadId, runId: sent.run.id, note };
+  });
+
+  /** Sends the question; the returned deferred ends with its run. */
+  const send = Effect.fn("QuickAnswers.send")(function* (question: string) {
+    const sent = yield* deliver(
+      statusBrief.pipe(
+        Effect.map((brief) =>
+          brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
+        ),
+      ),
+    );
+    // Only `onlyIfQuiet` skips a send.
+    if (sent === undefined)
+      return yield* new QuickAnswersError({ reason: "The question was not sent." });
+    const { threadId, runId, note } = sent;
+    const key = `${threadId}:${runId}`;
     const ended = yield* Deferred.make<string>();
     waiters.set(key, ended);
-    const already = yield* runEnded(threadId, sent.run.id);
+    const already = yield* runEnded(threadId, runId);
     if (already !== undefined) {
       waiters.delete(key);
       yield* Deferred.succeed(ended, already);
     }
-    return { threadId, runId: sent.run.id, ended, note };
+    return { threadId, runId, ended, note };
   });
+
+  const warm: QuickAnswers["Service"]["warm"] = deliver(Effect.succeed(WARM_UP), {
+    onlyIfQuiet: true,
+  }).pipe(
+    Effect.tap((sent) => Effect.sync(() => (warming = sent?.runId ?? warming))),
+    Effect.catchCause((cause) => Effect.logWarning("Could not warm the quick thread.", { cause })),
+    Effect.asVoid,
+    Effect.withSpan("QuickAnswers.warm"),
+  );
 
   const replyOf = (threadId: ThreadId, runId: RunId) =>
     projections
@@ -502,7 +546,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     );
   });
 
-  return QuickAnswers.of({ start, ask });
+  return QuickAnswers.of({ start, ask, warm });
 });
 
 /** About twenty seconds keeps the caller from waiting in silence for long. */

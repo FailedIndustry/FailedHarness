@@ -319,6 +319,61 @@ describe("QuickAnswers", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.effect(
+    "runs in the agent's Auto mode where it offers one, replacing a thread opened without",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness();
+        h.world.said = [ANSWER];
+        const first = yield* Effect.forkChild(h.quick.ask("What is running?"));
+        assert.strictEqual((yield* Queue.take(h.launches)).runtimeMode, "auto-accept-edits");
+        const firstQuestion = yield* Queue.take(h.sent);
+        yield* h.runEnded({ runId: firstQuestion.runId, status: "completed" });
+        yield* Fiber.join(first);
+
+        // Antigravity reports Auto only once a session has advertised it.
+        h.world.providers = [
+          { ...antigravity, supportedRuntimeModes: ["approval-required", "auto"] },
+        ];
+        const second = yield* Effect.forkChild(h.quick.ask("And now?"));
+        assert.strictEqual((yield* Queue.take(h.launches)).runtimeMode, "auto");
+        const secondQuestion = yield* Queue.take(h.sent);
+        assert.notStrictEqual(secondQuestion.threadId, firstQuestion.threadId);
+        yield* h.runEnded({ runId: secondQuestion.runId, status: "completed" });
+        yield* Fiber.join(second);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("warms the thread before the first question, which then cuts the warm-up short", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      yield* h.quick.warm;
+      yield* Queue.take(h.launches);
+      const warmUp = yield* Queue.take(h.sent);
+      assert.include(warmUp.text, "Reply with only: Ready.");
+      assert.strictEqual(warmUp.mode, "queue");
+      // A second call's warm-up leaves a busy thread alone.
+      yield* h.quick.warm;
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      const asking = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      const question = yield* Queue.take(h.sent);
+      assert.strictEqual(question.threadId, warmUp.threadId);
+      assert.strictEqual(question.mode, "restart");
+      h.world.runs.get(warmUp.runId)!.status = "interrupted";
+      yield* h.runEnded({ runId: question.runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(asking), { status: "answered", answer: ANSWER });
+
+      // Once the warm-up is over, questions queue as usual.
+      const next = yield* Effect.forkChild(h.quick.ask("And now?"));
+      const nextQuestion = yield* Queue.take(h.sent);
+      assert.strictEqual(nextQuestion.mode, "queue");
+      yield* h.runEnded({ runId: nextQuestion.runId, status: "completed" });
+      yield* Fiber.join(next);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("declines what the quick thread asks to do, so no answer waits on an approval", () =>
     Effect.gen(function* () {
       const h = yield* harness();
