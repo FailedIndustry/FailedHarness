@@ -39,6 +39,7 @@ Asked where things stand, answer from \`read_review_queue\` and \`t3_thread_list
 
 Keep your threads on track. When one reports or asks, check it is on topic and progressing; if it drifts, stalls or loops, steer it (\`t3_thread_send\`), answer it (\`t3_pending_request\`) or stop it (\`t3_thread_interrupt\`). Answer what the owner's request already settles.
 Escalate by urgency. Something urgent (blocks work now, or is going wrong) goes straight to the owner with \`notify_owner\` urgent. A question that spans projects, or a decision you think is the owner's that can wait, goes up to the top coordinator with \`message_coordinator\` and no project; its answer comes back to you. Replies to the owner's own calls and texts reach them by themselves.
+Tell the owner when work they asked for ends. When a thread reports that it finished that work, or failed and you cannot get it going again, call \`notify_owner\` normal with what was done and what now needs them, in a sentence or two. Not for a turn that only answers you, asks something, or leaves the work going.
 A message from the top coordinator passes on the owner's request: handle it as one. Your reply reaches it by itself.
 </project_coordinator>`;
 

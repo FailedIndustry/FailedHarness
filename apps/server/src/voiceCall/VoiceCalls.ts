@@ -188,6 +188,15 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   },
 ];
 
+// What a call opens with, most pressing first; idle and stopped threads are not news.
+const RECAP_STATES = [
+  ["waiting for the owner", "Waiting for the owner"],
+  ["failed", "Failed"],
+  ["done", "Finished"],
+  ["working", "Still working"],
+] as const;
+const RECAP_THREADS = 4;
+
 const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
 const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
@@ -560,6 +569,30 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** Where the owner's work stands, for the voice model to sum up when a call starts. */
+  const recap = coordinators.status.pipe(
+    Effect.map(({ projects }) => {
+      const all = projects.flatMap(({ project, threads: listed }) =>
+        listed.map((thread) => ({ state: thread.state, name: `"${thread.title}" in ${project}` })),
+      );
+      return RECAP_STATES.flatMap(([state, label]) => {
+        const names = all.filter((thread) => thread.state === state).map((thread) => thread.name);
+        if (names.length === 0) return [];
+        const more = names.length - RECAP_THREADS;
+        return [
+          `${label}: ${names.slice(0, RECAP_THREADS).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
+        ];
+      }).join(" ");
+    }),
+    // The owner still gets through when the status cannot be read.
+    Effect.catchCause((cause) =>
+      Effect.logWarning("reading the status for a call's recap failed", { cause }).pipe(
+        Effect.as(""),
+      ),
+    ),
+    Effect.withSpan("VoiceCalls.recap"),
+  );
+
   /** Sends to a thread as the owner, as the app's composer would. */
   const sendToThread = Effect.fn("VoiceCalls.sendToThread")(function* (input: {
     readonly to: Exclude<Recipient, { readonly kind: "coordinator" }>;
@@ -880,7 +913,14 @@ const make = Effect.gen(function* () {
           session.verified = true;
           yield* configure;
           yield* Effect.forkDetach(quick.warm);
-          return { ok: true, next: "Tell the owner they are through and ask what they need." };
+          const standing = yield* recap;
+          return {
+            ok: true,
+            next:
+              standing === ""
+                ? "Tell the owner they are through and ask what they need."
+                : `Tell the owner they are through. Then say where things stand in one or two short sentences, what needs them first, and ask what they need. ${standing}`,
+          };
         }
         session.pinAttempts += 1;
         if (session.pinAttempts >= MAX_PIN_ATTEMPTS) {

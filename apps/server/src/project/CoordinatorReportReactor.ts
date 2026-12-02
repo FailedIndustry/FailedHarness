@@ -163,7 +163,7 @@ const make = Effect.gen(function* () {
         `You said: "${clip(sent, SENT_CHARS)}"`,
         ...(exchange.question === null ? [] : [`It asked: ${exchange.question}`]),
         answer,
-        "Check it is on track; steer, answer or stop it if not. Escalate only what is the owner's to decide or urgent, as your instructions say.",
+        "Check it is on track; steer, answer or stop it if not. If this ends work the owner asked for, tell them with notify_owner, as your instructions say.",
       ].join("\n"),
       outcome: failed ? "failed" : "completed",
       summary: `"${thread.title}" ${failed ? "failed" : "finished"}`,
