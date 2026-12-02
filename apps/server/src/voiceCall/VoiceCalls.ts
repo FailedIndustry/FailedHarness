@@ -47,6 +47,7 @@ import * as Realtime from "./realtime.ts";
 import {
   makeTelnyxClient,
   TelnyxCallPayload,
+  TelnyxDeliveryPayload,
   TelnyxMediaFrame,
   TelnyxMessagePayload,
   TelnyxWebhook,
@@ -69,6 +70,8 @@ const MAX_CALL_MS = 30 * 60_000;
 const GOODBYE_GRACE_MS = 30_000;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+// `delivery_unconfirmed` is left out: the carrier gave no receipt, and the text may have arrived.
+const UNDELIVERED = new Set(["sending_failed", "delivery_failed"]);
 
 const PIN_INSTRUCTIONS = `You answer the owner's T3 Code phone line. Ask for their PIN. When they say digits, call check_pin with only the digits. Talk about nothing else until check_pin succeeds.`;
 
@@ -347,6 +350,7 @@ export class VoiceCalls extends Context.Service<
 const decodeWebhook = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxWebhook));
 const decodeCall = Schema.decodeUnknownOption(TelnyxCallPayload);
 const decodeText = Schema.decodeUnknownOption(TelnyxMessagePayload);
+const decodeDelivery = Schema.decodeUnknownOption(TelnyxDeliveryPayload);
 const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxMediaFrame));
 const decodeToolArguments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -635,12 +639,13 @@ const make = Effect.gen(function* () {
     Effect.withSpan("VoiceCalls.recap"),
   );
 
-  /** Sends to a thread as the owner, as the app's composer would. */
+  /** Sends to a thread as the app's composer would: the owner's words, or the server's own. */
   const sendToThread = Effect.fn("VoiceCalls.sendToThread")(function* (input: {
     readonly to: Exclude<Recipient, { readonly kind: "coordinator" }>;
     readonly text: string;
     readonly mode: (typeof SEND_MODES)[keyof typeof SEND_MODES];
     readonly id: string;
+    readonly createdBy: "user" | "system";
   }) {
     const found =
       input.to.kind === "thread"
@@ -664,7 +669,7 @@ const make = Effect.gen(function* () {
       text: input.text,
       attachments: [],
       mode: input.mode,
-      createdBy: "user",
+      createdBy: input.createdBy,
       creationSource: "server",
     });
     return {
@@ -706,7 +711,7 @@ const make = Effect.gen(function* () {
                 delivery: result.delivery,
               })),
             )
-        : sendToThread({ to, text: input.text, mode, id });
+        : sendToThread({ to, text: input.text, mode, id, createdBy: "user" });
     const sent = yield* delivered.pipe(
       Effect.map((result) => ({ ok: true as const, result })),
       // A mode this thread or its provider cannot take is the caller's to hear, not a crash.
@@ -829,6 +834,46 @@ const make = Effect.gen(function* () {
     if ("error" in sent) yield* sendText(settings, `Could not pass that on: ${sent.error}`);
   });
 
+  /**
+   * A text the carrier refused goes back to whoever sent it, so nobody takes it as read. The
+   * notice is forgotten too, or the owner's next reply would be paired with words they never saw.
+   */
+  const reportUndelivered = Effect.fn("VoiceCalls.reportUndelivered")(function* (payload: unknown) {
+    const report = decodeDelivery(payload);
+    if (report._tag === "None") return;
+    if (!report.value.to.some((recipient) => UNDELIVERED.has(recipient.status ?? ""))) return;
+    const text = report.value.text ?? "";
+    const error = report.value.errors?.[0];
+    const reason =
+      error === undefined
+        ? ""
+        : ` Telnyx says: ${[error.title, error.code].filter((part) => part !== undefined).join(", code ")}.`;
+    yield* Effect.logWarning("a text to the owner was not delivered", { reason });
+    const notice = notices.find((candidate) => text.startsWith(`[${candidate.ref}]`));
+    if (notice !== undefined) notices.splice(notices.indexOf(notice), 1);
+    const what =
+      notice === undefined
+        ? `The text to the owner "${shortRequest(text)}"`
+        : `The text to the owner for notice ${notice.ref} "${notice.message}"`;
+    const message = {
+      text: `${what} was not delivered, so they have not seen it.${reason} Another text is likely to fail the same way.`,
+      mode: SEND_MODES.queue,
+      id: `voice-text-undelivered:${report.value.id ?? (yield* random.uuidV4())}`,
+    };
+    yield* notice?.from === undefined
+      ? coordinators.message({
+          ...message,
+          project: undefined,
+          createdBy: "system",
+          creationSource: "server",
+        })
+      : sendToThread({
+          ...message,
+          to: { kind: "thread-id", threadId: notice.from },
+          createdBy: "system",
+        });
+  });
+
   const webhook: VoiceCalls["Service"]["webhook"] = Effect.fn("VoiceCalls.webhook")(
     function* ({ body, headers }) {
       const settings = yield* config;
@@ -846,6 +891,10 @@ const make = Effect.gen(function* () {
       const { event_type: type, payload: rawPayload } = event.value.data;
       if (type === "message.received") {
         yield* receiveText(settings, rawPayload);
+        return 200;
+      }
+      if (type === "message.finalized") {
+        yield* reportUndelivered(rawPayload);
         return 200;
       }
       const call = decodeCall(rawPayload);

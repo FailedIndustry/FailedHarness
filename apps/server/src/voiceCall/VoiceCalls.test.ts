@@ -467,6 +467,21 @@ const textFrom = (from: string, text: string) => ({
   },
 });
 
+/** Telnyx's delivery report for a text this server sent. */
+const textFinalized = (text: string, status: string, errors: ReadonlyArray<Json> = []) => ({
+  data: {
+    event_type: "message.finalized",
+    payload: {
+      id: `message-${++textIds}`,
+      direction: "outbound",
+      from: { phone_number: LINE },
+      to: [{ phone_number: OWNER, status }],
+      text,
+      errors,
+    },
+  },
+});
+
 const toolCall = (name: string, args: Json) => ({
   type: "response.function_call_arguments.done",
   call_id: `call-${name}`,
@@ -875,6 +890,48 @@ describe("VoiceCalls", () => {
       // Both answered, so the next text is new words for the coordinator.
       yield* postWebhook(h.origin, textFrom(OWNER, "What is running?"));
       assert.strictEqual((yield* Queue.take(h.sent)).text, "What is running?");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("tells the sender when the carrier refuses a text, and forgets that notice", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const unregistered = [{ code: "40010", title: "Not 10DLC registered" }];
+      const notice = yield* h.calls.notifyOwner({
+        message: "CSV export is ready for review.",
+        urgency: "normal",
+        senderThreadId: GLUT_COORDINATOR,
+      });
+      assert.strictEqual(notice.channel, "text");
+      const texted = String((yield* Queue.take(h.telnyxRequests)).body.text);
+
+      // A text that arrived, or whose receipt never came, is no news.
+      yield* postWebhook(h.origin, textFinalized(texted, "delivered"));
+      yield* postWebhook(h.origin, textFinalized(texted, "delivery_unconfirmed"));
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      assert.strictEqual(
+        yield* postWebhook(h.origin, textFinalized(texted, "delivery_failed", unregistered)),
+        200,
+      );
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: GLUT_COORDINATOR,
+        mode: "queue",
+        text: `The text to the owner for notice ${notice.ref} "CSV export is ready for review." was not delivered, so they have not seen it. Telnyx says: Not 10DLC registered, code 40010. Another text is likely to fail the same way.`,
+      });
+      // The owner never saw that notice, so their next words are not a reply to it.
+      yield* postWebhook(h.origin, textFrom(OWNER, "What is running?"));
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: COORDINATOR,
+        text: "What is running?",
+      });
+
+      // A refused text that was no notice goes to the top coordinator.
+      yield* postWebhook(h.origin, textFinalized("Pull request 12 is open.", "sending_failed"));
+      assert.deepInclude(yield* Queue.take(h.sent), {
+        threadId: COORDINATOR,
+        text: 'The text to the owner "Pull request 12 is open." was not delivered, so they have not seen it. Another text is likely to fail the same way.',
+      });
     }).pipe(Effect.scoped),
   );
 
