@@ -148,7 +148,7 @@ These cases measure routing decisions with simulated tools, not delivered child 
 
 ## Quick answers cases
 
-`cases/quick-answers.ndjson` runs the thread that answers the owner's questions on a phone call (`setup.quickAnswers: true`, which adds T3's quick-answers instructions). Its prompt is what the server sends: a few lines of status, then the question. It checks that a status question is answered from those lines with no tool call, that a question about one thread takes at most two reads, and that a request for real work is not started but pointed to the coordinator, each in one to three sentences. `maxCalls` takes `"*"` to bound every call. The production lane runs Gemini 4 Neon on Antigravity, which this harness cannot drive, so run these on a fast Claude model as a stand-in. No paid run has been recorded yet.
+`cases/quick-answers.ndjson` runs the thread that answers the owner's questions on a phone call (`setup.quickAnswers: true`, which adds T3's quick-answers instructions). Its prompt is what the server sends: every project's active threads with their ids, states and latest words, then the question. It checks that a status question is answered from those lines with no tool call, that a synopsis of each thread is given rather than refused, that a question about one thread is one read by the id given with no search first, and that a request for real work is not started but pointed to the coordinator, each in one to three sentences. `maxCalls` takes `"*"` to bound every call. The production lane runs Gemini 4 Neon on Antigravity, which this harness cannot drive, so run these on a fast Claude model as a stand-in. No paid run has been recorded yet.
 
 ## Secrets cases
 
