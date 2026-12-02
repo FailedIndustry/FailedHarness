@@ -92,14 +92,20 @@ export const RealtimeServerEvent = Schema.Union([
     type: Schema.Literal("response.output_audio.delta"),
     delta: Schema.String,
   }),
-  Schema.Struct({ type: Schema.Literal("input_audio_buffer.speech_started") }),
+  Schema.Struct({
+    type: Schema.Literals([
+      "input_audio_buffer.speech_started",
+      "input_audio_buffer.speech_stopped",
+      "response.created",
+      "response.done",
+    ]),
+  }),
   Schema.Struct({
     type: Schema.Literal("response.function_call_arguments.done"),
     call_id: Schema.String,
     name: Schema.String,
     arguments: Schema.String,
   }),
-  Schema.Struct({ type: Schema.Literal("response.done") }),
   Schema.Struct({
     type: Schema.Literal("error"),
     error: Schema.Struct({ message: Schema.optional(Schema.String) }),
