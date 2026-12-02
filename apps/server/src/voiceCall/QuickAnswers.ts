@@ -4,7 +4,9 @@ import {
   MessageId,
   type ModelSelection,
   type ProviderOptionSelection,
+  type OrchestrationV2RuntimeRequest,
   type RunId,
+  type RuntimeMode,
   type ServerProviderModel,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -38,7 +40,13 @@ import * as ServerSettings from "../serverSettings.ts";
 const QUICK_THREAD_TITLE = "Quick answers";
 /** A fresh thread after this many questions keeps the context, and so each answer, short. */
 const MAX_QUESTIONS = 20;
-const STATUS_CHARS = 1_500;
+const STATUS_CHARS = 6_000;
+const LATEST_CHARS = 200;
+/**
+ * T3's own tools and edits inside the thread's empty scratch folder run unasked. T3's tools refuse
+ * this thread anything but reads, and whatever else would ask is declined in `start`.
+ */
+const RUNTIME_MODE: RuntimeMode = "auto-accept-edits";
 
 export class QuickAnswersError extends Schema.TaggedError<QuickAnswersError>()(
   "QuickAnswersError",
@@ -74,10 +82,10 @@ export type QuickAnswer =
 export class QuickAnswers extends Context.Service<
   QuickAnswers,
   {
-    /** Follows the quick thread's runs so `ask` hears when one ends. */
+    /** Follows the quick thread: `ask` hears when a run ends, and what it asks to do is declined. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     /**
-     * Answers a question with the quick model in one warm, read-only thread, waiting at most
+     * Answers a question with the quick model in one warm thread that can only read, waiting at most
      * `answerWithin`. A run still going by then is returned as working, with what it said so far.
      */
     readonly ask: (question: string) => Effect.Effect<QuickAnswer>;
@@ -210,6 +218,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     // A question still running there is answered there; only a quiet thread is replaced.
     if (run !== undefined && ACTIVE_RUN_STATUSES.has(run.status)) return "usable" as const;
     if (!sameSelection(shell.modelSelection, selection)) return "retire" as const;
+    if (shell.runtimeMode !== RUNTIME_MODE) return "retire" as const;
     if ((run?.ordinal ?? 0) >= MAX_QUESTIONS) return "retire" as const;
     if (yield* workspaceMissing(threadId)) return "retire" as const;
     return "usable" as const;
@@ -243,8 +252,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
         title: QUICK_THREAD_TITLE,
         titleRenamed: true,
         modelSelection: selection,
-        // Reads run unasked; anything that edits or runs waits for an approval nobody gives.
-        runtimeMode: "approval-required",
+        runtimeMode: RUNTIME_MODE,
         // Plan mode is a slower planning mode on some agents, such as Antigravity.
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
@@ -265,23 +273,61 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       ),
   );
 
-  /** Every project's active threads in a few lines, so most questions need no tool call. */
+  const latestWords = (threadId: ThreadId) =>
+    threads.getThreadShell(threadId).pipe(
+      Effect.map((shell) => {
+        const latest = shell?.latestVisibleMessage;
+        const text = latest?.text.replaceAll(/\s+/g, " ").trim() ?? "";
+        if (latest == null || text === "") return "";
+        const words = text.length <= LATEST_CHARS ? text : `${text.slice(0, LATEST_CHARS)}…`;
+        return ` ${latest.role === "assistant" ? "It last said" : "It was last told"}: ${words}`;
+      }),
+      Effect.orElseSucceed(() => ""),
+    );
+
+  /**
+   * Every project's active threads with their ids and latest words, so most questions need no
+   * tool call and a closer look is one read, not a search first.
+   */
   const statusBrief = coordinators.status.pipe(
-    Effect.map((status) =>
-      status.projects
-        .map(
-          (entry) =>
-            `- ${entry.project}: ${
-              entry.threads.length === 0
-                ? "no active threads"
-                : entry.threads.map((thread) => `${thread.title} (${thread.state})`).join("; ")
-            }${entry.notShown > 0 ? `; ${entry.notShown} more` : ""}`,
-        )
-        .join("\n"),
+    Effect.flatMap((status) =>
+      Effect.forEach(
+        status.projects,
+        (entry) =>
+          Effect.forEach(
+            entry.threads,
+            (thread) =>
+              latestWords(thread.threadId).pipe(
+                Effect.map(
+                  (latest) =>
+                    `  - ${thread.title} (${thread.state}, threadId ${thread.threadId}).${latest}`,
+                ),
+              ),
+            { concurrency: "unbounded" },
+          ).pipe(
+            Effect.map((lines) =>
+              [
+                `- ${entry.project} (projectId ${entry.projectId}): ${
+                  lines.length === 0 ? "no active threads" : `${lines.length} shown`
+                }${entry.notShown > 0 ? `, ${entry.notShown} more` : ""}`,
+                ...lines,
+              ].join("\n"),
+            ),
+          ),
+        { concurrency: "unbounded" },
+      ),
     ),
-    Effect.map((lines) =>
-      lines.length <= STATUS_CHARS ? lines : `${lines.slice(0, STATUS_CHARS)}…`,
-    ),
+    Effect.map((projects) => {
+      // Whole projects only: a cut-off id or sentence would be read as the real one.
+      let brief = "";
+      for (const project of projects) {
+        if (brief.length + project.length > STATUS_CHARS)
+          return `${brief}- More projects not shown\n`;
+        brief += `${project}\n`;
+      }
+      return brief;
+    }),
+    Effect.map((brief) => brief.trimEnd()),
     Effect.orElseSucceed(() => ""),
   );
 
@@ -312,9 +358,9 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
         text:
           brief === ""
             ? question
-            : `Where things stand now:\n${brief}\n\nThe owner asks: ${question}`,
+            : `Every project and its active threads now:\n${brief}\n\nThe owner asks: ${question}`,
         attachments: [],
-        // An earlier question stuck on an approval would block this one, and nobody approves here.
+        // An earlier question still waiting on a request would block this one.
         mode: requests.length > 0 ? "restart" : "queue",
         createdBy: "user",
         creationSource: "server",
@@ -410,9 +456,37 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       ),
   );
 
+  /** Nobody is on the thread to approve or answer, so a request would hold the answer up for good. */
+  const refuse = Effect.fn("QuickAnswers.refuse")(function* (
+    threadId: ThreadId,
+    request: OrchestrationV2RuntimeRequest,
+  ) {
+    if (request.kind === "dynamic_tool_call" || request.kind === "auth_refresh") return;
+    const commandId = CommandId.make(`quick-answers-refuse:${request.id}`);
+    yield* threads.dispatch(
+      request.kind === "user_input"
+        ? { type: "thread.user-input.dismiss", commandId, threadId, requestId: request.id }
+        : {
+            type: "runtime-request.respond",
+            commandId,
+            threadId,
+            requestId: request.id,
+            decision: "decline",
+          },
+    );
+  });
+
   const start: QuickAnswers["Service"]["start"] = Effect.fn("QuickAnswers.start")(function* () {
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
+        if (event.type === "runtime-request.updated")
+          return event.threadId === current && event.payload.status === "pending"
+            ? refuse(event.threadId, event.payload).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not decline a quick thread request.", { cause }),
+                ),
+              )
+            : Effect.void;
         if (event.type !== "run.updated" || ACTIVE_RUN_STATUSES.has(event.payload.status))
           return Effect.void;
         const key = `${event.threadId}:${event.payload.id}`;

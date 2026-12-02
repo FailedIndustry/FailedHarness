@@ -8,6 +8,8 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  type RuntimeMode,
+  RuntimeRequestId,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
@@ -39,6 +41,7 @@ const DEFAULT_MODEL: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
   model: "claude-fable-5-2",
 };
+const INVOICES = ThreadId.make("thread-invoices");
 const ANSWER = "Invoice export is running its tests; nothing needs you.";
 
 /** Antigravity as a live session reports it: its thinking option under the other id. */
@@ -73,7 +76,10 @@ const antigravity = {
 
 interface World {
   providers: ReadonlyArray<ServerProvider>;
-  readonly shells: Map<ThreadId, { readonly modelSelection: ModelSelection }>;
+  readonly shells: Map<
+    ThreadId,
+    { readonly modelSelection: ModelSelection; readonly runtimeMode: RuntimeMode }
+  >;
   /** Each run's status and the order it was asked in. */
   readonly runs: Map<
     RunId,
@@ -133,7 +139,11 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       listProjectThreads: () => Effect.succeed([]),
       getThreadShell: (threadId) =>
         Effect.sync(() => {
-          const shell = world.shells.get(threadId);
+          const shell =
+            world.shells.get(threadId) ??
+            (threadId === INVOICES
+              ? { modelSelection: DEFAULT_MODEL, runtimeMode: "full-access" as const }
+              : undefined);
           return (
             shell === undefined
               ? null
@@ -144,6 +154,11 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
                   archivedAt: null,
                   settledOverride: null,
                   modelSelection: shell.modelSelection,
+                  runtimeMode: shell.runtimeMode,
+                  latestVisibleMessage:
+                    threadId === INVOICES
+                      ? { role: "assistant", text: "Running the\nexport tests now." }
+                      : null,
                 }
           ) as never;
         }),
@@ -165,7 +180,10 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       launch: (input) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(`quick-${world.shells.size + 1}`);
-          world.shells.set(threadId, { modelSelection: input.modelSelection });
+          world.shells.set(threadId, {
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+          });
           yield* Queue.offer(launches, input);
           return { threadId } as never;
         }),
@@ -186,7 +204,7 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
             coordinatorThreadId: null,
             threads: [
               {
-                threadId: ThreadId.make("thread-invoices"),
+                threadId: INVOICES,
                 title: "Invoice export",
                 state: "working",
               },
@@ -223,11 +241,19 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
         payload: { id: input.runId, status: input.status },
       } as never);
     });
-  return { quick, world, launches, sent, dispatched, runEnded };
+  const requested = (threadId: ThreadId, kind: "command" | "user_input") =>
+    Queue.offer(events, {
+      id: `event-request-${kind}`,
+      threadId,
+      occurredAt: DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"),
+      type: "runtime-request.updated",
+      payload: { id: RuntimeRequestId.make(`request-${kind}`), kind, status: "pending" },
+    } as never);
+  return { quick, world, launches, sent, dispatched, runEnded, requested };
 });
 
 describe("QuickAnswers", () => {
-  it.effect("asks the quick model in a read-only thread and returns its answer", () =>
+  it.effect("asks the quick model in a thread that reads unasked and returns its answer", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       h.world.said = [ANSWER];
@@ -236,7 +262,7 @@ describe("QuickAnswers", () => {
       const launched = yield* Queue.take(h.launches);
       assert.deepInclude(launched, {
         projectId: SCRATCH,
-        runtimeMode: "approval-required",
+        runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         quickAnswers: true,
       });
@@ -246,7 +272,12 @@ describe("QuickAnswers", () => {
         options: [{ id: "thought_level", value: "low" }],
       });
       const question = yield* Queue.take(h.sent);
-      assert.include(question.text, "App: Invoice export (working)");
+      // Ids and each thread's latest words, so a closer look is one read and most need none.
+      assert.include(question.text, "- App (projectId project-app): 1 shown");
+      assert.include(
+        question.text,
+        "  - Invoice export (working, threadId thread-invoices). It last said: Running the export tests now.",
+      );
       assert.isTrue(question.text.endsWith("The owner asks: What is Invoice export doing?"));
 
       yield* h.runEnded({ runId: question.runId, status: "completed" });
@@ -285,6 +316,35 @@ describe("QuickAnswers", () => {
         yield* h.runEnded({ runId: thirdQuestion.runId, status: "completed" });
         yield* Fiber.join(third);
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("declines what the quick thread asks to do, so no answer waits on an approval", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      const asking = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      const question = yield* Queue.take(h.sent);
+
+      yield* h.requested(question.threadId, "command");
+      assert.deepInclude(yield* Queue.take(h.dispatched), {
+        type: "runtime-request.respond",
+        threadId: question.threadId,
+        requestId: RuntimeRequestId.make("request-command"),
+        decision: "decline",
+      });
+      yield* h.requested(question.threadId, "user_input");
+      assert.deepInclude(yield* Queue.take(h.dispatched), {
+        type: "thread.user-input.dismiss",
+        threadId: question.threadId,
+        requestId: RuntimeRequestId.make("request-user_input"),
+      });
+      // Another thread's requests are its owner's to answer.
+      yield* h.requested(INVOICES, "command");
+
+      yield* h.runEnded({ runId: question.runId, status: "completed" });
+      yield* Fiber.join(asking);
+      assert.strictEqual(yield* Queue.size(h.dispatched), 0);
+    }).pipe(Effect.scoped),
   );
 
   it.effect(
