@@ -40,6 +40,8 @@ When a thread a coordinator started finishes, fails or needs you, its coordinato
 
 If you are already on a call, you hear it there. Each notice starts with a short code, like `[K7Q2]`. Reply to the text and your answer goes to the coordinator that sent the notice, along with the notice it answers. When several are waiting, start your reply with the code to say which one you mean; otherwise it answers the latest.
 
+If your carrier refuses a text, for example because the number has no 10DLC registration yet, the coordinator that sent it is told why, and you find the news in the app instead.
+
 **Reach me by** caps how loud this gets: choose never to be called, or only to see things in the app. During **Quiet hours**, a call becomes a text. Any coordinator failing always reaches you, so none can go quiet without you knowing.
 
 ## Good to know
