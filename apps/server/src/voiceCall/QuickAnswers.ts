@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,10 +43,13 @@ const QUICK_THREAD_TITLE = "Quick answers";
 /** A fresh thread after this many questions keeps the context, and so each answer, short. */
 const MAX_QUESTIONS = 20;
 const STATUS_CHARS = 6_000;
-const LATEST_CHARS = 200;
+const LATEST_CHARS = 300;
 /** Says what the list leaves out, or the model reports those threads as not existing. */
 const BRIEF_HEADING =
   "Every project and its active threads now (not listed: settled threads, coordinators and this quick answers thread):";
+/** Sent once when a run ends without a word, as Antigravity's does after a declined request. */
+const NUDGE =
+  "That ended without an answer. Answer the owner's last question now from what you already have, without calling tools.";
 /** Starts the agent's session before the first question, which otherwise waits about 5 s for it. */
 const WARM_UP = "The owner just called and has not asked anything yet. Reply with only: Ready.";
 
@@ -289,20 +293,30 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       ),
   );
 
-  const latestWords = (threadId: ThreadId) =>
+  /** The thread's branch and what its agent said last in its latest run; its shell carries no words. */
+  const detailOf = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
-      Effect.map((shell) => {
-        const latest = shell?.latestVisibleMessage;
-        const text = latest?.text.replaceAll(/\s+/g, " ").trim() ?? "";
-        if (latest == null || text === "") return "";
-        const words = text.length <= LATEST_CHARS ? text : `${text.slice(0, LATEST_CHARS)}…`;
-        return ` ${latest.role === "assistant" ? "It last said" : "It was last told"}: ${words}`;
-      }),
-      Effect.orElseSucceed(() => ""),
+      Effect.flatMap((shell) =>
+        Effect.gen(function* () {
+          const branch = shell?.branch == null ? "" : `, branch ${shell.branch}`;
+          if (shell === null || shell.latestRunId === null) return { branch, latest: "" };
+          const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+            messageRunIds: [shell.latestRunId],
+            messageRoles: ["assistant"],
+          });
+          const text =
+            messages
+              .map((message) => message.text.replaceAll(/\s+/g, " ").trim())
+              .findLast((words) => words !== "") ?? "";
+          const words = text.length <= LATEST_CHARS ? text : `${text.slice(0, LATEST_CHARS)}…`;
+          return { branch, latest: text === "" ? "" : ` It last said: ${words}` };
+        }),
+      ),
+      Effect.orElseSucceed(() => ({ branch: "", latest: "" })),
     );
 
   /**
-   * Every project's active threads with their ids and latest words, so most questions need no
+   * Every project's active threads with their ids, branches and latest words, so most questions need no
    * tool call and a closer look is one read, not a search first.
    */
   const statusBrief = coordinators.status.pipe(
@@ -313,10 +327,10 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
           Effect.forEach(
             entry.threads,
             (thread) =>
-              latestWords(thread.threadId).pipe(
+              detailOf(thread.threadId).pipe(
                 Effect.map(
-                  (latest) =>
-                    `  - ${thread.title} (${thread.state}, threadId ${thread.threadId}).${latest}`,
+                  ({ branch, latest }) =>
+                    `  - ${thread.title} (${thread.state}, threadId ${thread.threadId}${branch}).${latest}`,
                 ),
               ),
             { concurrency: "unbounded" },
@@ -390,15 +404,16 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     return { threadId, runId: sent.run.id, note };
   });
 
-  /** Sends the question; the returned deferred ends with its run. */
-  const send = Effect.fn("QuickAnswers.send")(function* (question: string) {
-    const sent = yield* deliver(
-      statusBrief.pipe(
-        Effect.map((brief) =>
-          brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
-        ),
+  const asQuestion = (question: string) =>
+    statusBrief.pipe(
+      Effect.map((brief) =>
+        brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
       ),
     );
+
+  /** Sends `write`'s text; the returned deferred ends with its run. */
+  const send = Effect.fn("QuickAnswers.send")(function* (write: Effect.Effect<string>) {
+    const sent = yield* deliver(write);
     // Only `onlyIfQuiet` skips a send.
     if (sent === undefined)
       return yield* new QuickAnswersError({ reason: "The question was not sent." });
@@ -458,37 +473,70 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     threadId: ThreadId,
     runId: RunId,
     status: string,
-  ): Effect.fn.Return<LateAnswer> {
+  ): Effect.fn.Return<LateAnswer | undefined> {
     if (status !== "completed") return { failed: yield* failureOf(threadId, runId, status) };
-    return { answer: (yield* replyOf(threadId, runId)) ?? "It finished without an answer." };
+    const answer = yield* replyOf(threadId, runId);
+    return answer === null ? undefined : { answer };
+  });
+
+  type Sent = Effect.Success<ReturnType<typeof send>>;
+
+  interface Started {
+    readonly asked: Sent;
+    /** The run to read a partial answer from: the question's, or the nudge's after it. */
+    readonly latest: { run: Sent };
+    readonly landed: Effect.Effect<LateAnswer>;
+  }
+
+  /** The run's answer, asking once more when it ended without a word. */
+  const settle = Effect.fn("QuickAnswers.settle")(function* (
+    asked: Sent,
+    latest: { run: Sent },
+  ): Effect.fn.Return<LateAnswer> {
+    const first = yield* outcomeOf(asked.threadId, asked.runId, yield* Deferred.await(asked.ended));
+    if (first !== undefined) return first;
+    const silent = { failed: "It ended without an answer." };
+    const again = yield* send(Effect.succeed(NUDGE)).pipe(Effect.option);
+    if (Option.isNone(again)) return silent;
+    latest.run = again.value;
+    return (
+      (yield* outcomeOf(
+        again.value.threadId,
+        again.value.runId,
+        yield* Deferred.await(again.value.ended),
+      )) ?? silent
+    );
   });
 
   const ask: QuickAnswers["Service"]["ask"] = Effect.fn("QuickAnswers.ask")(
     function* (question) {
-      let sent: Effect.Success<ReturnType<typeof send>> | null = null;
+      let started: Started | null = null;
       // The wait includes opening the thread, but never cuts a send in half.
-      const waited = yield* Effect.uninterruptible(send(question)).pipe(
-        Effect.tap((result) => Effect.sync(() => (sent = result))),
-        Effect.flatMap((result) => Deferred.await(result.ended)),
+      const waited = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const asked = yield* send(asQuestion(question));
+          const latest = { run: asked };
+          // Detached: the answer may land after the wait, and after the call that asked.
+          const settling = yield* Effect.forkDetach(settle(asked, latest));
+          return (started = { asked, latest, landed: Fiber.join(settling) });
+        }),
+      ).pipe(
+        Effect.flatMap((begun) => begun.landed),
         Effect.timeoutOption(options.answerWithin),
       );
-      const asked = sent as Effect.Success<ReturnType<typeof send>> | null;
-      if (asked === null)
+      const begun = started as Started | null;
+      if (begun === null)
         return { status: "failed" as const, error: "The quick thread took too long to open." };
-      const note = asked.note === undefined ? {} : { note: asked.note };
-      if (Option.isSome(waited)) {
-        const outcome = yield* outcomeOf(asked.threadId, asked.runId, waited.value);
-        return "failed" in outcome
-          ? { status: "failed" as const, error: outcome.failed }
-          : { status: "answered" as const, answer: outcome.answer, ...note };
-      }
+      const note = begun.asked.note === undefined ? {} : { note: begun.asked.note };
+      if (Option.isSome(waited))
+        return "failed" in waited.value
+          ? { status: "failed" as const, error: waited.value.failed }
+          : { status: "answered" as const, answer: waited.value.answer, ...note };
       return {
         status: "working" as const,
-        partial: yield* replyOf(asked.threadId, asked.runId),
+        partial: yield* replyOf(begun.latest.run.threadId, begun.latest.run.runId),
         ...note,
-        landed: Deferred.await(asked.ended).pipe(
-          Effect.flatMap((status) => outcomeOf(asked.threadId, asked.runId, status)),
-        ),
+        landed: begun.landed,
       };
     },
     (effect) =>
