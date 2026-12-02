@@ -51,6 +51,9 @@ export const TelnyxCallPayload = Schema.Struct({
   client_state: Schema.optional(Schema.NullOr(Schema.String)),
   /** On `call.machine.detection.ended`: human, machine or not_sure. */
   result: Schema.optional(Schema.String),
+  /** On `call.hangup`: why the call ended and which side ended it. */
+  hangup_cause: Schema.optional(Schema.String),
+  hangup_source: Schema.optional(Schema.String),
 });
 
 /** A `message.received` text; Messaging gives the sender as an object, unlike Call Control. */

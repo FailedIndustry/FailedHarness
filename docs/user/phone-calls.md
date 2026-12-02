@@ -24,6 +24,8 @@ Call your Telnyx number and say your PIN (or key it in, then **#**). You first h
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
 
+Nothing talks over you. A reply to work you handed over, the rest of a slow answer and notices from the coordinators all wait while you or the voice are speaking. The voice answers what you just said first, then tells you what is waiting and asks what you want to hear. Anything you have not heard when the call ends arrives as a text.
+
 Say you're done, or just hang up.
 
 ## Text in
@@ -34,11 +36,11 @@ Text your Telnyx number. Your text goes to the top coordinator as if you had sai
 
 When a thread a coordinator started finishes, fails or needs you, its coordinator looks first. It answers what it can and keeps threads on track. Questions that span projects, and decisions it thinks are yours, go up to the top coordinator, which answers them or asks you. Anything urgent reaches you straight away, from whichever coordinator sees it:
 
-- **Urgent** news is a call. If you don't answer, or voicemail does, it arrives as a text instead.
+- **Urgent** news is a call. If you don't answer, it arrives as a text instead. If the voicemail check hears a machine, the text is sent too and the call stays up, because that check sometimes takes a person for a machine.
 - **Normal** news is a text. That includes a thread finishing work you asked for, or failing at it.
 - Anything else stays in the app.
 
-If you are already on a call, you hear it there. Each notice starts with a short code, like `[K7Q2]`. Reply to the text and your answer goes to the coordinator that sent the notice, along with the notice it answers. When several are waiting, start your reply with the code to say which one you mean; otherwise it answers the latest.
+If you are already on a call, it waits its turn there. Each notice starts with a short code, like `[K7Q2]`. Reply to the text and your answer goes to the coordinator that sent the notice, along with the notice it answers. When several are waiting, start your reply with the code to say which one you mean; otherwise it answers the latest.
 
 **Reach me by** caps how loud this gets: choose never to be called, or only to see things in the app. During **Quiet hours**, a call becomes a text. Any coordinator failing always reaches you, so none can go quiet without you knowing.
 
