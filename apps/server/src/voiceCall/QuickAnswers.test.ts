@@ -273,6 +273,7 @@ describe("QuickAnswers", () => {
       });
       const question = yield* Queue.take(h.sent);
       // Ids and each thread's latest words, so a closer look is one read and most need none.
+      assert.include(question.text, "not listed: settled threads, coordinators and this quick");
       assert.include(question.text, "- App (projectId project-app): 1 shown");
       assert.include(
         question.text,

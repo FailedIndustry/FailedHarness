@@ -42,6 +42,9 @@ const QUICK_THREAD_TITLE = "Quick answers";
 const MAX_QUESTIONS = 20;
 const STATUS_CHARS = 6_000;
 const LATEST_CHARS = 200;
+/** Says what the list leaves out, or the model reports those threads as not existing. */
+const BRIEF_HEADING =
+  "Every project and its active threads now (not listed: settled threads, coordinators and this quick answers thread):";
 /**
  * T3's own tools and edits inside the thread's empty scratch folder run unasked. T3's tools refuse
  * this thread anything but reads, and whatever else would ask is declined in `start`.
@@ -355,10 +358,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
         commandId: CommandId.make(id),
         threadId,
         messageId: MessageId.make(id),
-        text:
-          brief === ""
-            ? question
-            : `Every project and its active threads now:\n${brief}\n\nThe owner asks: ${question}`,
+        text: brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
         attachments: [],
         // An earlier question still waiting on a request would block this one.
         mode: requests.length > 0 ? "restart" : "queue",
