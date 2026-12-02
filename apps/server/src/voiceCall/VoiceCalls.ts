@@ -138,7 +138,7 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
         project: {
           type: "string",
           description:
-            "The project's name, or part of it. With no thread, its coordinator. Omit both for the top coordinator.",
+            "The project's name, or part of it. With no thread, its coordinator. Omit both for the top coordinator. Omit both for anything about T3 Code itself, such as this phone line, its texts, status reports or coordinators, even when it names a project or its threads.",
         },
         text: { type: "string", description: "The owner's words." },
         replyTo: {
