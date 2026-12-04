@@ -16,8 +16,6 @@ const BACKEND_MODEL = "gpt-6-luna";
 const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
 /** Phone calls carry G.711 μ-law, which passes through both ways without conversion. */
 const PHONE_AUDIO = { type: "audio/pcmu", rate: 8000 };
-/** μ-law is one byte a sample at 8 kHz. */
-const PHONE_BYTES_PER_MS = 8;
 
 /** Opens a GPT-Live session for one call. Tests point it at a local server. */
 export class LiveConnector extends Context.Service<
@@ -130,16 +128,12 @@ const append = (type: string) => (text: string) => ({
   content: text.length <= APPEND_CHARS ? text : `${text.slice(0, APPEND_CHARS - 1).trimEnd()}…`,
 });
 
-/** Something for the voice model to say in its own words, when the caller is not speaking. */
+/** Something for the voice model to say in its own words, in its own turn. */
 export const say = append("session.commentary.append");
 /** An order for the voice model. Unlike `say`, it may cut into what the model is saying. */
 export const instruct = append("session.instructions.append");
 
 export const close = { type: "session.close" };
-
-/** How long a chunk of the call's audio plays for. */
-export const audioMillis = (payload: string) =>
-  Buffer.byteLength(payload, "base64") / PHONE_BYTES_PER_MS;
 
 /** Server events the bridge acts on; the rest are ignored. */
 export const LiveServerEvent = Schema.Union([
@@ -148,9 +142,7 @@ export const LiveServerEvent = Schema.Union([
     type: Schema.Literal("session.output_audio.delta"),
     delta: Schema.String,
   }),
-  Schema.Struct({
-    type: Schema.Literals(["session.input_transcript.delta", "session.output_transcript.delta"]),
-  }),
+  Schema.Struct({ type: Schema.Literal("session.output_transcript.delta") }),
   // The backend model's own stream. A finished item is the only event that names a tool call.
   Schema.Struct({
     type: Schema.Literal("response.event"),

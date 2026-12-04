@@ -725,28 +725,19 @@ describe("VoiceCalls", () => {
         "hang_up",
       ]);
 
-      // Audio passes through untouched both ways. The model takes its own turns, so the owner
-      // speaking over it clears nothing while the phone has played all it was sent.
+      // Audio passes through untouched both ways. The model takes its own turns and stops itself
+      // when the owner cuts in, so nothing is cleared at Telnyx.
       phone.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: "f39/" } }));
       assert.deepStrictEqual(yield* Queue.take(toModel), {
         type: "session.input_audio.append",
         audio: "f39/",
       });
-      yield* speakAsModel({ type: "session.input_transcript.delta", delta: "Mm-hm." });
+      yield* speakAsModel({ type: "session.input_transcript.delta", delta: "Wait," });
       yield* speakAsModel({ type: "session.output_audio.delta", delta: "AAAA" });
       assert.deepStrictEqual(yield* Queue.take(toPhone), {
         event: "media",
         media: { payload: "AAAA" },
       });
-      // Audio the model sent ahead is stale once the owner cuts in, so Telnyx drops it.
-      const ahead = Buffer.alloc(3 * 8_000, 0xff).toString("base64");
-      yield* speakAsModel({ type: "session.output_audio.delta", delta: ahead });
-      assert.deepStrictEqual(yield* Queue.take(toPhone), {
-        event: "media",
-        media: { payload: ahead },
-      });
-      yield* speakAsModel({ type: "session.input_transcript.delta", delta: "Wait," });
-      assert.deepStrictEqual(yield* Queue.take(toPhone), { event: "clear" });
 
       // Work goes to the coordinator without waiting; its answer waits for the model to take it.
       yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));

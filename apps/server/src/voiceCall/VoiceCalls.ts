@@ -62,11 +62,9 @@ const REACH_WINDOW_MS = 60 * 60_000;
 const REACH_LIMIT = { call: 3, text: 10 } as const;
 const MAX_CALL_MS = 30 * 60_000;
 // How long a goodbye may take to begin, how long without a word ends it, and the most it gets.
-const GOODBYE_START_MS = 6_000;
+const GOODBYE_START_MS = 3_000;
 const GOODBYE_QUIET_MS = 1_500;
 const GOODBYE_GRACE_MS = 30_000;
-// Audio the model sent ahead of what the phone has played. Less than this is ordinary jitter.
-const STALE_AUDIO_MS = 1_000;
 const OPENING_CHARS = 4_000;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -117,7 +115,7 @@ Replies, the rest of an answer and notices from the coordinators wait in a queue
 To answer a thread's question, read_thread shows what it asks; answer with answer_question. Approvals need the app.
 When a tool says a name could mean several projects or threads, return a question asking the owner which one.
 Send anything that reads badly aloud, such as a link or a long summary, with text_me.
-When the owner is done, call hang_up.`;
+When the owner is done, call hang_up. The voice assistant has already said goodbye, so return nothing more to say.`;
 
 const PIN_TOOLS: ReadonlyArray<Live.BackendTool> = [
   {
@@ -960,14 +958,12 @@ const make = Effect.gen(function* () {
       /** Until the model accepts the session it refuses everything else, audio included. */
       let started = false;
       let toolsRunning = 0;
-      /** When the audio already sent to the phone will have finished playing. */
-      let playedUntil = 0;
       /** While the call is ending, when to stop waiting for the goodbye. */
       let goodbyeBy: number | null = null;
       // The model takes its own turns: what it is told to say, it says once the owner is not.
       const tell = (text: string) => toModel(Live.say(text));
       // The model never says when it has finished speaking, so a goodbye is over once its words
-      // stop arriving. The mark comes back when Telnyx has played everything queued before it.
+      // stop arriving. The mark comes back when Telnyx has played what it was sent before it.
       const hangUpAfterSpeaking = Effect.gen(function* () {
         if (goodbyeBy !== null) return;
         const asked = yield* Clock.currentTimeMillis;
@@ -1076,7 +1072,7 @@ const make = Effect.gen(function* () {
         if (!session.verified) return { error: "The PIN has not been checked yet." };
         if (name === "hang_up") {
           yield* hangUpAfterSpeaking;
-          return { ok: true, next: "The call ends once the goodbye is said." };
+          return { ok: true, next: "The call is ending. Return nothing more to say." };
         }
         if (name === "text_me") {
           if (text("text").trim() === "") return { error: "There is nothing to text." };
@@ -1151,19 +1147,10 @@ const make = Effect.gen(function* () {
               (note) => toModel(Live.backendNote(note)),
               { discard: true },
             );
-          case "session.output_audio.delta": {
-            const now = yield* Clock.currentTimeMillis;
-            playedUntil = Math.max(playedUntil, now) + Live.audioMillis(value.delta);
+          // Audio arrives as fast as it plays, silence included, and the model stops itself when
+          // the owner cuts in: Telnyx never holds speech that would need clearing.
+          case "session.output_audio.delta":
             return yield* toPhone({ event: "media", media: { payload: value.delta } });
-          }
-          case "session.input_transcript.delta": {
-            // The model stops itself when the owner cuts in, and says nothing about it. Words
-            // from the owner while Telnyx still holds audio mean stale speech plays over them.
-            const now = yield* Clock.currentTimeMillis;
-            if (playedUntil - now < STALE_AUDIO_MS) return;
-            playedUntil = now;
-            return yield* toPhone({ event: "clear" });
-          }
           case "session.output_transcript.delta":
             if (goodbyeBy !== null) goodbyeBy = (yield* Clock.currentTimeMillis) + GOODBYE_QUIET_MS;
             return;
