@@ -1,0 +1,179 @@
+import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Socket from "effect/socket/Socket";
+
+/**
+ * The full-duplex voice model: it listens while it speaks and takes turns on its own. It has no
+ * tools; what needs one it hands to the backend model, which calls them.
+ */
+const LIVE_MODEL = "gpt-live-1.1";
+/** Picks the tool for what the voice model hands over. Small, because the caller is waiting. */
+const BACKEND_MODEL = "gpt-6-luna";
+const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
+/** Phone calls carry G.711 μ-law, which passes through both ways without conversion. */
+const PHONE_AUDIO = { type: "audio/pcmu", rate: 8000 };
+/** μ-law is one byte a sample at 8 kHz. */
+const PHONE_BYTES_PER_MS = 8;
+
+/** Opens a GPT-Live session for one call. Tests point it at a local server. */
+export class LiveConnector extends Context.Service<
+  LiveConnector,
+  {
+    readonly connect: (apiKey: string) => Effect.Effect<Socket.Socket, never, Scope.Scope>;
+  }
+>()("t3/voiceCall/live/LiveConnector") {}
+
+const layerAt = (url: string) =>
+  Layer.effect(
+    LiveConnector,
+    Effect.gen(function* () {
+      const constructor = yield* Socket.WebSocketConstructor;
+      return LiveConnector.of({
+        connect: Effect.fn("LiveConnector.connect")((apiKey: string) =>
+          Socket.makeWebSocket(url, {
+            openTimeout: "10 seconds",
+            headers: { Authorization: `Bearer ${apiKey}` },
+          }).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor)),
+        ),
+      });
+    }),
+  );
+
+export const layer = layerAt(LIVE_URL).pipe(Layer.provide(NodeSocket.layerWebSocketConstructor));
+
+export interface BackendTool {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+}
+
+/** What the backend model works from. It can change during a call; the voice model's side cannot. */
+export interface Backend {
+  readonly instructions: string;
+  readonly tools: ReadonlyArray<BackendTool>;
+}
+
+const backendSettings = (backend: Backend) => ({
+  instructions: backend.instructions,
+  tools: backend.tools.map((tool) => ({ type: "function", ...tool })),
+});
+
+/** Must be the first message; nothing else is accepted until `session.started` comes back. */
+export const sessionStart = (input: {
+  readonly instructions: string;
+  /** What the voice model should say first, before the caller speaks. */
+  readonly opening: string;
+  readonly voice: string;
+  readonly backend: Backend;
+}) => ({
+  type: "session.start",
+  session: {
+    model: LIVE_MODEL,
+    instructions: input.instructions,
+    input: [
+      {
+        type: "message",
+        role: "developer",
+        content: [{ type: "input_text", text: input.opening }],
+      },
+    ],
+    audio: { format: PHONE_AUDIO, output: { voice: input.voice } },
+    delegation: {
+      type: "responses",
+      responses: {
+        model: BACKEND_MODEL,
+        ...backendSettings(input.backend),
+        tool_choice: "auto",
+        // One call at a time, so each result is followed by exactly one request to carry on.
+        parallel_tool_calls: false,
+      },
+    },
+  },
+});
+
+export const backendUpdate = (backend: Backend) => ({
+  type: "session.update",
+  session: { delegation: { type: "responses", responses: backendSettings(backend) } },
+});
+
+export const appendAudio = (payload: string) => ({
+  type: "session.input_audio.append",
+  audio: payload,
+});
+
+export const toolOutput = (callId: string, output: unknown) => ({
+  type: "response.item.create",
+  item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) },
+});
+
+/**
+ * Something the backend model should know that nobody said on the call. It reads it the next time
+ * the voice model hands it something.
+ */
+export const backendNote = (text: string) => ({
+  type: "response.item.create",
+  item: { type: "message", role: "developer", content: [{ type: "input_text", text }] },
+});
+
+/** Has the backend model carry on once every tool call it made has its output. */
+export const continueBackend = { type: "response.create" };
+
+// Each append holds at most 500 tokens; longer is refused, so it is cut well short of that.
+const APPEND_CHARS = 1_200;
+const append = (type: string) => (text: string) => ({
+  type,
+  delegation_id: null,
+  content: text.length <= APPEND_CHARS ? text : `${text.slice(0, APPEND_CHARS - 1).trimEnd()}…`,
+});
+
+/** Something for the voice model to say in its own words, when the caller is not speaking. */
+export const say = append("session.commentary.append");
+/** An order for the voice model. Unlike `say`, it may cut into what the model is saying. */
+export const instruct = append("session.instructions.append");
+
+export const close = { type: "session.close" };
+
+/** How long a chunk of the call's audio plays for. */
+export const audioMillis = (payload: string) =>
+  Buffer.byteLength(payload, "base64") / PHONE_BYTES_PER_MS;
+
+/** Server events the bridge acts on; the rest are ignored. */
+export const LiveServerEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("session.started") }),
+  Schema.Struct({
+    type: Schema.Literal("session.output_audio.delta"),
+    delta: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literals(["session.input_transcript.delta", "session.output_transcript.delta"]),
+  }),
+  // The backend model's own stream. A finished item is the only event that names a tool call.
+  Schema.Struct({
+    type: Schema.Literal("response.event"),
+    event: Schema.Struct({
+      type: Schema.Literal("response.output_item.done"),
+      item: Schema.Struct({
+        type: Schema.Literal("function_call"),
+        call_id: Schema.String,
+        name: Schema.String,
+        arguments: Schema.String,
+      }),
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.closed"),
+    reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("error"),
+    error: Schema.Struct({
+      code: Schema.optional(Schema.NullOr(Schema.String)),
+      message: Schema.optional(Schema.String),
+    }),
+  }),
+]);
+export type LiveServerEvent = typeof LiveServerEvent.Type;

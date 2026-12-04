@@ -46,8 +46,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as VoiceCallHttp from "./http.ts";
+import * as Live from "./live.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
-import * as Realtime from "./realtime.ts";
 import { makeTelnyxClient, verifyTelnyxSignature } from "./telnyx.ts";
 import * as VoiceCalls from "./VoiceCalls.ts";
 
@@ -81,7 +81,7 @@ const PROJECT_TITLES = new Map([
 const REPLY = "Started Invoice export from main. Nothing needs you.";
 const QUICK_ANSWER = "Invoice export is running its tests; nothing needs you.";
 const FAILURE = "The workspace folder /home/user/app no longer exists.";
-const FAKE_MODEL_PATH = "/fake-openai-realtime";
+const FAKE_MODEL_PATH = "/fake-openai-live";
 
 type Json = { readonly [key: string]: unknown };
 
@@ -92,6 +92,8 @@ interface World {
   steerable: boolean;
   /** What the quick thread answers the next question with. */
   quick: QuickAnswers.QuickAnswer;
+  /** Holds the quick thread's answer back until it completes. */
+  quickGate: Effect.Effect<void>;
 }
 
 const QUESTION = RuntimeRequestId.make("request-1");
@@ -119,7 +121,12 @@ const settings = (openaiKey: string, overrides: Partial<VoiceCallSettings>) =>
   }) as unknown as ServerSettings;
 
 const harness = Effect.fn("test.voiceCalls.harness")(function* (
-  options: { readonly openaiKey?: string; readonly calls?: Partial<VoiceCallSettings> } = {},
+  options: {
+    readonly openaiKey?: string;
+    readonly calls?: Partial<VoiceCallSettings>;
+    /** The voice model refuses the session, as OpenAI does for an account with no credit. */
+    readonly refuseSession?: boolean;
+  } = {},
 ) {
   const telnyxRequests = yield* Queue.unbounded<{ url: string; body: Json }>();
   const sent = yield* Queue.unbounded<{
@@ -139,6 +146,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     pending: [],
     steerable: true,
     quick: { status: "answered", answer: QUICK_ANSWER },
+    quickGate: Effect.void,
   };
   const asked = yield* Queue.unbounded<string>();
   const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
@@ -179,7 +187,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }));
     }),
   );
-  // Stands in for OpenAI Realtime: records what the bridge sends and lets the test speak as it.
+  // Stands in for OpenAI GPT-Live: records what the bridge sends and lets the test speak as it.
   const fakeModel = HttpRouter.add(
     "GET",
     FAKE_MODEL_PATH,
@@ -196,11 +204,20 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
               Effect.flatMap((frames) =>
                 Effect.forEach(frames, (frame) => {
                   const event = JSON.parse(String(frame)) as Json;
-                  // As the real model does, every reply it is asked for ends.
+                  // As the real model does, it accepts or refuses the session it is asked for.
                   return Queue.offer(toModel, event).pipe(
                     Effect.andThen(
-                      event.type === "response.create"
-                        ? writer.write(JSON.stringify({ type: "response.done" }))
+                      event.type === "session.start"
+                        ? writer.write(
+                            JSON.stringify(
+                              options.refuseSession
+                                ? {
+                                    type: "error",
+                                    error: { code: "insufficient_quota", message: "No credit." },
+                                  }
+                                : { type: "session.started" },
+                            ),
+                          )
                         : Effect.void,
                     ),
                   );
@@ -361,8 +378,8 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       getById: (id) => Effect.succeedSome({ id, title: PROJECT_TITLES.get(id) } as never),
     }),
     Layer.succeed(
-      Realtime.RealtimeConnector,
-      Realtime.RealtimeConnector.of({
+      Live.LiveConnector,
+      Live.LiveConnector.of({
         connect: () =>
           Socket.makeWebSocket(Deferred.await(fakeModelUrl)).pipe(
             Effect.provide(NodeSocket.layerWebSocketConstructor),
@@ -372,7 +389,11 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     Layer.succeed(ServerActivation.ServerActivation, Effect.void),
     Layer.mock(QuickAnswers.QuickAnswers)({
       start: () => Effect.void,
-      ask: (question) => Queue.offer(asked, question).pipe(Effect.as(world.quick)),
+      ask: (question) =>
+        Queue.offer(asked, question).pipe(
+          Effect.andThen(Effect.suspend(() => world.quickGate)),
+          Effect.map(() => world.quick),
+        ),
     }),
   );
   const context = yield* Layer.build(
@@ -466,34 +487,54 @@ const textFrom = (from: string, text: string) => ({
   },
 });
 
+/** A tool call from the backend model, as the voice model's session passes it on. */
 const toolCall = (name: string, args: Json) => ({
-  type: "response.function_call_arguments.done",
-  call_id: `call-${name}`,
-  name,
-  arguments: JSON.stringify(args),
+  type: "response.event",
+  delegation_id: "delegation-1",
+  event: {
+    type: "response.output_item.done",
+    item: {
+      type: "function_call",
+      call_id: `call-${name}`,
+      name,
+      arguments: JSON.stringify(args),
+    },
+  },
 });
 
-const toolNames = (event: Json) =>
-  (event.session as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
+interface Backend {
+  readonly instructions: string;
+  readonly tools: ReadonlyArray<{ readonly type: string; readonly name: string }>;
+  readonly parallel_tool_calls?: boolean;
+}
+/** What a session start or update gives the backend model to work from. */
+const backendOf = (event: Json) =>
+  (event.session as { delegation: { type: string; responses: Backend } }).delegation.responses;
+const toolNames = (event: Json) => backendOf(event).tools.map((tool) => tool.name);
 
-/** The output the bridge returned for a tool call, and any session change made before it. */
+/** The output the bridge returned for a tool call, and any change of backend made before it. */
 const toolResult = Effect.fn("test.voiceCalls.toolResult")(function* (queue: Queue.Queue<Json>) {
   let event = yield* Queue.take(queue);
   const reconfigured = event.type === "session.update" ? event : null;
   if (reconfigured) event = yield* Queue.take(queue);
-  assert.strictEqual(event.type, "conversation.item.create");
+  assert.strictEqual(event.type, "response.item.create");
   const item = event.item as { type: string; output: string };
   assert.strictEqual(item.type, "function_call_output");
   assert.strictEqual((yield* Queue.take(queue)).type, "response.create");
   return { output: JSON.parse(item.output) as Json, reconfigured };
 });
 
-/** A note the bridge handed the model to pass on, followed by a request to speak. */
+/** Something the bridge handed the voice model to say when the owner is not speaking. */
 const spokenNote = Effect.fn("test.voiceCalls.spokenNote")(function* (queue: Queue.Queue<Json>) {
-  const note = yield* Queue.take(queue);
-  assert.strictEqual(note.type, "conversation.item.create");
-  assert.strictEqual((yield* Queue.take(queue)).type, "response.create");
-  return (note.item as { content: Array<{ text: string }> }).content[0]!.text;
+  let note = yield* Queue.take(queue);
+  // What is waiting goes to the backend model first, which needs the ids.
+  if (note.type === "response.item.create") {
+    assert.include(JSON.stringify(note.item), "by id: [U");
+    note = yield* Queue.take(queue);
+  }
+  assert.strictEqual(note.type, "session.commentary.append");
+  assert.strictEqual(note.delegation_id, null);
+  return String(note.content);
 });
 
 /** What the model is told is waiting, and what it gets when it takes the oldest update. */
@@ -533,8 +574,7 @@ const verifiedCall = Effect.fn("test.voiceCalls.verifiedCall")(function* (
   yield* postWebhook(h.origin, incoming(OWNER));
   const answer = yield* Queue.take(h.telnyxRequests);
   const call = yield* joinCall(h.origin, String(answer.body.stream_url));
-  yield* Queue.take(h.toModel);
-  yield* spokenNote(h.toModel);
+  assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.start");
   yield* h.speakAsModel(toolCall("check_pin", { digits: "4719" }));
   const unlocked = yield* toolResult(h.toModel);
   return { ...call, unlocked };
@@ -648,15 +688,26 @@ describe("VoiceCalls", () => {
         403,
       );
 
-      // Until the PIN is right the model has only check_pin, and the server refuses the rest.
+      // The voice model has no tools: a backend model calls them. Until the PIN is right that
+      // model has only check_pin, and the server refuses the rest.
       const locked = yield* Queue.take(toModel);
-      assert.strictEqual(locked.type, "session.update");
+      assert.strictEqual(locked.type, "session.start");
+      const start = locked.session as {
+        model: string;
+        instructions: string;
+        input: Array<{ role: string; content: Array<{ text: string }> }>;
+        audio: Json;
+      };
+      assert.strictEqual(start.model, "gpt-live-1.1");
+      assert.deepStrictEqual(start.audio, {
+        format: { type: "audio/pcmu", rate: 8000 },
+        output: { voice: "marin" },
+      });
+      assert.include(start.instructions, "Until the backend says the PIN is right");
+      assert.strictEqual(start.input[0]!.role, "developer");
+      assert.include(start.input[0]!.content[0]!.text, "ask for their PIN");
       assert.deepStrictEqual(toolNames(locked), ["check_pin"]);
-      assert.deepInclude(
-        (locked.session as { audio: { input: { format: Json } } }).audio.input.format,
-        { type: "audio/pcmu" },
-      );
-      assert.include(yield* spokenNote(toModel), "PIN");
+      assert.deepInclude(backendOf(locked), { parallel_tool_calls: false });
       yield* speakAsModel(toolCall("ask", { question: "What is running?" }));
       assert.include(String((yield* toolResult(toModel)).output.error), "PIN");
 
@@ -674,21 +725,28 @@ describe("VoiceCalls", () => {
         "hang_up",
       ]);
 
-      // Audio passes through untouched both ways; the caller talking clears queued playback.
+      // Audio passes through untouched both ways. The model takes its own turns, so the owner
+      // speaking over it clears nothing while the phone has played all it was sent.
       phone.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: "f39/" } }));
       assert.deepStrictEqual(yield* Queue.take(toModel), {
-        type: "input_audio_buffer.append",
+        type: "session.input_audio.append",
         audio: "f39/",
       });
-      yield* speakAsModel({ type: "response.output_audio.delta", delta: "AAAA" });
+      yield* speakAsModel({ type: "session.input_transcript.delta", delta: "Mm-hm." });
+      yield* speakAsModel({ type: "session.output_audio.delta", delta: "AAAA" });
       assert.deepStrictEqual(yield* Queue.take(toPhone), {
         event: "media",
         media: { payload: "AAAA" },
       });
-      yield* speakAsModel({ type: "input_audio_buffer.speech_started" });
+      // Audio the model sent ahead is stale once the owner cuts in, so Telnyx drops it.
+      const ahead = Buffer.alloc(3 * 8_000, 0xff).toString("base64");
+      yield* speakAsModel({ type: "session.output_audio.delta", delta: ahead });
+      assert.deepStrictEqual(yield* Queue.take(toPhone), {
+        event: "media",
+        media: { payload: ahead },
+      });
+      yield* speakAsModel({ type: "session.input_transcript.delta", delta: "Wait," });
       assert.deepStrictEqual(yield* Queue.take(toPhone), { event: "clear" });
-      yield* speakAsModel({ type: "input_audio_buffer.speech_stopped" });
-      yield* speakAsModel({ type: "response.done" });
 
       // Work goes to the coordinator without waiting; its answer waits for the model to take it.
       yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
@@ -707,10 +765,11 @@ describe("VoiceCalls", () => {
       assert.strictEqual(reply.update, REPLY);
       assert.strictEqual(reply.output.stillWaiting, "nothing");
 
-      // Hanging up waits for Telnyx to finish playing the goodbye.
+      // Hanging up waits for the goodbye to be said, then for Telnyx to finish playing it.
       yield* speakAsModel(toolCall("hang_up", {}));
       yield* toolResult(toModel);
-      yield* speakAsModel({ type: "response.done" });
+      assert.strictEqual(yield* Queue.size(toPhone), 0);
+      yield* speakAsModel({ type: "session.output_transcript.delta", delta: "Goodbye." });
       assert.deepStrictEqual(yield* Queue.take(toPhone), {
         event: "mark",
         mark: { name: "hang-up" },
@@ -1120,49 +1179,35 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("never talks over the owner: what arrives while they speak waits its turn", () =>
+  it.live("never cuts in: what arrives on a call waits for the owner to pick from", () =>
     Effect.gen(function* () {
       const h = yield* harness();
-      const { toPhone } = yield* verifiedCall(h);
-      const note = Effect.fn(function* () {
-        const event = yield* Queue.take(h.toModel);
-        assert.strictEqual(event.type, "conversation.item.create");
-        return (event.item as { content: Array<{ text: string }> }).content[0]!.text;
-      });
+      yield* verifiedCall(h);
 
-      // The owner is mid-sentence when two notices land: the model learns of them, and is not
-      // asked to speak.
-      yield* h.speakAsModel({ type: "input_audio_buffer.speech_started" });
-      assert.deepStrictEqual(yield* Queue.take(toPhone), { event: "clear" });
+      // Two notices land: the voice model is told what is waiting, to mention in its own turn.
       yield* h.calls.notifyOwner({ message: "Main is broken.", urgency: "urgent" });
       yield* h.calls.notifyOwner({ message: "Deploy finished.", urgency: "low" });
-      assert.include(yield* note(), "[U1] Notice");
-      const both = yield* note();
+      assert.include(yield* spokenNote(h.toModel), "[U1] Notice");
+      const both = yield* spokenNote(h.toModel);
       assert.include(both, "[U1] Notice");
       assert.include(both, "[U2] Notice");
-      assert.include(both, "Answer what they just said first");
+      assert.include(both, "When they are not speaking");
 
-      // They stop, and the model answers them on its own. A tool it calls keeps the floor until
-      // its result is in, even when another notice lands meanwhile.
-      yield* h.speakAsModel({ type: "input_audio_buffer.speech_stopped" });
-      yield* h.speakAsModel({ type: "response.created" });
-      const landed = yield* Deferred.make<QuickAnswers.LateAnswer>();
-      h.world.quick = { status: "working", partial: null, landed: Deferred.await(landed) };
+      // The backend model is told to carry on only once every tool it called has answered.
+      const answered = yield* Deferred.make<void>();
+      h.world.quickGate = Deferred.await(answered);
       yield* h.speakAsModel(toolCall("ask", { question: "Is main green?" }));
       yield* Queue.take(h.asked);
-      yield* h.calls.notifyOwner({ message: "Tests passed.", urgency: "low" });
-      const seen: Array<Json> = [];
-      while (seen.length < 2) seen.push(yield* Queue.take(h.toModel));
-      assert.deepStrictEqual(
-        seen.map((event) => (event.item as { type: string }).type).toSorted(),
-        ["function_call_output", "message"],
-      );
-      // Only once the model's own reply ends is it asked to speak again.
+      yield* h.speakAsModel(toolCall("text_me", { text: "https://github.com/acme/app/pull/41" }));
+      const texted = yield* Queue.take(h.toModel);
+      assert.strictEqual((texted.item as { call_id: string }).call_id, "call-text_me");
       assert.strictEqual(yield* Queue.size(h.toModel), 0);
-      yield* h.speakAsModel({ type: "response.done" });
-      assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+      yield* Deferred.succeed(answered, undefined);
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER });
 
-      // The model picks what to read; the rest stays queued, in order.
+      // The owner picks what to hear; the rest stays queued, in order.
+      yield* h.calls.notifyOwner({ message: "Tests passed.", urgency: "low" });
+      yield* spokenNote(h.toModel);
       yield* h.speakAsModel(toolCall("take_update", { id: "u2" }));
       const taken = (yield* toolResult(h.toModel)).output;
       assert.include(String(taken.update), "Deploy finished.");
@@ -1173,6 +1218,61 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("takes a keyed-in PIN, and places calls that need none", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* postWebhook(h.origin, incoming(OWNER));
+      const answer = yield* Queue.take(h.telnyxRequests);
+      const { phone } = yield* joinCall(h.origin, String(answer.body.stream_url));
+      yield* Queue.take(h.toModel);
+      for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
+      assert.deepStrictEqual(toolNames(yield* Queue.take(h.toModel)).slice(0, 2), [
+        "ask",
+        "read_thread",
+      ]);
+      assert.include(yield* spokenNote(h.toModel), "they are through");
+
+      // A call the server places goes to the owner's own number: no PIN, and the line's tools.
+      const out = yield* harness();
+      const notice = yield* out.calls.notifyOwner({ message: "Deploy failed.", urgency: "urgent" });
+      const dial = yield* Queue.take(out.telnyxRequests);
+      assert.isTrue(dial.url.endsWith("/v2/calls"));
+      yield* joinCall(out.origin, String(dial.body.stream_url));
+      const placed = yield* Queue.take(out.toModel);
+      assert.strictEqual(placed.type, "session.start");
+      const session = placed.session as {
+        instructions: string;
+        input: Array<{ content: Array<{ text: string }> }>;
+      };
+      assert.notInclude(session.instructions, "PIN");
+      assert.include(session.input[0]!.content[0]!.text, "Deploy failed.");
+      assert.include(toolNames(placed), "hang_up");
+      assert.notInclude(toolNames(placed), "check_pin");
+      // The voice passes the notice on; the backend model is told how to send the answer back.
+      const briefing = yield* Queue.take(out.toModel);
+      assert.deepInclude(briefing.item, { type: "message", role: "developer" });
+      assert.include(JSON.stringify(briefing.item), `replyTo ${notice.ref}`);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("hangs up when the voice model refuses the session or ends it", () =>
+    Effect.gen(function* () {
+      const refused = yield* harness({ refuseSession: true });
+      yield* postWebhook(refused.origin, incoming(OWNER));
+      const answer = yield* Queue.take(refused.telnyxRequests);
+      yield* joinCall(refused.origin, String(answer.body.stream_url));
+      assert.include(
+        (yield* Queue.take(refused.telnyxRequests)).url,
+        "/calls/call-1/actions/hangup",
+      );
+
+      const h = yield* harness();
+      yield* verifiedCall(h);
+      yield* h.speakAsModel({ type: "session.closed", reason: "expired" });
+      assert.include((yield* Queue.take(h.telnyxRequests)).url, "/calls/call-1/actions/hangup");
+    }).pipe(Effect.scoped),
+  );
+
   it.live("says goodbye after a third wrong PIN before it hangs up", () =>
     Effect.gen(function* () {
       const h = yield* harness();
@@ -1180,19 +1280,15 @@ describe("VoiceCalls", () => {
       const answer = yield* Queue.take(h.telnyxRequests);
       const { toPhone } = yield* joinCall(h.origin, String(answer.body.stream_url));
       yield* Queue.take(h.toModel);
-      yield* spokenNote(h.toModel);
       for (let attempt = 0; attempt < 3; attempt++) {
-        yield* h.speakAsModel({ type: "response.created" });
         yield* h.speakAsModel(toolCall("check_pin", { digits: "0000" }));
-        const event = yield* Queue.take(h.toModel);
-        assert.strictEqual((event.item as { type: string }).type, "function_call_output");
-        // The reply that asked for the tool ends; only then is the next one asked for.
-        assert.strictEqual(yield* Queue.size(h.toModel), 0);
-        assert.strictEqual(yield* Queue.size(toPhone), 0);
-        yield* h.speakAsModel({ type: "response.done" });
-        assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+        const { output, reconfigured } = yield* toolResult(h.toModel);
+        assert.strictEqual(output.ok, false);
+        assert.isNull(reconfigured);
       }
-      // The goodbye was asked for and has ended: now the call may end.
+      // The call stays up while the goodbye is said, and ends once the words stop.
+      assert.strictEqual(yield* Queue.size(toPhone), 0);
+      yield* h.speakAsModel({ type: "session.output_transcript.delta", delta: "Goodbye." });
       assert.deepStrictEqual(yield* Queue.take(toPhone), {
         event: "mark",
         mark: { name: "hang-up" },
