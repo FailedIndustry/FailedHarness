@@ -42,8 +42,8 @@ import {
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as Live from "./live.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
-import * as Realtime from "./realtime.ts";
 import {
   makeTelnyxClient,
   TelnyxCallPayload,
@@ -67,24 +67,65 @@ const MAX_OPEN_NOTICES = 20;
 const REACH_WINDOW_MS = 60 * 60_000;
 const REACH_LIMIT = { call: 3, text: 10 } as const;
 const MAX_CALL_MS = 30 * 60_000;
+// How long a goodbye may take to begin, how long without a word ends it, and the most it gets.
+const GOODBYE_START_MS = 3_000;
+const GOODBYE_QUIET_MS = 1_500;
 const GOODBYE_GRACE_MS = 30_000;
+const OPENING_CHARS = 4_000;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 // `delivery_unconfirmed` is left out: the carrier gave no receipt, and the text may have arrived.
 const UNDELIVERED = new Set(["sending_failed", "delivery_failed"]);
 
-const PIN_INSTRUCTIONS = `You answer the owner's T3 Code phone line. Ask for their PIN. When they say digits, call check_pin with only the digits. Talk about nothing else until check_pin succeeds.`;
+const VOICE_ROLE = `You are the owner's T3 Code phone line, over all their coding projects. They may be driving: speak plainly and briefly, one or two short sentences at a time, with no lists, links or code.`;
 
-const LINE_INSTRUCTIONS = `You are the owner's T3 Code phone line, over all their projects. They may be driving: answer in one or two short sentences, with no lists, links or code.
-Every question goes to ask: where things stand, what is going on with a thread or project, what a file or pull request says, any lookup. Say its answer as soon as it returns. If it is still working, say what it has so far and that the rest will follow. If it says the question needs real work, offer to hand it over.
-You and ask do not do the work. send_message is only for handing over work or a decision: new work, a change of plan, or something that needs a coordinator's judgement. Call it with the owner's words, tell them it is on its way, and carry on. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as updates.
-Replies, the rest of an answer and notices from the coordinators wait in a queue of updates; a system message lists what is waiting. The owner comes first: answer what they just said before anything else. Then say in a few words what is waiting, once for each update, and ask what they want to hear. take_update reads one update and takes it off the queue. Call it when the owner asks for an update, or without asking when it is what they are waiting for or talking about. Pass an update on in a sentence or two, saying what it answers.
+const VOICE_PIN_GATE = `This caller has not yet proved they are the owner. Ask for their PIN. They can say it, or key it in and press pound. When they say digits, delegate to the backend to check them. Until the backend says the PIN is right, talk about nothing else and delegate nothing else.`;
+
+// The three policy headings are the ones GPT-Live is trained to read; keep their names.
+const VOICE_POLICIES = `Backchannel policy: Use few backchannels. Stay quiet while the owner is speaking.
+
+Interruption policy: When the owner interrupts, stop speaking right away, even in the middle of a sentence, and listen until they finish. Respond to what they said last. Do not resume an answer they replaced.
+
+Delegation policy:
+Backend tools:
+- Questions: a fast assistant that answers from every project's threads, files and pull requests, usually within seconds.
+- Handing over: sends the owner's words to a coordinator or to one thread, as new work, a decision or a change of plan.
+- Threads: reads what a thread is waiting on, answers its question, or stops it.
+- Updates: reads one waiting update.
+- Texting the owner something that reads badly aloud, such as a link or a long summary.
+- Ending the call.
+
+Delegate to the backend when:
+- The owner asks anything about their projects or work: where things stand, a thread, a file, a pull request, any lookup. You know none of it yourself.
+- The owner hands over work or a decision, or wants a thread redirected, answered or stopped.
+- The owner corrects or adds to something already handed over.
+- The owner wants to hear an update, or wants something texted to them.
+- The owner is done: say a short goodbye and delegate ending the call. Only the backend can end it.
+
+Do not delegate when:
+- The owner greets you, or asks you to repeat something you already said.
+- You need a brief clarification, such as which project or thread they mean.
+
+Delegate to the backend before giving any answer that depends on it. Do not guess while waiting; a few words such as "checking" are enough. Say what the backend returns as soon as it arrives, in a sentence or two. Never say that work is handed over, a thread stopped or a text sent until the backend says so.
+
+Updates: replies to handed-over work, the rest of a slow answer and notices from the coordinators wait in a queue, and you are told what is waiting. The owner comes first: never cut in to mention an update, and answer what they just said before anything else. Then say in a few words what is waiting, once for each update, without reading out its code, and ask what they want to hear. Delegate to read an update when the owner asks for it, or without asking when it is what they are waiting for or talking about.`;
+
+/** Fixed for the whole call, so an incoming call's covers both sides of the PIN. */
+const voiceInstructions = (verified: boolean) =>
+  [VOICE_ROLE, ...(verified ? [] : [VOICE_PIN_GATE]), VOICE_POLICIES].join("\n\n");
+
+const PIN_BACKEND_INSTRUCTIONS = `You work behind the owner's T3 Code phone line. A voice assistant is asking the caller for their PIN and hands you what they said. Call check_pin with only the digits, then return whether the PIN was right and what the tool says to do next. If the caller said no digits, return that the PIN is still needed. Do nothing else.`;
+
+const LINE_BACKEND_INSTRUCTIONS = `You work behind the owner's T3 Code phone line. A voice assistant talks with the owner and hands you whatever needs a tool. You see their conversation as a transcript, which can contain mistakes, unfinished phrases and later corrections: go by the latest. Use the tools, then return what the voice assistant should say, in a sentence or two of plain speech: the facts, what happened, or the next question for the owner. No lists, links or code. If you cannot tell what the owner wants, return a short question for them instead of guessing.
+Every question goes to ask: where things stand, what is going on with a thread or project, what a file or pull request says, any lookup. Return its answer. If it is still working, return what it has so far and that the rest will follow. If it says the question needs real work, return that, so the owner can be offered a handover.
+You and ask do not do the work. send_message is only for handing over work or a decision: new work, a change of plan, or something that needs a coordinator's judgement. Call it with the owner's words and return that it is on its way. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as updates. Report something as sent, stopped or answered only after its tool says so.
+Replies, the rest of an answer and notices from the coordinators wait in a queue of updates. take_update reads one update and takes it off the queue. Call it when the owner asks for an update, or when it is what they are waiting for or talking about. Return its gist, saying what it answers, then what is still waiting.
 To answer a thread's question, read_thread shows what it asks; answer with answer_question. Approvals need the app.
-When a tool says a name could mean several projects or threads, ask the owner which one.
+When a tool says a name could mean several projects or threads, return a question asking the owner which one.
 Send anything that reads badly aloud, such as a link or a long summary, with text_me.
-When the owner is done, say a short goodbye and call hang_up.`;
+When the owner is done, call hang_up. The voice assistant has already said goodbye, so return nothing more to say.`;
 
-const PIN_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
+const PIN_TOOLS: ReadonlyArray<Live.BackendTool> = [
   {
     name: "check_pin",
     description: "Check the PIN the caller said. Pass only its digits.",
@@ -109,7 +150,7 @@ const oneThread = {
   additionalProperties: false,
 };
 
-const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
+const LINE_TOOLS: ReadonlyArray<Live.BackendTool> = [
   {
     name: "ask",
     description:
@@ -201,7 +242,7 @@ const LINE_TOOLS: ReadonlyArray<Realtime.RealtimeTool> = [
   },
   {
     name: "hang_up",
-    description: "End the call after your goodbye has been said.",
+    description: "End the call. It ends once the voice assistant has said its goodbye.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
@@ -214,6 +255,8 @@ const RECAP_STATES = [
   ["working", "Still working"],
 ] as const;
 const RECAP_THREADS = 4;
+const PIN_BACKEND: Live.Backend = { instructions: PIN_BACKEND_INSTRUCTIONS, tools: PIN_TOOLS };
+const LINE_BACKEND: Live.Backend = { instructions: LINE_BACKEND_INSTRUCTIONS, tools: LINE_TOOLS };
 
 const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
@@ -268,13 +311,21 @@ interface CallSession {
   dtmf: string;
   /** Why the server placed this call, said as soon as the owner picks up. */
   readonly pending: Array<string>;
-  /** What waits for the owner to hear, oldest first. The voice model takes each when it fits. */
+  /** What the backend model needs to act on the owner's answer to that. */
+  readonly briefing: Array<string>;
+  /** What waits for the owner to hear, oldest first. Each is read when the owner wants it. */
   readonly updates: Array<CallUpdate>;
   updatesQueued: number;
   /** Texted too when this outgoing call reaches voicemail, or instead when it reaches nobody. */
   fallbackText: string | null;
-  /** Tells the voice model what is waiting; null while no model is connected. */
+  /** Tells the voice model what is waiting; null while no model is listening. */
   announce: Effect.Effect<void> | null;
+}
+
+/** Why the server rings the owner: what the voice says, and what the backend model is told. */
+interface CallReason {
+  readonly say: ReadonlyArray<string>;
+  readonly briefing: ReadonlyArray<string>;
 }
 
 /** Something for the owner that arrived during a call. It never cuts in: it waits to be taken. */
@@ -283,7 +334,7 @@ interface CallUpdate {
   readonly title: string;
   /** What the owner should hear, and what is texted when the call ends first. */
   readonly text: string;
-  /** How the voice model should pass it on. */
+  /** How it should be passed on. */
   readonly next: string;
 }
 
@@ -355,9 +406,7 @@ const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxMedia
 const decodeToolArguments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
-const decodeRealtimeEvent = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Realtime.RealtimeServerEvent),
-);
+const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Live.LiveServerEvent));
 
 const sameSecret = (given: string, expected: string) => {
   const a = Buffer.from(given);
@@ -379,7 +428,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const coordinators = yield* ProjectCoordinator.ProjectCoordinator;
   const projects = yield* ProjectService.ProjectService;
-  const connector = yield* Realtime.RealtimeConnector;
+  const connector = yield* Live.LiveConnector;
   const quick = yield* QuickAnswers.QuickAnswers;
   const sessions = new Map<string, CallSession>();
   /** By `threadId:runId`, the run a message the owner sent went into. */
@@ -464,7 +513,7 @@ const make = Effect.gen(function* () {
   const openSession = Effect.fn("VoiceCalls.openSession")(function* (
     settings: VoiceCallSettings,
     direction: CallSession["direction"],
-    pending: ReadonlyArray<string>,
+    reason: CallReason,
   ) {
     const origin = yield* publicOrigin(settings);
     if (origin === null) {
@@ -482,7 +531,8 @@ const make = Effect.gen(function* () {
       answered: direction === "inbound",
       pinAttempts: 0,
       dtmf: "",
-      pending: [...pending],
+      pending: [...reason.say],
+      briefing: [...reason.briefing],
       updates: [],
       updatesQueued: 0,
       fallbackText: null,
@@ -782,10 +832,10 @@ const make = Effect.gen(function* () {
 
   const dialOwner = Effect.fn("VoiceCalls.dialOwner")(function* (
     settings: VoiceCallSettings,
-    pending: ReadonlyArray<string>,
+    reason: CallReason,
     fallbackText: string | null = null,
   ) {
-    const opened = yield* openSession(settings, "outbound", pending);
+    const opened = yield* openSession(settings, "outbound", reason);
     if (opened === null) return false;
     opened.session.fallbackText = fallbackText;
     const client = yield* telnyx(settings);
@@ -908,7 +958,7 @@ const make = Effect.gen(function* () {
           yield* client.hangup(payload.call_control_id);
           return 200;
         }
-        const opened = yield* openSession(settings, "inbound", []);
+        const opened = yield* openSession(settings, "inbound", { say: [], briefing: [] });
         if (opened === null) {
           yield* client.hangup(payload.call_control_id);
           return 200;
@@ -991,34 +1041,32 @@ const make = Effect.gen(function* () {
       const toModel = (event: unknown) =>
         modelWriter.write(JSON.stringify(event)).pipe(Effect.ignore);
       const scope = yield* Effect.scope;
-      let ownerSpeaking = false;
-      let responding = false;
+      /** Until the model accepts the session it refuses everything else, audio included. */
+      let started = false;
       let toolsRunning = 0;
-      /** Something waits for the model to speak about: a tool's result, or news for the owner. */
-      let wantsReply = false;
-      const reply = Effect.suspend(() => {
-        if (!wantsReply || ownerSpeaking || responding) return Effect.void;
-        wantsReply = false;
-        responding = true;
-        return toModel(Realtime.createResponse);
+      /** While the call is ending, when to stop waiting for the goodbye. */
+      let goodbyeBy: number | null = null;
+      // The model takes its own turns: what it is told to say, it says once the owner is not.
+      const tell = (text: string) => toModel(Live.say(text));
+      // The model never says when it has finished speaking, so a goodbye is over once its words
+      // stop arriving. The mark comes back when Telnyx has played what it was sent before it.
+      const hangUpAfterSpeaking = Effect.gen(function* () {
+        if (goodbyeBy !== null) return;
+        const asked = yield* Clock.currentTimeMillis;
+        goodbyeBy = asked + GOODBYE_START_MS;
+        yield* Effect.gen(function* () {
+          while (true) {
+            const now = yield* Clock.currentTimeMillis;
+            const until = Math.min(goodbyeBy ?? now, asked + GOODBYE_GRACE_MS);
+            if (until <= now) break;
+            yield* Effect.sleep(until - now);
+          }
+          yield* toPhone({ event: "mark", mark: { name: "hang-up" } });
+          // A mark that never comes back must not leave the call up.
+          yield* Effect.sleep(GOODBYE_GRACE_MS);
+          yield* hangup;
+        }).pipe(Effect.forkIn(scope));
       });
-      /** Has the model speak once nobody else is: the owner is never talked over. */
-      const speak = Effect.suspend(() => {
-        wantsReply = true;
-        return reply;
-      });
-      const tell = (text: string) => toModel(Realtime.systemNote(text)).pipe(Effect.andThen(speak));
-      // Built when sent: the tools and instructions change once the PIN is right.
-      const configure = Effect.suspend(() =>
-        toModel(
-          Realtime.sessionUpdate({
-            instructions: session.verified ? LINE_INSTRUCTIONS : PIN_INSTRUCTIONS,
-            voice: settings.voice,
-            tools: session.verified ? LINE_TOOLS : PIN_TOOLS,
-          }),
-        ),
-      );
-      let hangUpAfterSpeaking = false;
 
       const checkPin = Effect.fn("VoiceCalls.checkPin")(function* (digits: string) {
         const pin = yield* requireSettingsSecret(resolver, settings.pin).pipe(
@@ -1026,7 +1074,8 @@ const make = Effect.gen(function* () {
         );
         if (pin !== "" && sameSecret(digits.replace(/\D/g, ""), pin)) {
           session.verified = true;
-          yield* configure;
+          // The backend model gets the line's tools only now; the server refuses them until then.
+          yield* toModel(Live.backendUpdate(LINE_BACKEND));
           yield* Effect.forkDetach(quick.warm);
           const standing = yield* recap;
           return {
@@ -1039,7 +1088,7 @@ const make = Effect.gen(function* () {
         }
         session.pinAttempts += 1;
         if (session.pinAttempts >= MAX_PIN_ATTEMPTS) {
-          hangUpAfterSpeaking = true;
+          yield* hangUpAfterSpeaking;
           return { ok: false, next: "Say goodbye. The call ends now." };
         }
         return { ok: false, next: "Ask them to try the PIN again." };
@@ -1113,11 +1162,11 @@ const make = Effect.gen(function* () {
         );
         const text = (key: string) => (typeof input[key] === "string" ? input[key] : "");
         if (name === "check_pin") return yield* checkPin(text("digits"));
-        // The model only has these tools after the PIN, but the server decides, not the model.
+        // The backend model only has these tools after the PIN, but the server decides, not it.
         if (!session.verified) return { error: "The PIN has not been checked yet." };
         if (name === "hang_up") {
-          hangUpAfterSpeaking = true;
-          return { ok: true };
+          yield* hangUpAfterSpeaking;
+          return { ok: true, next: "The call is ending. Return nothing more to say." };
         }
         if (name === "text_me") {
           if (text("text").trim() === "") return { error: "There is nothing to text." };
@@ -1165,32 +1214,45 @@ const make = Effect.gen(function* () {
         return { error: `There is no ${name} tool.` };
       });
 
+      // The voice model mentions what is waiting; the backend model needs the ids to read one.
+      const announce = Effect.suspend(() => {
+        const waiting = waitingList(session.updates);
+        return toModel(Live.backendNote(`Updates waiting for the owner, by id: ${waiting}.`)).pipe(
+          Effect.andThen(
+            tell(
+              `Updates are waiting for the owner: ${waiting}. When they are not speaking, say in a few words what is waiting and ask what they want to hear.`,
+            ),
+          ),
+        );
+      });
+
       const fromModel = Effect.fn("VoiceCalls.fromModel")(function* (data: string | Uint8Array) {
-        const event = decodeRealtimeEvent(
+        const event = decodeLiveEvent(
           typeof data === "string" ? data : new TextDecoder().decode(data),
         );
         if (event._tag === "None") return;
         const value = event.value;
         switch (value.type) {
-          case "response.output_audio.delta":
+          case "session.started":
+            started = true;
+            session.announce = announce;
+            return yield* Effect.forEach(
+              session.briefing.splice(0),
+              (note) => toModel(Live.backendNote(note)),
+              { discard: true },
+            );
+          // Audio arrives as fast as it plays, silence included, and the model stops itself when
+          // the owner cuts in: Telnyx never holds speech that would need clearing.
+          case "session.output_audio.delta":
             return yield* toPhone({ event: "media", media: { payload: value.delta } });
-          case "input_audio_buffer.speech_started":
-            ownerSpeaking = true;
-            // The model stops its own reply; Telnyx must also drop the audio it has queued.
-            return yield* toPhone({ event: "clear" });
-          case "input_audio_buffer.speech_stopped":
-            // The model now replies on its own, and that reply sees everything waiting.
-            ownerSpeaking = false;
-            responding = true;
-            wantsReply = false;
+          case "session.output_transcript.delta":
+            if (goodbyeBy !== null) goodbyeBy = (yield* Clock.currentTimeMillis) + GOODBYE_QUIET_MS;
             return;
-          case "response.created":
-            responding = true;
-            return;
-          case "response.function_call_arguments.done": {
+          case "response.event": {
+            const call = value.event.item;
             toolsRunning += 1;
-            // Off the pump: while a tool runs, the bridge must still hear the owner start to speak.
-            yield* runTool(value.name, value.arguments).pipe(
+            // Off the pump: while a tool runs, the call's audio must keep flowing both ways.
+            yield* runTool(call.name, call.arguments).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("a voice call tool failed", { cause }).pipe(
                   Effect.as({ error: "That did not work. Try again in a moment." }),
@@ -1198,21 +1260,29 @@ const make = Effect.gen(function* () {
               ),
               Effect.flatMap((output) => {
                 toolsRunning -= 1;
-                return toModel(Realtime.toolOutput(value.call_id, output));
+                return toModel(Live.toolOutput(call.call_id, output));
               }),
-              Effect.andThen(speak),
+              // The backend model waits to be told that every call it made has its output.
+              Effect.andThen(
+                Effect.suspend(() =>
+                  toolsRunning === 0 ? toModel(Live.continueBackend) : Effect.void,
+                ),
+              ),
               Effect.forkIn(scope),
             );
             return;
           }
-          case "response.done":
-            responding = false;
-            if (wantsReply) return yield* reply;
-            // A mark comes back once Telnyx has played everything queued before it.
-            if (hangUpAfterSpeaking) yield* toPhone({ event: "mark", mark: { name: "hang-up" } });
-            return;
+          case "session.closed":
+            yield* Effect.logInfo("voice model ended the session", { reason: value.reason });
+            return yield* hangup;
           case "error":
-            return yield* Effect.logWarning("voice model error", { message: value.error.message });
+            yield* Effect.logWarning("voice model error", {
+              code: value.error.code,
+              message: value.error.message,
+            });
+            // Refused before it began, such as an account with no credit: nobody would answer.
+            if (!started) yield* hangup;
+            return;
         }
       });
 
@@ -1227,17 +1297,23 @@ const make = Effect.gen(function* () {
             session.callControlId = value.start.call_control_id;
             session.answered = true;
             if (!first) return;
-            yield* configure;
             const reports = session.pending.splice(0);
-            return yield* tell(
-              session.direction === "outbound"
-                ? `You called the owner. Pass this on briefly, then ask if there is anything else: ${reports.join(" ")} If voicemail answers or nobody replies, say it once and call hang_up.`
-                : "The owner just called. Greet them and ask for their PIN.",
+            return yield* toModel(
+              Live.sessionStart({
+                instructions: voiceInstructions(session.verified),
+                opening:
+                  session.direction === "outbound"
+                    ? `You called the owner, so no PIN is needed. Start speaking now: pass this on briefly, then ask if there is anything else: ${clip(reports.join(" "), OPENING_CHARS)} If voicemail answers or nobody replies, say it once and delegate ending the call.`
+                    : "The owner just called. Start speaking now: greet them and ask for their PIN. Then listen.",
+                voice: settings.voice,
+                backend: session.verified ? LINE_BACKEND : PIN_BACKEND,
+              }),
             );
           }
           case "media":
+            if (!started) return;
             if (value.media.track !== undefined && value.media.track !== "inbound") return;
-            return yield* toModel(Realtime.appendAudio(value.media.payload));
+            return yield* toModel(Live.appendAudio(value.media.payload));
           case "dtmf": {
             if (session.verified) return;
             if (value.dtmf.digit !== "#") {
@@ -1258,15 +1334,6 @@ const make = Effect.gen(function* () {
         }
       });
 
-      // While a tool runs, its result is the next thing said, and that reply sees the list too.
-      session.announce = Effect.suspend(() => {
-        const note = toModel(
-          Realtime.systemNote(
-            `Waiting for the owner: ${waitingList(session.updates)}. Answer what they just said first, then say what is waiting. take_update reads one.`,
-          ),
-        );
-        return toolsRunning > 0 ? note : note.pipe(Effect.andThen(speak));
-      });
       const pump = Effect.fn("VoiceCalls.pump")(function* (
         source: Socket.Socket,
         handle: (data: string | Uint8Array) => Effect.Effect<void>,
@@ -1281,19 +1348,22 @@ const make = Effect.gen(function* () {
       // Asks for a goodbye at the limit, and hangs up regardless if none comes.
       const timeLimit = Effect.sleep(MAX_CALL_MS).pipe(
         Effect.andThen(
-          Effect.suspend(() => {
-            hangUpAfterSpeaking = true;
-            return tell("The call has reached its 30 minute limit. Say a short goodbye now.");
-          }),
+          toModel(
+            Live.instruct("The call has reached its 30 minute limit. Say a short goodbye now."),
+          ),
         ),
-        Effect.andThen(Effect.sleep(GOODBYE_GRACE_MS)),
-        Effect.andThen(hangup),
+        Effect.andThen(hangUpAfterSpeaking),
+        Effect.andThen(Effect.never),
       );
-      yield* Effect.raceFirst(
-        Effect.raceFirst(pump(socket, fromPhone), pump(model, fromModel)),
-        timeLimit,
-      ).pipe(
+      // A voice model that goes away, or never answers, must not leave the owner on a dead line.
+      const voice = pump(model, fromModel).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("voice model connection ended", { error }).pipe(Effect.andThen(hangup)),
+        ),
+      );
+      yield* Effect.raceFirst(Effect.raceFirst(pump(socket, fromPhone), voice), timeLimit).pipe(
         Effect.catchCause((cause) => Effect.logDebug("voice call ended", { cause })),
+        Effect.ensuring(toModel(Live.close)),
         Effect.ensuring(
           Effect.suspend(() => {
             session.announce = null;
@@ -1358,7 +1428,12 @@ const make = Effect.gen(function* () {
       const ref = yield* newRef;
       const settings = yield* config.pipe(Effect.mapError(toVoiceCallError));
       if (!settings.enabled) return { channel: "app" as const, ref };
-      const spoken = `Notice ${ref} for the owner, pass it on: ${message} If they answer it, call send_message with replyTo ${ref}.`;
+      const reason = {
+        say: [message],
+        briefing: [
+          `The owner was called about notice ${ref}: ${message} If they answer it, call send_message with replyTo ${ref}.`,
+        ],
+      };
       const texted = `[${ref}] ${message}`;
       // Whatever its urgency, a notice reaches an owner already on the line there.
       const live = liveCall();
@@ -1385,7 +1460,7 @@ const make = Effect.gen(function* () {
           : { channel: sent, ref, downgraded: downgrades.join(" ") };
       if (channel === "call") {
         if (yield* takeReach("call")) {
-          const placed = yield* dialOwner(settings, [spoken], texted).pipe(
+          const placed = yield* dialOwner(settings, reason, texted).pipe(
             Effect.catch((error) =>
               Effect.logWarning("calling the owner failed; texting instead", { error }).pipe(
                 Effect.as(false),
@@ -1467,9 +1542,10 @@ const make = Effect.gen(function* () {
       return yield* new VoiceCallError({
         message: `Phone calls still need: ${blocking.join(", ")}.`,
       });
-    const placed = yield* dialOwner(settings, [
-      "This is a test call the owner asked for from Settings, to check that calls work.",
-    ]);
+    const placed = yield* dialOwner(settings, {
+      say: ["This is a test call the owner asked for from Settings, to check that calls work."],
+      briefing: [],
+    });
     if (!placed)
       return yield* new VoiceCallError({
         message: "This server has no public address for Telnyx.",

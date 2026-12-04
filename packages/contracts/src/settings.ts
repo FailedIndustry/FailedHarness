@@ -1449,7 +1449,7 @@ export const VoiceCallSettings = Schema.Struct({
   quietHoursEnd: QuietHoursTime.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Public https origin Telnyx reaches this server at; empty uses the T3 Connect tunnel. */
   publicUrl: voiceCallText,
-  /** The OpenAI Realtime voice calls are answered in. */
+  /** The OpenAI GPT-Live voice calls are answered in. */
   voice: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("marin"))),
   /** The fast model that answers questions asked on a call, in one warm thread. */
   quickModelSelection: ModelSelection.pipe(

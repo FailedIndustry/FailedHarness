@@ -4,7 +4,7 @@ Talk to your [coordinators](./thread-sidebar.md#hand-work-to-the-project-coordin
 
 Questions on a call get a **quick answer**: a fast model reads your threads and files and answers in a few seconds, on the same call. Work you hand over goes to the **top coordinator**, which oversees every project and passes each request to the right project's coordinator. Name a project ("tell GlutWorks to …") and it goes straight to that project's coordinator.
 
-The call is answered by [OpenAI Realtime](https://platform.openai.com/docs/guides/realtime), a fast voice model that only passes things along. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI hears the call; the quick answers model sees your questions; the coordinator's model sees what is handed to it.
+The call is answered by [OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live), a voice model that listens while it speaks and only passes things along. A small OpenAI model behind it, not the voice, picks what to do with what you say. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI's models hear the call and see what you ask; the quick answers model sees your questions; the coordinator's model sees what is handed to it.
 
 ## Set up
 
@@ -24,7 +24,7 @@ Call your Telnyx number and say your PIN (or key it in, then **#**). You first h
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
 
-Nothing talks over you. A reply to work you handed over, the rest of a slow answer and notices from the coordinators all wait while you or the voice are speaking. The voice answers what you just said first, then tells you what is waiting and asks what you want to hear. Anything you have not heard when the call ends arrives as a text.
+Nothing talks over you. You can talk over the voice and it stops and listens. A reply to work you handed over, the rest of a slow answer and notices from the coordinators all wait their turn. The voice answers what you just said first, then tells you what is waiting and asks what you want to hear. Anything you have not heard when the call ends arrives as a text.
 
 Say you're done, or just hang up.
 
@@ -51,7 +51,8 @@ If your carrier refuses a text, for example because the number has no 10DLC regi
 - Only your number is answered, and incoming calls need the PIN before anything else, because caller ID can be faked. Calls the host places to you skip the PIN.
 - Texts are accepted from your number without a PIN. A text can ask the coordinator for work, but it can never approve a permission request; approvals always need the app.
 - The OpenAI key is the same one **Transcribe with → OpenAI** uses, so you enter it once.
-- OpenAI bills Realtime by the minute of audio, on top of Telnyx's per-minute and per-text rates. Telnyx also charges for the voicemail check on urgent calls.
+- OpenAI bills GPT-Live by the minute of the call, plus the tokens of the small model behind it, on top of Telnyx's per-minute and per-text rates. Telnyx also charges for the voicemail check on urgent calls.
+- GPT-Live needs a paid OpenAI API account; the Free tier can't use it.
 - Notice codes are kept while the host runs. After a restart, a reply to an older notice reaches the top coordinator as a plain text.
 - Quick answers run on **Settings → Voice → Quick answers model**, Gemini 4 Neon on Antigravity at low thinking by default, in one thread under **No project** that is reused from question to question. It starts up when your PIN is accepted and makes one test read; if that read fails, the first answer on the call says so. It reads threads, pull requests, checks, issues and files without asking, and can't change anything: what it would need approval for is declined at once, so an answer never waits on you. Where the agent has an Auto mode, as Antigravity does, it also runs commands that mode judges safe, such as `git log`. If that model can't run, the default model for new threads answers, and the call says so.
 - Settings from before the top coordinator chose one project for calls. That choice is no longer used: calls cover every project.
