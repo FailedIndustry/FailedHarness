@@ -96,6 +96,18 @@ const tunnelSessionRoute = HttpRouter.add(
   }),
 );
 
+/** The raw answer to a plain request, as a client that came by no tunnel makes it. */
+const requestDirectly = (port: number, path: string) =>
+  new Promise<string>((resolve, reject) => {
+    let answer = "";
+    const socket = NodeNet.createConnection({ host: "127.0.0.1", port }, () =>
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`),
+    );
+    socket.on("data", (chunk) => (answer += chunk.toString()));
+    socket.on("close", () => resolve(answer));
+    socket.on("error", reject);
+  });
+
 /** Serves the tunnel route; `wsTicket=reader` authenticates without terminal:operate. */
 const serveTunnel = (
   sessionInvalidated: Effect.Effect<void> = Effect.never,
@@ -219,7 +231,6 @@ it.effect("reaches its own port when set to, as the session that opened the tunn
     const settings = yield* makeSettings();
     yield* settings.set({ previewTunnelServesT3Code: true });
     const tunnel = yield* serveTunnel(Effect.never, settings.layer);
-    const http = tunnel.origin.replace("ws://", "http://");
     const client = yield* openTunnel(`${tunnel.origin}/api/preview/tunnel?port=${tunnel.port}`);
     const answered = Promise.withResolvers<string>();
     let received = "";
@@ -233,10 +244,8 @@ it.effect("reaches its own port when set to, as the session that opened the tunn
       JSON.stringify({ scopes: [AuthOrchestrationReadScope, AuthTerminalOperateScope] }),
     );
     // A connection the tunnel did not open is nobody's, whatever port it comes from.
-    const direct = yield* Effect.promise(() =>
-      fetch(`${http}/tunnel-session`).then((response) => response.json()),
-    );
-    expect(direct).toEqual({ scopes: null });
+    const direct = yield* Effect.promise(() => requestDirectly(tunnel.port, "/tunnel-session"));
+    expect(direct).toContain(JSON.stringify({ scopes: null }));
   }),
 );
 
