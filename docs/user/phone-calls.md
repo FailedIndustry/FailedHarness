@@ -24,7 +24,7 @@ Call your Telnyx number and say your PIN (or key it in, then **#**). Then just t
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
 
-Nothing talks over you. You can talk over the voice and it stops and listens. A reply to work you handed over, the rest of a slow answer and notices from the coordinators all wait their turn. The voice answers what you just said first, then tells you what is waiting and asks what you want to hear. Anything you have not heard when the call ends arrives as a text.
+Nothing talks over you. You can talk over the voice and it stops and listens. A reply to work you handed over, the rest of a slow answer and notices from the coordinators all wait their turn. The voice answers what you just said first, then tells you. A short result is said as it is, saying what it answers. A long one gets a gist and an offer to read the rest or text it. Anything you have not heard when the call ends arrives as a text.
 
 Say you're done, or just hang up.
 
