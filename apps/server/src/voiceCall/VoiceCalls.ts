@@ -72,6 +72,9 @@ const GOODBYE_START_MS = 3_000;
 const GOODBYE_QUIET_MS = 1_500;
 const GOODBYE_GRACE_MS = 30_000;
 const OPENING_CHARS = 4_000;
+// An update this short is said as it arrives. A longer one is summed up from this much of it.
+const SAY_NOW_CHARS = 500;
+const SYNOPSIS_CHARS = 400;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 // `delivery_unconfirmed` is left out: the carrier gave no receipt, and the text may have arrived.
@@ -108,7 +111,7 @@ Do not delegate when:
 
 Delegate to the backend before giving any answer that depends on it. Do not guess while waiting; a few words such as "checking" are enough. Say what the backend returns as soon as it arrives, in a sentence or two. Never say that work is handed over, a thread stopped or a text sent until the backend says so.
 
-Updates: replies to handed-over work, the rest of a slow answer and notices from the coordinators wait in a queue, and you are told what is waiting. The owner comes first: never cut in to mention an update, and answer what they just said before anything else. Then say in a few words what is waiting, once for each update, without reading out its code, and ask what they want to hear. Delegate to read an update when the owner asks for it, or without asking when it is what they are waiting for or talking about.`;
+Updates: replies to handed-over work, the rest of a slow answer and notices from the coordinators reach you while the call goes on. The owner comes first: never cut in with one, and answer what they just said before anything else. Then tell them. A short update you are given whole: say what it answers and what it says, in a sentence or two, without asking whether they want to hear it. A long one you are given the start of: say what it answers and its gist, say there is more, and offer to read the rest or text it. Never read out a notice's code. Delegate to read a long update in full when the owner asks for it.`;
 
 /** Fixed for the whole call, so an incoming call's covers both sides of the PIN. */
 const voiceInstructions = (verified: boolean) =>
@@ -119,7 +122,7 @@ const PIN_BACKEND_INSTRUCTIONS = `You work behind the owner's T3 Code phone line
 const LINE_BACKEND_INSTRUCTIONS = `You work behind the owner's T3 Code phone line. A voice assistant talks with the owner and hands you whatever needs a tool. You see their conversation as a transcript, which can contain mistakes, unfinished phrases and later corrections: go by the latest. Use the tools, then return what the voice assistant should say, in a sentence or two of plain speech: the facts, what happened, or the next question for the owner. No lists, links or code. If you cannot tell what the owner wants, return a short question for them instead of guessing.
 Every question goes to ask: where things stand, what is going on with a thread or project, what a file or pull request says, any lookup. Return its answer. If it is still working, return what it has so far and that the rest will follow. If it says the question needs real work, return that, so the owner can be offered a handover.
 You and ask do not do the work. send_message is only for handing over work or a decision: new work, a change of plan, or something that needs a coordinator's judgement. Call it with the owner's words and return that it is on its way. With no project it goes to the top coordinator, which routes it; "tell GlutWorks to …" goes to that project's coordinator, with project set. To redirect one thread, send_message to it; to stop it, stop_thread. Replies arrive later as updates. Report something as sent, stopped or answered only after its tool says so.
-Replies, the rest of an answer and notices from the coordinators wait in a queue of updates. take_update reads one update and takes it off the queue. Call it when the owner asks for an update, or when it is what they are waiting for or talking about. Return its gist, saying what it answers, then what is still waiting.
+Replies, the rest of an answer and notices from the coordinators arrive as updates. The voice assistant tells the owner a short one as it arrives, and you are told what it said. A long one waits in a queue after the owner hears its gist. take_update reads one queued update in full and takes it off the queue. Call it when the owner asks for the rest of an update. Return what it says, saying what it answers, then what is still waiting.
 To answer a thread's question, read_thread shows what it asks; answer with answer_question. Approvals need the app.
 When a tool says a name could mean several projects or threads, return a question asking the owner which one.
 Send anything that reads badly aloud, such as a link or a long summary, with text_me.
@@ -318,8 +321,8 @@ interface CallSession {
   updatesQueued: number;
   /** Texted too when this outgoing call reaches voicemail, or instead when it reaches nobody. */
   fallbackText: string | null;
-  /** Tells the voice model what is waiting; null while no model is listening. */
-  announce: Effect.Effect<void> | null;
+  /** Has the voice model pass an update on; null while no model is listening. */
+  announce: ((update: CallUpdate) => Effect.Effect<void>) | null;
 }
 
 /** Why the server rings the owner: what the voice says, and what the backend model is told. */
@@ -328,12 +331,17 @@ interface CallReason {
   readonly briefing: ReadonlyArray<string>;
 }
 
-/** Something for the owner that arrived during a call. It never cuts in: it waits to be taken. */
+/**
+ * Something for the owner that arrived during a call. It never cuts in. A short one is said in the
+ * voice's next turn; a long one is summed up, and waits to be read in full or texted.
+ */
 interface CallUpdate {
   readonly id: string;
   readonly title: string;
   /** What the owner should hear, and what is texted when the call ends first. */
   readonly text: string;
+  /** What is said aloud, when the text carries something that is not, such as a notice's code. */
+  readonly said?: string;
   /** How it should be passed on. */
   readonly next: string;
 }
@@ -559,8 +567,9 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (session.announce === null) return Effect.succeed(false);
       session.updatesQueued += 1;
-      session.updates.push({ id: `U${session.updatesQueued}`, ...update });
-      return session.announce.pipe(Effect.as(true));
+      const queued = { id: `U${session.updatesQueued}`, ...update };
+      session.updates.push(queued);
+      return session.announce(queued).pipe(Effect.as(true));
     });
 
   const sendText = Effect.fn("VoiceCalls.sendText")(function* (
@@ -1214,17 +1223,34 @@ const make = Effect.gen(function* () {
         return { error: `There is no ${name} tool.` };
       });
 
-      // The voice model mentions what is waiting; the backend model needs the ids to read one.
-      const announce = Effect.suspend(() => {
-        const waiting = waitingList(session.updates);
-        return toModel(Live.backendNote(`Updates waiting for the owner, by id: ${waiting}.`)).pipe(
+      // A result the owner asked for should reach them, not a question about whether they want
+      // it. The backend model is told too: it reads a long one in full, and sends on any answer.
+      const announce = (update: CallUpdate) => {
+        const said = update.said ?? update.text;
+        if (said.length <= SAY_NOW_CHARS)
+          return toModel(
+            Live.backendNote(
+              `The owner is being told this now. ${update.title}: ${update.text} ${update.next}`,
+            ),
+          ).pipe(
+            Effect.andThen(
+              // Its id comes back once the voice model has it; until then it stays queued.
+              toModel(Live.say(`${update.title}: ${said}`, update.id)),
+            ),
+          );
+        return toModel(
+          Live.backendNote(
+            `Updates waiting for the owner, by id: ${waitingList(session.updates)}.`,
+          ),
+        ).pipe(
           Effect.andThen(
+            // The voice model says what it is given, so this holds no orders for it to repeat.
             tell(
-              `Updates are waiting for the owner: ${waiting}. When they are not speaking, say in a few words what is waiting and ask what they want to hear.`,
+              `${update.title}, which is long. It begins: ${clip(said, SYNOPSIS_CHARS)} There is more: the rest can be read out or sent as a text.`,
             ),
           ),
         );
-      });
+      };
 
       const fromModel = Effect.fn("VoiceCalls.fromModel")(function* (data: string | Uint8Array) {
         const event = decodeLiveEvent(
@@ -1245,6 +1271,12 @@ const make = Effect.gen(function* () {
           // the owner cuts in: Telnyx never holds speech that would need clearing.
           case "session.output_audio.delta":
             return yield* toPhone({ event: "media", media: { payload: value.delta } });
+          case "session.commentary.appended": {
+            // The voice model has a short update, so it no longer waits to be read or texted.
+            const told = session.updates.findIndex((update) => update.id === value.client_event_id);
+            if (told !== -1) session.updates.splice(told, 1);
+            return;
+          }
           case "session.output_transcript.delta":
             if (goodbyeBy !== null) goodbyeBy = (yield* Clock.currentTimeMillis) + GOODBYE_QUIET_MS;
             return;
@@ -1442,6 +1474,7 @@ const make = Effect.gen(function* () {
         (yield* queueUpdate(live, {
           title: `Notice ${ref}: ${shortRequest(message)}`,
           text: texted,
+          said: message,
           next: `Pass it on without reading out the code. If they answer it, call send_message with replyTo ${ref}.`,
         }))
       ) {

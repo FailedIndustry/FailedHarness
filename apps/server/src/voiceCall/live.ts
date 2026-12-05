@@ -122,13 +122,17 @@ export const continueBackend = { type: "response.create" };
 
 // Each append holds at most 500 tokens; longer is refused, so it is cut well short of that.
 const APPEND_CHARS = 1_200;
-const append = (type: string) => (text: string) => ({
+const append = (type: string) => (text: string, eventId?: string) => ({
   type,
+  ...(eventId === undefined ? {} : { event_id: eventId }),
   delegation_id: null,
   content: text.length <= APPEND_CHARS ? text : `${text.slice(0, APPEND_CHARS - 1).trimEnd()}…`,
 });
 
-/** Something for the voice model to say in its own words, in its own turn. */
+/**
+ * Something for the voice model to say in its own words, in its own turn. With an id, a
+ * `session.commentary.appended` naming it comes back once the model has taken it in.
+ */
 export const say = append("session.commentary.append");
 /** An order for the voice model. Unlike `say`, it may cut into what the model is saying. */
 export const instruct = append("session.instructions.append");
@@ -143,6 +147,10 @@ export const LiveServerEvent = Schema.Union([
     delta: Schema.String,
   }),
   Schema.Struct({ type: Schema.Literal("session.output_transcript.delta") }),
+  Schema.Struct({
+    type: Schema.Literal("session.commentary.appended"),
+    client_event_id: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
   // The backend model's own stream. A finished item is the only event that names a tool call.
   Schema.Struct({
     type: Schema.Literal("response.event"),
