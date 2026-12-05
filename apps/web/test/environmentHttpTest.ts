@@ -4,6 +4,7 @@ import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
+  EnvironmentHttpForbiddenError,
   EnvironmentVoiceBodyLimit,
   type AuthBrowserSessionRequest,
   type AuthBrowserSessionResult,
@@ -36,6 +37,8 @@ interface EnvironmentHttpTestScenario {
   readonly pairingCredential?: (
     payload: AuthCreatePairingCredentialInput,
   ) => Effect.Effect<AuthPairingCredentialResult>;
+  /** Absent: the request did not come through a preview tunnel, and the server refuses it. */
+  readonly previewTunnelCredential?: () => Effect.Effect<AuthPairingCredentialResult>;
 }
 
 export interface EnvironmentHttpTestCalls {
@@ -113,6 +116,11 @@ export async function installEnvironmentHttpTest(scenario: EnvironmentHttpTestSc
                   unexpectedEndpoint("auth.pairingCredential")
                 );
               }),
+            )
+            .handle("previewTunnelCredential", () =>
+              scenario.previewTunnelCredential
+                ? scenario.previewTunnelCredential()
+                : Effect.fail(new EnvironmentHttpForbiddenError({ message: "Not a tunnel." })),
             )
             .handle("revokePairingLink", () => unexpectedEndpoint("auth.revokePairingLink"))
             .handle("revokeClient", () => unexpectedEndpoint("auth.revokeClient"))
