@@ -644,6 +644,13 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    // Authenticated by the connection it arrives on, not by a credential: see PreviewTunnel.
+    HttpApiEndpoint.post("previewTunnelCredential", "/api/auth/preview-tunnel-credential", {
+      success: AuthPairingCredentialResult,
+      error: [EnvironmentHttpForbiddenError, EnvironmentInternalError],
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("revokePairingLink", "/api/auth/pairing-links/revoke", {
       headers: OptionalBearerHeaders,
       payload: AuthRevokePairingLinkInput,

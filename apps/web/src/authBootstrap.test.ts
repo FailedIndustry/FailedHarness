@@ -97,6 +97,8 @@ async function installAuthApi(input: {
   readonly browserSession?: (
     credential: string,
   ) => Effect.Effect<AuthBrowserSessionResult, EnvironmentAuthInvalidError>;
+  /** The credential the server hands a page opened through a client's preview tunnel. */
+  readonly previewTunnelCredential?: string;
   readonly pairingCredential?: (payload: AuthCreatePairingCredentialInput) => Effect.Effect<{
     readonly id: string;
     readonly credential: string;
@@ -111,6 +113,16 @@ async function installAuthApi(input: {
       : {}),
     ...(input.pairingCredential
       ? { pairingCredential: (payload) => input.pairingCredential!(payload) }
+      : {}),
+    ...(input.previewTunnelCredential
+      ? {
+          previewTunnelCredential: () =>
+            Effect.succeed({
+              id: "tunnel-link",
+              credential: input.previewTunnelCredential!,
+              expiresAt: SESSION_EXPIRES_AT,
+            }),
+        }
       : {}),
   });
   disposeHttpTest = testApi.dispose;
@@ -212,6 +224,26 @@ describe("resolveInitialServerAuthGateState", () => {
       vi.advanceTimersByTimeAsync(1_000),
     ]);
     expect(testApi.calls.browserSession).toEqual([{ credential: "desktop-bootstrap-token" }]);
+  });
+
+  it("signs in with the credential the server hands a page opened through a preview tunnel", async () => {
+    let authenticated = false;
+    const testApi = await installAuthApi({
+      session: () =>
+        authenticated ? authenticatedSession(LOOPBACK_AUTH) : unauthenticatedSession(LOOPBACK_AUTH),
+      previewTunnelCredential: "tunnel-credential",
+      browserSession: () =>
+        Effect.sync(() => {
+          authenticated = true;
+          return browserSession(["orchestration:read"]);
+        }),
+    });
+    const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(testApi.calls.browserSession).toEqual([{ credential: "tunnel-credential" }]);
   });
 
   it("takes a pairing token from the location hash and strips it immediately", async () => {

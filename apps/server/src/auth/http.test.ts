@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
@@ -27,6 +29,7 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
+import * as PreviewTunnelClients from "../preview/PreviewTunnelClients.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
@@ -52,19 +55,24 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(layerConfig),
 );
-const layerRoutes = HttpApiBuilder.layer(AuthTestApi).pipe(
-  Layer.provide(AuthHttp.layer),
-  Layer.provide(AuthHttp.layerAuthenticatedAuth),
-  Layer.provideMerge(layerEnvironmentAuth),
-  Layer.provide(layerConfig),
-  Layer.provideMerge(
-    HttpPlatform.layer.pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      Layer.provideMerge(Etag.layerWeak),
+const makeLayerRoutes = (
+  tunnelClients: Layer.Layer<PreviewTunnelClients.PreviewTunnelClients> = PreviewTunnelClients.layer,
+) =>
+  HttpApiBuilder.layer(AuthTestApi).pipe(
+    Layer.provide(AuthHttp.layer),
+    Layer.provide(tunnelClients),
+    Layer.provide(AuthHttp.layerAuthenticatedAuth),
+    Layer.provideMerge(layerEnvironmentAuth),
+    Layer.provide(layerConfig),
+    Layer.provideMerge(
+      HttpPlatform.layer.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(Etag.layerWeak),
+      ),
     ),
-  ),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+const layerRoutes = makeLayerRoutes();
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const postJson = (path: string, body: unknown, headers?: Readonly<Record<string, string>>) =>
@@ -264,4 +272,106 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
       (environment) => Effect.promise(() => environment.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const tunnelRequestContext = SecureRandom.SecureRandom.pipe(
+  Effect.map((random) =>
+    Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(
+        ServerSecretStore.ServerSecretStore,
+        ServerSecretStore.ServerSecretStore.of({
+          get: () => Effect.succeedNone,
+          set: () => Effect.void,
+          create: () => Effect.void,
+          getOrCreateRandom: () => Effect.die("Not used by these routes."),
+          remove: () => Effect.void,
+        }),
+      ),
+    ),
+  ),
+);
+
+const tunnelSignIn = (origin: string | undefined) =>
+  new Request("http://127.0.0.1/api/auth/preview-tunnel-credential", {
+    method: "POST",
+    headers: { host: "localhost:3773", ...(origin ? { origin } : {}) },
+  });
+
+it.effect.each([
+  {
+    case: "a connection no tunnel opened",
+    scopes: undefined,
+    origin: "http://localhost:3773",
+  },
+  {
+    case: "another page in the tunnelled webview",
+    scopes: [AuthOrchestrationReadScope, AuthAccessWriteScope],
+    origin: "http://localhost:5173",
+  },
+  {
+    case: "a request with no origin",
+    scopes: [AuthOrchestrationReadScope, AuthAccessWriteScope],
+    origin: undefined,
+  },
+  {
+    case: "a tunnel session that cannot sign in other clients",
+    scopes: [AuthOrchestrationReadScope],
+    origin: "http://localhost:3773",
+  },
+] as const)("refuses a preview tunnel sign-in from $case", ({ scopes, origin }) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        makeLayerRoutes(
+          Layer.succeed(PreviewTunnelClients.PreviewTunnelClients, {
+            admit: () => {},
+            scopesOf: () => scopes,
+          }),
+        ),
+        { disableLogger: true },
+      ),
+    ),
+    (web) =>
+      Effect.gen(function* () {
+        const context = yield* tunnelRequestContext;
+        const response = yield* Effect.promise(() => web.handler(tunnelSignIn(origin), context));
+        expect(response.status).toBe(403);
+      }),
+    (web) => Effect.promise(() => web.dispose()),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("signs T3 Code's own page in with the scopes of the session behind its tunnel", () =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        makeLayerRoutes(
+          Layer.succeed(PreviewTunnelClients.PreviewTunnelClients, {
+            admit: () => {},
+            scopesOf: () => [AuthOrchestrationReadScope, AuthAccessWriteScope],
+          }),
+        ),
+        { disableLogger: true },
+      ),
+    ),
+    (web) =>
+      Effect.gen(function* () {
+        const context = yield* tunnelRequestContext;
+        const issued = yield* Effect.promise(() =>
+          web.handler(tunnelSignIn("http://localhost:3773"), context),
+        );
+        expect(issued.status).toBe(200);
+        const { credential } = (yield* Effect.promise(() => issued.json())) as {
+          credential: string;
+        };
+        const session = yield* Effect.promise(() =>
+          web.handler(postJson("/api/auth/browser-session", { credential }), context),
+        );
+        expect(session.status).toBe(200);
+        expect(
+          ((yield* Effect.promise(() => session.json())) as { scopes: string[] }).scopes,
+        ).toEqual([AuthOrchestrationReadScope, AuthAccessWriteScope]);
+      }),
+    (web) => Effect.promise(() => web.dispose()),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
