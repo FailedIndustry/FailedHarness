@@ -316,13 +316,32 @@ function isTransportError(error: unknown): boolean {
   return HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError";
 }
 
+/**
+ * A page a client opened through its preview tunnel is signed in as that client: the server
+ * knows the tunnel's session from the connection and answers with a credential. Anywhere else
+ * it refuses, and the page asks for a pairing link as usual.
+ */
+async function requestPreviewTunnelCredential(): Promise<string | null> {
+  try {
+    const issued = await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) => client.auth.previewTunnelCredential()),
+      ),
+    );
+    return issued.credential;
+  } catch {
+    return null;
+  }
+}
+
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated && !urlCredential) {
     return { status: "authenticated" };
   }
 
-  const bootstrapCredential = urlCredential ?? getDesktopBootstrapCredential();
+  const bootstrapCredential =
+    urlCredential ?? getDesktopBootstrapCredential() ?? (await requestPreviewTunnelCredential());
   if (!bootstrapCredential) {
     return {
       status: "requires-auth",
