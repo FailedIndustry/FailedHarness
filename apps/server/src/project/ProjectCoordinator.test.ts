@@ -456,6 +456,7 @@ describe("ProjectCoordinator", () => {
         );
         expect(ambiguous.reason).toBe('"glut" could be "GlutWorks" or "GlutTools". Ask which one.');
         expect(world.sent).toHaveLength(1);
+        expect((yield* coordinator.findProject({ name: "tools" })).id).toBe(otherProjectId);
 
         yield* addThread(world, { id: "a", projectId, title: "Invoice export" });
         yield* addThread(world, { id: "b", projectId: otherProjectId, title: "Invoice export" });

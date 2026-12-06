@@ -42,9 +42,11 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
+import type { ThreadState } from "../project/threadState.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
+import * as CallLookups from "./CallLookups.ts";
 import * as VoiceCallHttp from "./http.ts";
 import * as Live from "./live.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
@@ -92,8 +94,10 @@ interface World {
   steerable: boolean;
   /** What the quick thread answers the next question with. */
   quick: QuickAnswers.QuickAnswer;
-  /** Holds the quick thread's answer back until it completes. */
-  quickGate: Effect.Effect<void>;
+  /** Holds a code search back until it completes. */
+  searchGate: Effect.Effect<void>;
+  /** What the status says Invoice export is doing. */
+  invoiceState: ThreadState;
 }
 
 const QUESTION = RuntimeRequestId.make("request-1");
@@ -146,7 +150,8 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     pending: [],
     steerable: true,
     quick: { status: "answered", answer: QUICK_ANSWER },
-    quickGate: Effect.void,
+    searchGate: Effect.void,
+    invoiceState: "working",
   };
   const asked = yield* Queue.unbounded<string>();
   const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
@@ -315,13 +320,13 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     }),
     // Routing by name is ProjectCoordinator's, tested there; this stands in with its answers.
     Layer.mock(ProjectCoordinator.ProjectCoordinator)({
-      status: Effect.succeed({
+      status: Effect.sync(() => ({
         projects: [
           {
             projectId: PROJECT,
             project: "App",
             coordinatorThreadId: null,
-            threads: [{ threadId: WORKER, title: "Invoice export", state: "working" }],
+            threads: [{ threadId: WORKER, title: "Invoice export", state: world.invoiceState }],
             notShown: 0,
           },
           {
@@ -332,7 +337,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
             notShown: 0,
           },
         ],
-      }),
+      })),
       findThread: ({ name, project }) =>
         Effect.gen(function* () {
           if (project !== undefined && !"glutworks".includes(project.toLowerCase()))
@@ -389,12 +394,16 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     Layer.succeed(ServerActivation.ServerActivation, Effect.void),
     Layer.mock(QuickAnswers.QuickAnswers)({
       start: () => Effect.void,
-      ask: (question) =>
-        Queue.offer(asked, question).pipe(
-          Effect.andThen(Effect.suspend(() => world.quickGate)),
-          Effect.map(() => world.quick),
-        ),
+      ask: (question) => Queue.offer(asked, question).pipe(Effect.map(() => world.quick)),
       warm: Effect.void,
+    }),
+    Layer.mock(CallLookups.CallLookups)({
+      searchCode: ({ project, query }) =>
+        Effect.suspend(() => world.searchGate).pipe(
+          Effect.as({ project, matches: [`src/export.ts:12: ${query}`], truncated: false }),
+        ),
+      pullRequests: ({ project }) =>
+        Effect.succeed({ error: `No project is called "${project}".` }),
     }),
   );
   const context = yield* Layer.build(
@@ -522,22 +531,34 @@ interface Backend {
   readonly instructions: string;
   readonly tools: ReadonlyArray<{ readonly type: string; readonly name: string }>;
   readonly parallel_tool_calls?: boolean;
+  readonly tool_choice?: unknown;
 }
 /** What a session start or update gives the backend model to work from. */
 const backendOf = (event: Json) =>
   (event.session as { delegation: { type: string; responses: Backend } }).delegation.responses;
-const toolNames = (event: Json) => backendOf(event).tools.map((tool) => tool.name);
+const toolNames = (event: Json) =>
+  backendOf(event).tools.flatMap((tool) => (tool.type === "function" ? [tool.name] : []));
+const searchesWeb = (event: Json) =>
+  backendOf(event).tools.some((tool) => tool.type === "web_search");
 
 /** The output the bridge returned for a tool call, and any change of backend made before it. */
 const toolResult = Effect.fn("test.voiceCalls.toolResult")(function* (queue: Queue.Queue<Json>) {
   let event = yield* Queue.take(queue);
   const reconfigured = event.type === "session.update" ? event : null;
-  if (reconfigured) event = yield* Queue.take(queue);
+  // With the line's tools, both models are told what is running: the voice first, silently.
+  let running: string | null = null;
+  if (reconfigured) {
+    const told = yield* Queue.take(queue);
+    assert.strictEqual(told.type, "session.thinking.append");
+    running = String(told.content);
+    assert.include(JSON.stringify((yield* Queue.take(queue)).item), running);
+    event = yield* Queue.take(queue);
+  }
   assert.strictEqual(event.type, "response.item.create");
   const item = event.item as { type: string; output: string };
   assert.strictEqual(item.type, "function_call_output");
   assert.strictEqual((yield* Queue.take(queue)).type, "response.create");
-  return { output: JSON.parse(item.output) as Json, reconfigured };
+  return { output: JSON.parse(item.output) as Json, reconfigured, running };
 });
 
 /**
@@ -724,8 +745,15 @@ describe("VoiceCalls", () => {
       assert.strictEqual(start.input[0]!.role, "developer");
       assert.include(start.input[0]!.content[0]!.text, "ask for their PIN");
       assert.deepStrictEqual(toolNames(locked), ["check_pin"]);
-      assert.deepInclude(backendOf(locked), { parallel_tool_calls: false });
-      yield* speakAsModel(toolCall("ask", { question: "What is running?" }));
+      // Web search has to be listed from the start, so until the PIN the backend model is held
+      // to the one tool.
+      assert.deepInclude(backendOf(locked), {
+        parallel_tool_calls: false,
+        tool_choice: { type: "function", name: "check_pin" },
+      });
+      yield* speakAsModel(toolCall("check_pin", { digits: "" }));
+      assert.include(String((yield* toolResult(toModel)).output.next), "No PIN was heard");
+      yield* speakAsModel(toolCall("status", {}));
       assert.include(String((yield* toolResult(toModel)).output.error), "PIN");
 
       yield* speakAsModel(toolCall("check_pin", { digits: "4 7 1 9" }));
@@ -736,8 +764,21 @@ describe("VoiceCalls", () => {
         String(unlocked.output.next),
         'Finished: "CSV export" in GlutWorks. Still working: "Invoice export" in App.',
       );
+      assert.isTrue(searchesWeb(unlocked.reconfigured!));
+      assert.deepInclude(backendOf(unlocked.reconfigured!), { tool_choice: "auto" });
+      // Only now is anyone told what is running, in a line a project.
+      assert.strictEqual(
+        unlocked.running,
+        "What is running now, by project. App: Invoice export, working. GlutWorks: CSV export, done.",
+      );
       assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
-        "ask",
+        "status",
+        "search_threads",
+        "pull_requests",
+        "issues",
+        "search_code",
+        "read_file",
+        "research",
         "read_thread",
         "send_message",
         "answer_question",
@@ -1193,47 +1234,85 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("answers a question on the call from the quick thread, not a coordinator", () =>
+  it.live("looks things up itself, and says when what is running changes", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       yield* verifiedCall(h);
 
-      yield* h.speakAsModel(toolCall("ask", { question: "  What is Invoice export doing? " }));
-      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER });
-      assert.strictEqual(yield* Queue.take(h.asked), "What is Invoice export doing?");
-      assert.strictEqual(yield* Queue.size(h.sent), 0);
+      yield* h.speakAsModel(toolCall("status", {}));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, {
+        projects: [
+          { project: "App", threads: [{ title: "Invoice export", state: "working" }] },
+          { project: "GlutWorks", threads: [{ title: "CSV export", state: "done" }] },
+        ],
+      });
+      yield* h.speakAsModel(toolCall("search_code", { project: "App", query: "toCsv" }));
+      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, {
+        project: "App",
+        matches: ["src/export.ts:12: toCsv"],
+        truncated: false,
+      });
+      yield* h.speakAsModel(toolCall("pull_requests", { project: "Billing" }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "No project is called");
 
-      // When the quick model can't run, the owner hears which model answered instead.
-      const note = "The quick answers model can't run, so the default model answered.";
-      h.world.quick = { status: "answered", answer: QUICK_ANSWER, note };
-      yield* h.speakAsModel(toolCall("ask", { question: "What is running?" }));
-      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER, note });
+      // A run ends and a thread's state changes: both models hear only the change.
+      h.world.invoiceState = "done";
+      yield* h.runEnded(WORKER, RunId.make("worker-run"), "completed");
+      const told = yield* Queue.take(h.toModel);
+      assert.strictEqual(told.type, "session.thinking.append");
+      assert.strictEqual(
+        told.content,
+        "A change in what is running. Invoice export in App is now done.",
+      );
+      assert.include(JSON.stringify((yield* Queue.take(h.toModel)).item), "is now done");
+      // A run that changes nothing says nothing.
+      yield* h.runEnded(WORKER, RunId.make("worker-run-2"), "completed");
+      yield* h.speakAsModel(toolCall("status", {}));
+      yield* toolResult(h.toModel);
     }).pipe(Effect.scoped),
   );
 
-  it.live("says a slow answer is coming, then says it on the call when it lands", () =>
+  it.live("starts research without holding the line, and says the answer when it lands", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       yield* verifiedCall(h);
-      const landed = yield* Deferred.make<QuickAnswers.LateAnswer>();
-      h.world.quick = {
-        status: "working",
-        partial: "Invoice export is still testing.",
-        landed: Deferred.await(landed),
-      };
 
-      yield* h.speakAsModel(toolCall("ask", { question: "Why did the CSV tests fail?" }));
-      const working = (yield* toolResult(h.toModel)).output;
-      assert.deepInclude(working, {
-        stillWorking: true,
-        soFar: "Invoice export is still testing.",
-      });
-
-      yield* Deferred.succeed(landed, { answer: "A date column was parsed as text." });
+      yield* h.speakAsModel(
+        toolCall("research", {
+          question: "  Why did the CSV tests fail? ",
+          found: "Invoice export is on its tests.",
+        }),
+      );
+      assert.deepInclude((yield* toolResult(h.toModel)).output, { started: true });
+      // The research thread gets the owner's question and what was already found.
+      assert.strictEqual(
+        yield* Queue.take(h.asked),
+        "Why did the CSV tests fail?\nAlready found on the call: Invoice export is on its tests.",
+      );
       assert.include(
         (yield* passedOn(h.toModel)).said,
-        'The rest of the answer to "Why did the CSV tests fail?": A date column was parsed as text.',
+        `The answer to "Why did the CSV tests fail?": ${QUICK_ANSWER}`,
       );
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      // When the research model can't run, the owner hears which model answered instead.
+      const note = "The quick answers model can't run, so the default model answered.";
+      h.world.quick = { status: "answered", answer: QUICK_ANSWER, note };
+      yield* h.speakAsModel(toolCall("research", { question: "What is running?" }));
+      yield* toolResult(h.toModel);
+      assert.include((yield* passedOn(h.toModel)).said, `${QUICK_ANSWER} ${note}`);
+
+      // Research that outlives the quick thread's wait still lands, as does one that fails.
+      const landed = yield* Deferred.make<QuickAnswers.LateAnswer>();
+      h.world.quick = { status: "working", partial: null, landed: Deferred.await(landed) };
+      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
+      yield* toolResult(h.toModel);
+      yield* Deferred.succeed(landed, { answer: "Main is green." });
+      assert.include((yield* passedOn(h.toModel)).said, 'The answer to "Is main green?": Main is');
+      h.world.quick = { status: "failed", error: "The thread could not start." };
+      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
+      yield* toolResult(h.toModel);
+      assert.include((yield* passedOn(h.toModel)).said, "the research failed: The thread could");
     }).pipe(Effect.scoped),
   );
 
@@ -1256,15 +1335,14 @@ describe("VoiceCalls", () => {
 
       // The backend model is told to carry on only once every tool it called has answered.
       const answered = yield* Deferred.make<void>();
-      h.world.quickGate = Deferred.await(answered);
-      yield* h.speakAsModel(toolCall("ask", { question: "Is main green?" }));
-      yield* Queue.take(h.asked);
+      h.world.searchGate = Deferred.await(answered);
+      yield* h.speakAsModel(toolCall("search_code", { project: "App", query: "toCsv" }));
       yield* h.speakAsModel(toolCall("text_me", { text: "https://github.com/acme/app/pull/41" }));
       const texted = yield* Queue.take(h.toModel);
       assert.strictEqual((texted.item as { call_id: string }).call_id, "call-text_me");
       assert.strictEqual(yield* Queue.size(h.toModel), 0);
       yield* Deferred.succeed(answered, undefined);
-      assert.deepStrictEqual((yield* toolResult(h.toModel)).output, { answer: QUICK_ANSWER });
+      assert.include(JSON.stringify((yield* toolResult(h.toModel)).output), "src/export.ts:12");
 
       // The owner picks what to hear; the rest stays queued, in order.
       yield* h.calls.notifyOwner({ message: long("Tests passed."), urgency: "low" });
@@ -1287,10 +1365,9 @@ describe("VoiceCalls", () => {
       const { phone } = yield* joinCall(h.origin, String(answer.body.stream_url));
       yield* Queue.take(h.toModel);
       for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
-      assert.deepStrictEqual(toolNames(yield* Queue.take(h.toModel)).slice(0, 2), [
-        "ask",
-        "read_thread",
-      ]);
+      assert.include(toolNames(yield* Queue.take(h.toModel)), "read_thread");
+      assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.thinking.append");
+      yield* Queue.take(h.toModel);
       assert.include(yield* spokenNote(h.toModel), "they are through");
 
       // A call the server places goes to the owner's own number: no PIN, and the line's tools.
