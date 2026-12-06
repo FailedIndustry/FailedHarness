@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type OrchestrationProjectShell,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2Run,
@@ -83,6 +84,10 @@ export class ProjectCoordinator extends Context.Service<
     >;
     /** Every project's active threads, most recent first, and what each is doing. */
     readonly status: Effect.Effect<CoordinatorStatus, ProjectCoordinatorError>;
+    /** A live project by its title, part of it, or its id, failing with a sentence to say. */
+    readonly findProject: (input: {
+      readonly name: string;
+    }) => Effect.Effect<OrchestrationProjectShell, ProjectCoordinatorError>;
     /** An active thread by title or part of it, in one project or across all of them. */
     readonly findThread: (input: {
       readonly name: string;
@@ -286,7 +291,9 @@ const make = Effect.gen(function* () {
     Effect.mapError(fail("Could not read the projects.")),
   );
 
-  const findProject = Effect.fn("ProjectCoordinator.findProject")(function* (name: string) {
+  const findProject: ProjectCoordinator["Service"]["findProject"] = Effect.fn(
+    "ProjectCoordinator.findProject",
+  )(function* ({ name }) {
     const wanted = name.trim().toLowerCase();
     const shells = yield* liveProjects;
     const exact = shells.filter(
@@ -358,7 +365,9 @@ const make = Effect.gen(function* () {
   )(function* ({ name, project }) {
     const wanted = name.trim().toLowerCase();
     const scope =
-      project === undefined || project.trim() === "" ? undefined : yield* findProject(project);
+      project === undefined || project.trim() === ""
+        ? undefined
+        : yield* findProject({ name: project });
     const where = scope === undefined ? "" : ` in "${scope.title}"`;
     if (wanted === "") return yield* new ProjectCoordinatorError({ reason: "Name a thread." });
     const candidates = (yield* activeThreads(scope?.id)).filter(isWork);
@@ -409,7 +418,7 @@ const make = Effect.gen(function* () {
       const named =
         input.project === undefined || input.project.trim() === ""
           ? undefined
-          : yield* findProject(input.project);
+          : yield* findProject({ name: input.project });
       const target = named === undefined ? yield* openTop : yield* open({ projectId: named.id });
       const targetShell = yield* shellOf(target.threadId);
       const project =
@@ -463,7 +472,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return ProjectCoordinator.of({ open, openTop, status, findThread, message });
+  return ProjectCoordinator.of({ open, openTop, status, findProject, findThread, message });
 });
 
 export const layer = Layer.effect(ProjectCoordinator, make);

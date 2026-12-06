@@ -60,6 +60,7 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as VoiceCallHttp from "./voiceCall/http.ts";
+import * as CallLookups from "./voiceCall/CallLookups.ts";
 import * as QuickAnswers from "./voiceCall/QuickAnswers.ts";
 import * as VoiceCallLive from "./voiceCall/live.ts";
 import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
@@ -1012,6 +1013,12 @@ const layerMakeRoutes = Layer.mergeAll(
     VoiceCalls.layer.pipe(
       Layer.provide(VoiceCallLive.layer),
       Layer.provide(QuickAnswers.layer),
+      // The same pull request and issue instances as above, by layer memoization.
+      Layer.provide(
+        CallLookups.layer.pipe(
+          Layer.provide(Layer.merge(layerPullRequestService, layerIssueService)),
+        ),
+      ),
       Layer.provide(SecretResolver.layer),
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(

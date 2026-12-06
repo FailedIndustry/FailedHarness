@@ -53,11 +53,16 @@ export interface BackendTool {
 export interface Backend {
   readonly instructions: string;
   readonly tools: ReadonlyArray<BackendTool>;
+  /** The one tool it may call. Without it, it chooses among them all, web search included. */
+  readonly only?: string;
 }
 
 const backendSettings = (backend: Backend) => ({
   instructions: backend.instructions,
-  tools: backend.tools.map((tool) => ({ type: "function", ...tool })),
+  // OpenAI runs web search itself. It refuses to add the tool to a session already running, so
+  // it is always listed, and a backend held to one tool cannot reach it.
+  tools: [...backend.tools.map((tool) => ({ type: "function", ...tool })), { type: "web_search" }],
+  tool_choice: backend.only === undefined ? "auto" : { type: "function", name: backend.only },
 });
 
 /** Must be the first message; nothing else is accepted until `session.started` comes back. */
@@ -85,7 +90,6 @@ export const sessionStart = (input: {
       responses: {
         model: BACKEND_MODEL,
         ...backendSettings(input.backend),
-        tool_choice: "auto",
         // One call at a time, so each result is followed by exactly one request to carry on.
         parallel_tool_calls: false,
       },
@@ -134,6 +138,8 @@ const append = (type: string) => (text: string, eventId?: string) => ({
  * `session.commentary.appended` naming it comes back once the model has taken it in.
  */
 export const say = append("session.commentary.append");
+/** Something for the voice model to know and not say, such as what is running. */
+export const note = append("session.thinking.append");
 /** An order for the voice model. Unlike `say`, it may cut into what the model is saying. */
 export const instruct = append("session.instructions.append");
 
