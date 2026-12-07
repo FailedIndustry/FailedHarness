@@ -90,8 +90,9 @@ export const sessionStart = (input: {
       responses: {
         model: BACKEND_MODEL,
         ...backendSettings(input.backend),
-        // One call at a time, so each result is followed by exactly one request to carry on.
-        parallel_tool_calls: false,
+        // Lookups that do not depend on each other run together, so the owner waits for the
+        // slowest one, not for their sum.
+        parallel_tool_calls: true,
       },
     },
   },
@@ -121,7 +122,10 @@ export const backendNote = (text: string) => ({
   item: { type: "message", role: "developer", content: [{ type: "input_text", text }] },
 });
 
-/** Has the backend model carry on once every tool call it made has its output. */
+/**
+ * Has the backend model carry on. Sent once for each of its responses that made tool calls, after
+ * the response has ended and every call in it has its output.
+ */
 export const continueBackend = { type: "response.create" };
 
 // Each append holds at most 500 tokens; longer is refused, so it is cut well short of that.
@@ -157,7 +161,19 @@ export const LiveServerEvent = Schema.Union([
     type: Schema.Literal("session.commentary.appended"),
     client_event_id: Schema.optional(Schema.NullOr(Schema.String)),
   }),
-  // The backend model's own stream. A finished item is the only event that names a tool call.
+  // The backend model's own stream. A response's end is when every tool call in it is known.
+  Schema.Struct({
+    type: Schema.Literal("response.event"),
+    event: Schema.Struct({
+      type: Schema.Literals([
+        "response.created",
+        "response.completed",
+        "response.incomplete",
+        "response.failed",
+      ]),
+    }),
+  }),
+  // A finished item is the only event that names a tool call.
   Schema.Struct({
     type: Schema.Literal("response.event"),
     event: Schema.Struct({

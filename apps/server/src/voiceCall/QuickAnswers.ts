@@ -39,14 +39,14 @@ import { threadWorkspaceRoot } from "../project/threadWorkspaceRoot.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
-const QUICK_THREAD_TITLE = "Quick answers";
+const QUICK_THREAD_TITLE = "Deep thread";
 /** A fresh thread after this many questions keeps the context, and so each answer, short. */
 const MAX_QUESTIONS = 20;
 const STATUS_CHARS = 6_000;
 const LATEST_CHARS = 300;
 /** Says what the list leaves out, or the model reports those threads as not existing. */
 const BRIEF_HEADING =
-  "Every project and its active threads now (not listed: settled threads, coordinators and this quick answers thread):";
+  "Every project and its active threads now (not listed: settled threads, coordinators and this thread):";
 /** Sent once when a run ends without a word, as Antigravity's does after a declined request. */
 const NUDGE =
   "That ended without an answer. Answer the owner's last question now from what you already have, without calling tools.";
@@ -100,6 +100,24 @@ export class QuickAnswers extends Context.Service<
     readonly ask: (question: string) => Effect.Effect<QuickAnswer>;
     /** Opens the thread and starts its session, so the first question of a call finds it running. */
     readonly warm: Effect.Effect<void>;
+    /**
+     * Hands the thread something that names no project: the owner's words from a call or a text,
+     * or a project coordinator asking up. Its reply is read from the run by whoever sent it.
+     */
+    readonly message: (input: {
+      readonly text: string;
+      /** The thread asking, named in the text. Without one, the owner. */
+      readonly senderThreadId?: ThreadId | undefined;
+      /** Makes a retried delivery one message. */
+      readonly id?: string | undefined;
+    }) => Effect.Effect<
+      {
+        readonly threadId: ThreadId;
+        readonly runId: RunId;
+        readonly delivery: ThreadManagementService.ThreadManagementSendResult["delivery"];
+      },
+      QuickAnswersError
+    >;
   }
 >()("t3/voiceCall/QuickAnswers") {}
 
@@ -379,7 +397,11 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
   /** Opens or reuses the thread and sends it `text`, which `write` may build from its status brief. */
   const deliver = Effect.fn("QuickAnswers.deliver")(function* (
     write: Effect.Effect<string>,
-    options?: { readonly onlyIfQuiet: boolean },
+    options?: {
+      readonly onlyIfQuiet?: boolean;
+      readonly senderThreadId?: ThreadId | undefined;
+      readonly id?: string | undefined;
+    },
   ) {
     const { selection, runtimeMode, note } = yield* chooseModel();
     const { threadId, projectId } = yield* opening.withPermits(1)(
@@ -390,13 +412,16 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     );
     const busy = run !== undefined && ACTIVE_RUN_STATUSES.has(run.status);
     if (busy && options?.onlyIfQuiet === true) return undefined;
-    const id = `quick-answers:${yield* random.uuidV4()}`;
+    const id = options?.id ?? `quick-answers:${yield* random.uuidV4()}`;
     const sent = yield* threads
       .sendToThread({
         projectId,
         commandId: CommandId.make(id),
         threadId,
         messageId: MessageId.make(id),
+        ...(options?.senderThreadId === undefined
+          ? {}
+          : { senderThreadId: options.senderThreadId }),
         text: yield* write,
         attachments: [],
         // A warm-up still running, or an earlier question waiting on a request, would hold this one up.
@@ -407,15 +432,45 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
       .pipe(
         Effect.mapError((error) => new QuickAnswersError({ reason: error.message, cause: error })),
       );
-    return { threadId, runId: sent.run.id, note };
+    return { threadId, runId: sent.run.id, delivery: sent.delivery, note };
   });
 
-  const asQuestion = (question: string) =>
+  const withBrief = (words: string) =>
     statusBrief.pipe(
-      Effect.map((brief) =>
-        brief === "" ? question : `${BRIEF_HEADING}\n${brief}\n\nThe owner asks: ${question}`,
-      ),
+      Effect.map((brief) => (brief === "" ? words : `${BRIEF_HEADING}\n${brief}\n\n${words}`)),
     );
+  const asQuestion = (question: string) => withBrief(`The owner asks: ${question}`);
+
+  /** How the thread knows who is asking: a project's coordinator, or another thread. */
+  const senderLabel = Effect.fn("QuickAnswers.senderLabel")(function* (threadId: ThreadId) {
+    const sender = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    if (sender === null) return "a thread";
+    if (sender.coordinator !== true) return `thread "${sender.title}"`;
+    const project = yield* projects
+      .getById(sender.projectId)
+      .pipe(Effect.orElseSucceed(Option.none));
+    return `the coordinator of "${Option.match(project, { onNone: () => "its project", onSome: (shell) => shell.title })}"`;
+  });
+
+  const message: QuickAnswers["Service"]["message"] = Effect.fn("QuickAnswers.message")(
+    function* (input) {
+      if (input.senderThreadId !== undefined && input.senderThreadId === current)
+        return yield* new QuickAnswersError({
+          reason: "That is you. Name the project whose coordinator this is for.",
+        });
+      const words =
+        input.senderThreadId === undefined
+          ? `The owner says: ${input.text}`
+          : `From ${yield* senderLabel(input.senderThreadId)} (threadId ${input.senderThreadId}):\n${input.text}`;
+      const sent = yield* deliver(withBrief(words), {
+        senderThreadId: input.senderThreadId,
+        id: input.id,
+      });
+      if (sent === undefined)
+        return yield* new QuickAnswersError({ reason: "The deep thread is busy." });
+      return { threadId: sent.threadId, runId: sent.runId, delivery: sent.delivery };
+    },
+  );
 
   /** Sends `write`'s text; the returned deferred ends with its run. */
   const send = Effect.fn("QuickAnswers.send")(function* (
@@ -649,7 +704,7 @@ export const makeWith = Effect.fn("QuickAnswers.makeWith")(function* (options: {
     );
   });
 
-  return QuickAnswers.of({ start, ask, warm });
+  return QuickAnswers.of({ start, ask, warm, message });
 });
 
 /** About twenty seconds keeps the caller from waiting in silence for long. */

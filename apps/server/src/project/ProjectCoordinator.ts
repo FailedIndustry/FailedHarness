@@ -27,13 +27,11 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
 import { holdsCompletion, latestRun, stateOf, type ThreadState } from "./threadState.ts";
 import { threadWorkspaceRoot } from "./threadWorkspaceRoot.ts";
 
 const COORDINATOR_TITLE = "Coordinator";
-const TOP_COORDINATOR_TITLE = "Top coordinator";
 const STATUS_THREADS = 8;
 
 /** A thread doing the owner's work, not a coordinator or the quick-answers thread. */
@@ -77,11 +75,6 @@ export class ProjectCoordinator extends Context.Service<
       { readonly threadId: ThreadId; readonly created: boolean },
       ProjectCoordinatorError
     >;
-    /** The top coordinator over every project: the No project's coordinator, opened like any. */
-    readonly openTop: Effect.Effect<
-      { readonly threadId: ThreadId; readonly created: boolean },
-      ProjectCoordinatorError
-    >;
     /** Every project's active threads, most recent first, and what each is doing. */
     readonly status: Effect.Effect<CoordinatorStatus, ProjectCoordinatorError>;
     /** A live project by its title, part of it, or its id, failing with a sentence to say. */
@@ -94,13 +87,13 @@ export class ProjectCoordinator extends Context.Service<
       readonly project?: string | undefined;
     }) => Effect.Effect<ActiveThreadListEntry, ProjectCoordinatorError>;
     /**
-     * Sends to a project's coordinator, opening it first, or to the top coordinator when no project
-     * is named. A sender thread is named in the text, and may not reach a coordinator that runs
-     * with more access than it has.
+     * Sends to a project's coordinator, opening it first. A sender thread is named in the text,
+     * and may not reach a coordinator that runs with more access than it has; the deep thread
+     * may, because it passes on what the owner asked for.
      */
     readonly message: (input: {
       /** A project's title, part of it, or its id. */
-      readonly project?: string | undefined;
+      readonly project: string;
       readonly text: string;
       readonly mode: ThreadManagementService.ThreadManagementSendMode;
       readonly senderThreadId?: ThreadId | undefined;
@@ -126,7 +119,6 @@ const make = Effect.gen(function* () {
   const launches = yield* ThreadLaunchService.ThreadLaunchService;
   const projects = yield* ProjectService.ProjectService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const random = yield* SecureRandom.SecureRandom;
@@ -243,9 +235,7 @@ const make = Effect.gen(function* () {
       .launch({
         commandId,
         projectId,
-        title: (yield* managedFolders.isScratchProject(projectId))
-          ? TOP_COORDINATOR_TITLE
-          : COORDINATOR_TITLE,
+        title: COORDINATOR_TITLE,
         titleRenamed: true,
         modelSelection,
         runtimeMode: defaults.defaultRuntimeMode,
@@ -276,15 +266,6 @@ const make = Effect.gen(function* () {
       );
     },
   );
-
-  const openTop: ProjectCoordinator["Service"]["openTop"] =
-    managedFolders.ensureScratchProject.pipe(
-      Effect.mapError(
-        (error) => new ProjectCoordinatorError({ reason: error.message, cause: error }),
-      ),
-      Effect.flatMap(({ projectId }) => open({ projectId })),
-      Effect.withSpan("ProjectCoordinator.openTop"),
-    );
 
   const liveProjects = projects.listShells().pipe(
     Effect.map((shells) => shells.filter((shell) => shell.archivedAt == null)),
@@ -405,8 +386,8 @@ const make = Effect.gen(function* () {
   const senderLabel = Effect.fn("ProjectCoordinator.senderLabel")(function* (
     sender: Effect.Success<ReturnType<typeof shellOf>>,
   ) {
+    if (sender.quickAnswers === true) return "the deep thread";
     if (sender.coordinator !== true) return `thread "${sender.title}"`;
-    if (yield* managedFolders.isScratchProject(sender.projectId)) return "the top coordinator";
     const project = yield* projects
       .getById(sender.projectId)
       .pipe(Effect.orElseSucceed(Option.none));
@@ -415,27 +396,20 @@ const make = Effect.gen(function* () {
 
   const message: ProjectCoordinator["Service"]["message"] = Effect.fn("ProjectCoordinator.message")(
     function* (input) {
-      const named =
-        input.project === undefined || input.project.trim() === ""
-          ? undefined
-          : yield* findProject({ name: input.project });
-      const target = named === undefined ? yield* openTop : yield* open({ projectId: named.id });
+      const named = yield* findProject({ name: input.project });
+      const target = yield* open({ projectId: named.id });
       const targetShell = yield* shellOf(target.threadId);
-      const project =
-        named?.title ??
-        (yield* projects.getById(targetShell.projectId).pipe(
-          Effect.map(Option.match({ onNone: () => "No project", onSome: (shell) => shell.title })),
-          Effect.orElseSucceed(() => "No project"),
-        ));
+      const project = named.title;
       let text = input.text;
       if (input.senderThreadId !== undefined) {
         if (input.senderThreadId === target.threadId)
           return yield* new ProjectCoordinatorError({ reason: "That coordinator is you." });
         const sender = yield* shellOf(input.senderThreadId);
         if (
-          runtimeModeRank(targetShell.runtimeMode) > runtimeModeRank(sender.runtimeMode) ||
-          interactionModeRank(targetShell.interactionMode) >
-            interactionModeRank(sender.interactionMode)
+          sender.quickAnswers !== true &&
+          (runtimeModeRank(targetShell.runtimeMode) > runtimeModeRank(sender.runtimeMode) ||
+            interactionModeRank(targetShell.interactionMode) >
+              interactionModeRank(sender.interactionMode))
         )
           return yield* new ProjectCoordinatorError({
             reason: `That coordinator runs in ${targetShell.runtimeMode}/${targetShell.interactionMode}, above your ${sender.runtimeMode}/${sender.interactionMode}.`,
@@ -472,7 +446,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return ProjectCoordinator.of({ open, openTop, status, findProject, findThread, message });
+  return ProjectCoordinator.of({ open, status, findProject, findThread, message });
 });
 
 export const layer = Layer.effect(ProjectCoordinator, make);

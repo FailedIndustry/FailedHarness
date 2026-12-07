@@ -71,8 +71,10 @@ const OWNER = "+15550100";
 const LINE = "+15550199";
 const PROJECT = ProjectId.make("project-app");
 const GLUT = ProjectId.make("project-glut");
-/** The top coordinator, over every project. */
+/** App's coordinator. */
 const COORDINATOR = ThreadId.make("coordinator");
+/** The deep thread, over every project, where words that name no project go. */
+const DEEP_THREAD = ThreadId.make("deep-thread");
 const GLUT_COORDINATOR = ThreadId.make("glut-coordinator");
 const WORKER = ThreadId.make("thread-invoices");
 const GLUT_WORKER = ThreadId.make("thread-glut-export");
@@ -107,7 +109,7 @@ const settings = (openaiKey: string, overrides: Partial<VoiceCallSettings>) =>
     cloudSpeechCredentials: { openai: openaiKey, xai: "", openrouter: "" },
     voiceCalls: {
       enabled: true,
-      // Configs from before the top coordinator name a project; it is ignored now.
+      // Older configs name a project; it is ignored now.
       projectId: PROJECT,
       telnyxApiKey: "telnyx-key",
       telnyxPublicKey: PUBLIC_KEY,
@@ -154,6 +156,12 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     invoiceState: "working",
   };
   const asked = yield* Queue.unbounded<string>();
+  const deep = yield* Queue.unbounded<{
+    text: string;
+    id: string | undefined;
+    senderThreadId: ThreadId | undefined;
+    runId: RunId;
+  }>();
   const updatedAt = DateTime.subtract(yield* DateTime.now, { minutes: 5 });
   let runs = 0;
   const workers = [
@@ -357,12 +365,11 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
         }),
       message: (input) =>
         Effect.gen(function* () {
-          const project = input.project?.toLowerCase();
-          if (project !== undefined && project !== "glutworks")
+          if (input.project.toLowerCase() !== "glutworks")
             return yield* coordinatorError(
               `"${input.project}" could be "GlutWorks" or "GlutTools". Ask which one.`,
             );
-          const threadId = project === undefined ? COORDINATOR : GLUT_COORDINATOR;
+          const threadId = GLUT_COORDINATOR;
           const messageId = MessageId.make(input.id ?? "message");
           const result = yield* recordSend({
             threadId,
@@ -372,7 +379,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
           }).pipe(Effect.mapError((error) => coordinatorError(error.message)));
           return {
             threadId,
-            project: project === undefined ? "No project" : "GlutWorks",
+            project: "GlutWorks",
             messageId,
             run: result.run as never,
             delivery: result.delivery,
@@ -396,6 +403,17 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       start: () => Effect.void,
       ask: (question) => Queue.offer(asked, question).pipe(Effect.map(() => world.quick)),
       warm: Effect.void,
+      message: (input) =>
+        Effect.gen(function* () {
+          const runId = RunId.make(`run-${++runs}`);
+          yield* Queue.offer(deep, {
+            text: input.text,
+            id: input.id,
+            senderThreadId: input.senderThreadId,
+            runId,
+          });
+          return { threadId: DEEP_THREAD, runId, delivery: "queued" as const };
+        }),
     }),
     Layer.mock(CallLookups.CallLookups)({
       searchCode: ({ project, query }) =>
@@ -424,13 +442,29 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     origin,
     world,
     asked,
+    deep,
     telnyxRequests,
     sent,
     commands,
     domainEvents,
     toModel,
     calls,
+    // A tool call on its own is a whole backend response: it begins, names the call, and ends.
     speakAsModel: (event: Json) =>
+      Deferred.await(modelWriter).pipe(
+        Effect.flatMap((writer) =>
+          Effect.forEach(
+            isToolCall(event)
+              ? [backendResponse("created"), event, backendResponse("completed")]
+              : [event],
+            (each) => writer.write(JSON.stringify(each)),
+            { discard: true },
+          ),
+        ),
+        Effect.orDie,
+      ),
+    /** One event as it is, for a backend response that makes several tool calls. */
+    speakRaw: (event: Json) =>
       Deferred.await(modelWriter).pipe(
         Effect.flatMap((writer) => writer.write(JSON.stringify(event))),
         Effect.orDie,
@@ -512,6 +546,15 @@ const textFinalized = (text: string, status: string, errors: ReadonlyArray<Json>
   },
 });
 
+/** The start or end of one of the backend model's responses. */
+const backendResponse = (stage: "created" | "completed") => ({
+  type: "response.event",
+  delegation_id: "delegation-1",
+  event: { type: `response.${stage}` },
+});
+const isToolCall = (event: Json) =>
+  (event.event as { type?: string } | undefined)?.type === "response.output_item.done";
+
 /** A tool call from the backend model, as the voice model's session passes it on. */
 const toolCall = (name: string, args: Json) => ({
   type: "response.event",
@@ -545,13 +588,13 @@ const searchesWeb = (event: Json) =>
 const toolResult = Effect.fn("test.voiceCalls.toolResult")(function* (queue: Queue.Queue<Json>) {
   let event = yield* Queue.take(queue);
   const reconfigured = event.type === "session.update" ? event : null;
-  // With the line's tools, both models are told what is running: the voice first, silently.
+  // With the line's tools, the voice is told what is running, silently. The backend model reads
+  // where things stand in the PIN's result instead.
   let running: string | null = null;
   if (reconfigured) {
     const told = yield* Queue.take(queue);
     assert.strictEqual(told.type, "session.thinking.append");
     running = String(told.content);
-    assert.include(JSON.stringify((yield* Queue.take(queue)).item), running);
     event = yield* Queue.take(queue);
   }
   assert.strictEqual(event.type, "response.item.create");
@@ -703,7 +746,8 @@ describe("channelFor", () => {
 describe("VoiceCalls", () => {
   it.live("bridges the owner's call to the voice model behind a PIN, with T3 tools", () =>
     Effect.gen(function* () {
-      const { origin, telnyxRequests, sent, toModel, speakAsModel, runEnded } = yield* harness();
+      const { origin, telnyxRequests, sent, deep, toModel, speakAsModel, runEnded } =
+        yield* harness();
 
       assert.strictEqual(
         yield* postWebhook(origin, incoming(OWNER), { "telnyx-timestamp": "1" }),
@@ -748,7 +792,7 @@ describe("VoiceCalls", () => {
       // Web search has to be listed from the start, so until the PIN the backend model is held
       // to the one tool.
       assert.deepInclude(backendOf(locked), {
-        parallel_tool_calls: false,
+        parallel_tool_calls: true,
         tool_choice: { type: "function", name: "check_pin" },
       });
       yield* speakAsModel(toolCall("check_pin", { digits: "" }));
@@ -759,17 +803,17 @@ describe("VoiceCalls", () => {
       yield* speakAsModel(toolCall("check_pin", { digits: "4 7 1 9" }));
       const unlocked = yield* toolResult(toModel);
       assert.strictEqual(unlocked.output.ok, true);
-      // Getting through opens with where things stand, most pressing first.
-      assert.include(
-        String(unlocked.output.next),
-        'Finished: "CSV export" in GlutWorks. Still working: "Invoice export" in App.',
-      );
       assert.isTrue(searchesWeb(unlocked.reconfigured!));
       assert.deepInclude(backendOf(unlocked.reconfigured!), { tool_choice: "auto" });
       // Only now is anyone told what is running, in a line a project.
       assert.strictEqual(
         unlocked.running,
         "What is running now, by project. App: Invoice export, working. GlutWorks: CSV export, done.",
+      );
+      // Getting through opens with where things stand, most pressing first.
+      assert.include(
+        String(unlocked.output.next),
+        'Finished: "CSV export" in GlutWorks. Still working: "Invoice export" in App.',
       );
       assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
         "status",
@@ -802,17 +846,15 @@ describe("VoiceCalls", () => {
         media: { payload: "AAAA" },
       });
 
-      // Work goes to the coordinator without waiting; its answer waits for the model to take it.
+      // Words that name no project go to the deep thread without waiting; its answer waits for
+      // the model to take it.
       yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
       const queued = (yield* toolResult(toModel)).output;
-      const request = yield* Queue.take(sent);
-      assert.deepStrictEqual(queued, { messageId: request.messageId, delivery: "queued" });
-      assert.deepInclude(request, {
-        threadId: COORDINATOR,
-        text: "Add a CSV export.",
-        mode: "queue",
-      });
-      yield* runEnded(COORDINATOR, request.runId, "completed");
+      const request = yield* Queue.take(deep);
+      assert.deepStrictEqual(queued, { messageId: request.id, delivery: "queued" });
+      assert.deepInclude(request, { text: "Add a CSV export.", senderThreadId: undefined });
+      assert.strictEqual(yield* Queue.size(sent), 0);
+      yield* runEnded(DEEP_THREAD, request.runId, "completed");
       // A short reply is not announced and asked about: the voice is given it to say.
       const reply = yield* passedOn(toModel);
       assert.include(reply.said, `The reply to "Add a CSV export.": ${REPLY}`);
@@ -926,7 +968,7 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("takes texts from the owner only, and texts the coordinator's reply back", () =>
+  it.live("takes texts from the owner only, and texts the deep thread's reply back", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       const unsigned = JSON.stringify(textFrom(OWNER, "Ship it"));
@@ -935,16 +977,13 @@ describe("VoiceCalls", () => {
         401,
       );
       assert.strictEqual(yield* postWebhook(h.origin, textFrom("+15550111", "Ship it")), 200);
-      assert.strictEqual(yield* Queue.size(h.sent), 0);
+      assert.strictEqual(yield* Queue.size(h.deep), 0);
 
       assert.strictEqual(yield* postWebhook(h.origin, textFrom(OWNER, "Add a CSV export.")), 200);
-      const request = yield* Queue.take(h.sent);
-      assert.deepInclude(request, {
-        threadId: COORDINATOR,
-        text: "Add a CSV export.",
-        mode: "queue",
-      });
-      yield* h.runEnded(COORDINATOR, request.runId, "completed");
+      const request = yield* Queue.take(h.deep);
+      assert.strictEqual(request.text, "Add a CSV export.");
+      assert.match(request.id ?? "", /^voice-text:message-/);
+      yield* h.runEnded(DEEP_THREAD, request.runId, "completed");
       const reply = yield* Queue.take(h.telnyxRequests);
       assert.isTrue(reply.url.endsWith("/v2/messages"));
       assert.deepStrictEqual(reply.body, { from: LINE, to: OWNER, text: REPLY });
@@ -970,20 +1009,28 @@ describe("VoiceCalls", () => {
       );
       yield* Queue.take(h.telnyxRequests);
 
-      // A bare reply answers the latest notice; one that names a ref answers that notice.
+      // A bare reply answers the latest notice; one that names a ref answers that notice. Neither
+      // notice names a sender thread, so both replies go to the deep thread.
       yield* postWebhook(h.origin, textFrom(OWNER, "Keep it at an hour."));
       assert.strictEqual(
-        (yield* Queue.take(h.sent)).text,
+        (yield* Queue.take(h.deep)).text,
         `Owner replied to ${second.ref} "Auth refresh wants to change the session length.": Keep it at an hour.`,
       );
       yield* postWebhook(h.origin, textFrom(OWNER, `${first.ref.toLowerCase()}: CSV`));
       assert.strictEqual(
-        (yield* Queue.take(h.sent)).text,
+        (yield* Queue.take(h.deep)).text,
         `Owner replied to ${first.ref} "Invoice export asks: CSV or PDF?": CSV`,
       );
-      // Both answered, so the next text is new words for the coordinator.
+      // Both answered, so the next text is new words for the deep thread.
       yield* postWebhook(h.origin, textFrom(OWNER, "What is running?"));
-      assert.strictEqual((yield* Queue.take(h.sent)).text, "What is running?");
+      const asked = yield* Queue.take(h.deep);
+      assert.strictEqual(asked.text, "What is running?");
+      yield* h.runEnded(DEEP_THREAD, asked.runId, "completed");
+      assert.deepStrictEqual((yield* Queue.take(h.telnyxRequests)).body, {
+        from: LINE,
+        to: OWNER,
+        text: REPLY,
+      });
     }).pipe(Effect.scoped),
   );
 
@@ -1015,17 +1062,14 @@ describe("VoiceCalls", () => {
       });
       // The owner never saw that notice, so their next words are not a reply to it.
       yield* postWebhook(h.origin, textFrom(OWNER, "What is running?"));
-      assert.deepInclude(yield* Queue.take(h.sent), {
-        threadId: COORDINATOR,
-        text: "What is running?",
-      });
+      assert.strictEqual((yield* Queue.take(h.deep)).text, "What is running?");
 
-      // A refused text that was no notice goes to the top coordinator.
+      // A refused text that was no notice goes to the deep thread.
       yield* postWebhook(h.origin, textFinalized("Pull request 12 is open.", "sending_failed"));
-      assert.deepInclude(yield* Queue.take(h.sent), {
-        threadId: COORDINATOR,
-        text: 'The text to the owner "Pull request 12 is open." was not delivered, so they have not seen it. Another text is likely to fail the same way.',
-      });
+      assert.strictEqual(
+        (yield* Queue.take(h.deep)).text,
+        'The text to the owner "Pull request 12 is open." was not delivered, so they have not seen it. Another text is likely to fail the same way.',
+      );
     }).pipe(Effect.scoped),
   );
 
@@ -1092,12 +1136,13 @@ describe("VoiceCalls", () => {
       assert.include(told.said, "Invoice export asks: CSV or PDF?");
       assert.include(told.backend, `replyTo ${notice.ref}`);
 
+      // A notice with no sender thread is answered to the deep thread.
       yield* h.speakAsModel(toolCall("send_message", { text: "CSV", replyTo: notice.ref }));
       yield* toolResult(h.toModel);
-      assert.deepInclude(yield* Queue.take(h.sent), {
-        threadId: COORDINATOR,
-        text: `Owner replied to ${notice.ref} "Invoice export asks: CSV or PDF?": CSV`,
-      });
+      assert.strictEqual(
+        (yield* Queue.take(h.deep)).text,
+        `Owner replied to ${notice.ref} "Invoice export asks: CSV or PDF?": CSV`,
+      );
     }).pipe(Effect.scoped),
   );
 
@@ -1202,7 +1247,7 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("sends the owner's reply to whichever coordinator sent the notice", () =>
+  it.live("sends the owner's reply to whichever thread sent the notice", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       const fromGlut = yield* h.calls.notifyOwner({
@@ -1210,10 +1255,10 @@ describe("VoiceCalls", () => {
         urgency: "normal",
         senderThreadId: GLUT_COORDINATOR,
       });
-      const fromTop = yield* h.calls.notifyOwner({
+      const fromDeep = yield* h.calls.notifyOwner({
         message: "Both projects want the auth library.",
         urgency: "normal",
-        senderThreadId: COORDINATOR,
+        senderThreadId: DEEP_THREAD,
       });
       yield* Queue.take(h.telnyxRequests);
       yield* Queue.take(h.telnyxRequests);
@@ -1223,14 +1268,12 @@ describe("VoiceCalls", () => {
         threadId: GLUT_COORDINATOR,
         text: `Owner replied to ${fromGlut.ref} "GlutWorks: ship the CSV export today?": yes`,
       });
-      yield* postWebhook(h.origin, textFrom(OWNER, `${fromTop.ref}: share it`));
-      assert.strictEqual((yield* Queue.take(h.sent)).threadId, COORDINATOR);
-      // Words that answer no notice are new, and go to the top coordinator to route.
+      yield* postWebhook(h.origin, textFrom(OWNER, `${fromDeep.ref}: share it`));
+      assert.strictEqual((yield* Queue.take(h.sent)).threadId, DEEP_THREAD);
+      // Words that answer no notice are new, and go to the deep thread to work out.
       yield* postWebhook(h.origin, textFrom(OWNER, "What is running in GlutWorks?"));
-      assert.deepInclude(yield* Queue.take(h.sent), {
-        threadId: COORDINATOR,
-        text: "What is running in GlutWorks?",
-      });
+      assert.strictEqual((yield* Queue.take(h.deep)).text, "What is running in GlutWorks?");
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
     }).pipe(Effect.scoped),
   );
 
@@ -1267,6 +1310,45 @@ describe("VoiceCalls", () => {
       assert.include(JSON.stringify((yield* Queue.take(h.toModel)).item), "is now done");
       // A run that changes nothing says nothing.
       yield* h.runEnded(WORKER, RunId.make("worker-run-2"), "completed");
+      yield* h.speakAsModel(toolCall("status", {}));
+      yield* toolResult(h.toModel);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs the lookups of one response together, and carries on once for all of them", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+      const released = yield* Deferred.make<void>();
+      h.world.searchGate = Deferred.await(released);
+
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(toolCall("search_code", { project: "App", query: "export" }));
+      yield* h.speakRaw(toolCall("status", {}));
+      // The quick one answers while the slow one runs, and nothing carries on yet.
+      const first = yield* Queue.take(h.toModel);
+      assert.deepInclude(first.item, { type: "function_call_output", call_id: "call-status" });
+      yield* h.speakRaw(backendResponse("completed"));
+      yield* Deferred.succeed(released, undefined);
+      const second = yield* Queue.take(h.toModel);
+      assert.deepInclude(second.item, {
+        type: "function_call_output",
+        call_id: "call-search_code",
+      });
+      assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+
+      // Outputs that are all in before the response ends wait for its end, then carry on once.
+      h.world.searchGate = Effect.void;
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(toolCall("status", {}));
+      assert.deepInclude((yield* Queue.take(h.toModel)).item, { call_id: "call-status" });
+      yield* h.speakRaw(toolCall("search_code", { project: "App", query: "export" }));
+      assert.deepInclude((yield* Queue.take(h.toModel)).item, { call_id: "call-search_code" });
+      yield* h.speakRaw(backendResponse("completed"));
+      assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+      // A response that only speaks is not answered.
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(backendResponse("completed"));
       yield* h.speakAsModel(toolCall("status", {}));
       yield* toolResult(h.toModel);
     }).pipe(Effect.scoped),
@@ -1367,7 +1449,6 @@ describe("VoiceCalls", () => {
       for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
       assert.include(toolNames(yield* Queue.take(h.toModel)), "read_thread");
       assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.thinking.append");
-      yield* Queue.take(h.toModel);
       assert.include(yield* spokenNote(h.toModel), "they are through");
 
       // A call the server places goes to the owner's own number: no PIN, and the line's tools.

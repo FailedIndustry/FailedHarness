@@ -138,6 +138,7 @@ const ProbeToolkit = Toolkit.make(
   }),
   Tool.make("writes_environment", probe),
   Tool.make("writes_owner_work", probe),
+  Tool.make("passes_on", probe),
 );
 const ran = Effect.succeed({ ran: "ran" });
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
@@ -157,6 +158,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   ),
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
+  passes_on: McpToolAccess.writes(() => ran, { deepThread: "allowed" }),
 };
 const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
 
@@ -197,6 +199,7 @@ export const refusedAtCompileTime = () => {
       starts_threads: unchecked,
       writes_environment: unchecked,
       writes_owner_work: unchecked,
+      passes_on: unchecked,
     }),
   );
 };
@@ -209,11 +212,14 @@ const probeServer = (threads: Layer.Layer<ThreadManagement.ThreadManagementServi
 
 const decodeOutcome = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Union([Schema.Struct({ ran: Schema.String }), Schema.Struct({ code: Schema.String })]),
+    Schema.Union([
+      Schema.Struct({ ran: Schema.String }),
+      Schema.Struct({ code: Schema.String, message: Schema.String }),
+    ]),
   ),
 );
 
-const call = (
+const callOutcome = (
   tool: string,
   scope: McpInvocationContext.McpInvocationScope,
   args: Record<string, unknown> = {},
@@ -223,9 +229,17 @@ const call = (
     Effect.flatMap(({ content }) =>
       decodeOutcome(content.map((part) => (part.type === "text" ? part.text : "")).join("")),
     ),
-    Effect.map((outcome) => ("code" in outcome ? outcome.code : outcome.ran)),
     Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
+  );
+
+const call = (
+  tool: string,
+  scope: McpInvocationContext.McpInvocationScope,
+  args: Record<string, unknown> = {},
+) =>
+  callOutcome(tool, scope, args).pipe(
+    Effect.map((outcome) => ("code" in outcome ? outcome.code : outcome.ran)),
   );
 
 const supervised = threadCaller(supervisedThreadId);
@@ -388,21 +402,55 @@ it.effect("refuses a change when the calling thread cannot be read", () =>
   ),
 );
 
+const deepThreadShells = probeServer(
+  Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (threadId) =>
+      Effect.succeed({ ...liveThreadShell(threadId), quickAnswers: true }),
+  }),
+);
+
 it.effect.each([
   ["reads", "ran"],
   ["reads_as_caller", "ran"],
+  ["passes_on", "ran"],
   ["writes", "capability_denied"],
   ["acts_as_caller", "capability_denied"],
   ["writes_threads", "capability_denied"],
   ["starts_threads", "capability_denied"],
-] as const)("lets the quick answers thread read but not change: %s", ([tool, expected]) =>
-  call(tool, fullAccess).pipe(
+  ["writes_owner_work", "capability_denied"],
+] as const)(
+  "lets the deep thread read and pass work on, but not change things: %s",
+  ([tool, expected]) =>
+    call(tool, fullAccess).pipe(
+      Effect.map((outcome) => expect(outcome).toBe(expected)),
+      Effect.provide(deepThreadShells),
+    ),
+);
+
+it.effect("tells the deep thread to hand a change to the project's coordinator", () =>
+  callOutcome("writes", fullAccess).pipe(
+    Effect.map((outcome) =>
+      expect(outcome).toEqual({
+        code: "capability_denied",
+        message:
+          "The deep thread does not change things itself. Hand this to the project's coordinator with message_coordinator.",
+      }),
+    ),
+    Effect.provide(deepThreadShells),
+  ),
+);
+
+it.effect.each([
+  [supervised, "ran"],
+  [ended, "parent_not_active"],
+  [readOnlyClient, "capability_denied"],
+] as const)("passes work on for an ordinary caller as any write: %o", ([scope, expected]) =>
+  call("passes_on", scope).pipe(
     Effect.map((outcome) => expect(outcome).toBe(expected)),
     Effect.provide(
       probeServer(
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: (threadId) =>
-            Effect.succeed({ ...liveThreadShell(threadId), quickAnswers: true }),
+          getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
         }),
       ),
     ),

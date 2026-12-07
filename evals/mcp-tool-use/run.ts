@@ -53,7 +53,7 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import {
-  coordinatorInstructions,
+  COORDINATOR_INSTRUCTIONS,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
   QUICK_ANSWERS_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -363,9 +363,9 @@ export const McpToolUseCase = Schema.Struct({
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
-    /** The thread is a project's coordinator or the top one, so T3's text tells it how to coordinate. */
-    coordinator: Schema.optional(Schema.Literals(["project", "top"])),
-    /** The thread answers the owner's quick questions on a call, so T3's text keeps it brief and read-only. */
+    /** The thread is a project's coordinator, so T3's text tells it how to coordinate. */
+    coordinator: Schema.optional(Schema.Literal("project")),
+    /** The thread is the deep thread over every project, so T3's text says how it reads and hands work on. */
     quickAnswers: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
@@ -618,8 +618,8 @@ const visibleT3Tools = (options: {
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
-/** The coordinators, and the thread that answers quick questions on a call, each get their own text. */
-type ThreadRole = "project" | "top" | "quick-answers";
+/** A project's coordinator, and the deep thread over every project, each get their own text. */
+type ThreadRole = "project" | "quick-answers";
 
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
@@ -755,7 +755,7 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: Contracts.AgentFeedbackMode;
-    /** A project's coordinator or the top one: T3's text says how to coordinate. */
+    /** A project's coordinator or the deep thread: T3's text says how it works. */
     readonly coordinator?: ThreadRole | undefined;
     readonly arm?: Arm;
   },
@@ -864,7 +864,7 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: Contracts.AgentFeedbackMode;
-    /** A project's coordinator or the top one: T3's text says how to coordinate. */
+    /** A project's coordinator or the deep thread: T3's text says how it works. */
     readonly coordinator?: ThreadRole | undefined;
     readonly arm?: Arm;
   },
@@ -913,7 +913,7 @@ const buildCodexBase = (
       ? {}
       : options.coordinator === "quick-answers"
         ? { t3_code_quick_answers: { value: QUICK_ANSWERS_INSTRUCTIONS } }
-        : { t3_code_coordinator: { value: coordinatorInstructions(options.coordinator) } };
+        : { t3_code_coordinator: { value: COORDINATOR_INSTRUCTIONS } };
   input.push(
     ...Object.entries({ ...context, ...coordinatorContext }).map(([key, entry]) =>
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
