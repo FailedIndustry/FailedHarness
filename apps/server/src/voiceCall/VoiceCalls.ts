@@ -1156,6 +1156,7 @@ const make = Effect.gen(function* () {
           // The backend model gets the line's tools only now; the server refuses them until then.
           yield* toModel(Live.backendUpdate(LINE_BACKEND));
           yield* followRunning;
+          yield* Effect.forkDetach(quick.warm);
           return { ok: true, next: "Tell the owner they are through and ask what they need." };
         }
         // The backend model has to call this each time, so a caller who said no digits yet has

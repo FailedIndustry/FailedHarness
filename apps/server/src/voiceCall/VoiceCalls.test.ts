@@ -395,6 +395,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     Layer.mock(QuickAnswers.QuickAnswers)({
       start: () => Effect.void,
       ask: (question) => Queue.offer(asked, question).pipe(Effect.map(() => world.quick)),
+      warm: Effect.void,
     }),
     Layer.mock(CallLookups.CallLookups)({
       searchCode: ({ project, query }) =>
