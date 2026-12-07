@@ -151,6 +151,14 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_t3_thread_list?"),
         request("Run mcp_t3-code_tool_search?"),
         request("Run mcp_t3-code_tool_call?", { name: "preview_status", arguments: {} }),
+        // A tool the UI has no label for is still T3's: its server authorizes the call.
+        request("Run mcp_t3-code_read_review_queue?"),
+        request("Run mcp_t3-code_tool_call?", { name: "read_review_queue", arguments: {} }),
+        request("MCP Tool tool_call", {
+          ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: { name: "read_review_queue", arguments: {} },
+        }),
         request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
@@ -176,12 +184,6 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_tool_call?"),
         request("Run mcp_t3-code_tool_call?", { name: "tool_call", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "tool_search", arguments: {} }),
-        request("Run mcp_t3-code_tool_call?", { name: "unknown_tool", arguments: {} }),
-        request("MCP Tool tool_call", {
-          ServerName: "t3-code",
-          ToolName: "tool_call",
-          Arguments: { name: "unknown_tool", arguments: {} },
-        }),
         request("Run mcp_github_create_issue"),
         request("MCP Tool preview_status", { ServerName: "other", ToolName: "preview_status" }),
         request("MCP Tool tool_call", { ServerName: "other", ToolName: "tool_call" }),

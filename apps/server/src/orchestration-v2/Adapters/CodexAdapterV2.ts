@@ -176,7 +176,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   buildWorkspaceInstructions,
-  coordinatorInstructions,
+  COORDINATOR_INSTRUCTIONS,
   QUICK_ANSWERS_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 
@@ -1010,7 +1010,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
         : {
             t3_code_coordinator: {
               kind: "application" as const,
-              value: coordinatorInstructions(input.runtimePolicy.coordinator),
+              value: COORDINATOR_INSTRUCTIONS,
             },
           };
     const quickAnswersContext =

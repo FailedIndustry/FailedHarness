@@ -60,8 +60,9 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as VoiceCallHttp from "./voiceCall/http.ts";
+import * as CallLookups from "./voiceCall/CallLookups.ts";
 import * as QuickAnswers from "./voiceCall/QuickAnswers.ts";
-import * as VoiceCallRealtime from "./voiceCall/realtime.ts";
+import * as VoiceCallLive from "./voiceCall/live.ts";
 import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -1010,8 +1011,15 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(
     VoiceCalls.layer.pipe(
-      Layer.provide(VoiceCallRealtime.layer),
-      Layer.provide(QuickAnswers.layer),
+      Layer.provide(VoiceCallLive.layer),
+      // Also handed out: a message to no project's coordinator goes to the deep thread.
+      Layer.provideMerge(QuickAnswers.layer),
+      // The same pull request and issue instances as above, by layer memoization.
+      Layer.provide(
+        CallLookups.layer.pipe(
+          Layer.provide(Layer.merge(layerPullRequestService, layerIssueService)),
+        ),
+      ),
       Layer.provide(SecretResolver.layer),
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(

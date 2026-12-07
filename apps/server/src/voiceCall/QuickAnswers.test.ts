@@ -8,6 +8,8 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  type RuntimeMode,
+  RuntimeRequestId,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
@@ -39,6 +41,9 @@ const DEFAULT_MODEL: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
   model: "claude-fable-5-2",
 };
+const INVOICES = ThreadId.make("thread-invoices");
+const APP = ProjectId.make("project-app");
+const APP_COORDINATOR = ThreadId.make("thread-app-coordinator");
 const ANSWER = "Invoice export is running its tests; nothing needs you.";
 
 /** Antigravity as a live session reports it: its thinking option under the other id. */
@@ -62,6 +67,7 @@ const antigravity = {
             role: "reasoning",
             options: [
               { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
               { id: "high", label: "High" },
             ],
           },
@@ -73,7 +79,10 @@ const antigravity = {
 
 interface World {
   providers: ReadonlyArray<ServerProvider>;
-  readonly shells: Map<ThreadId, { readonly modelSelection: ModelSelection }>;
+  readonly shells: Map<
+    ThreadId,
+    { readonly modelSelection: ModelSelection; readonly runtimeMode: RuntimeMode }
+  >;
   /** Each run's status and the order it was asked in. */
   readonly runs: Map<
     RunId,
@@ -81,6 +90,8 @@ interface World {
   >;
   /** What the quick thread has said in its latest run. */
   said: ReadonlyArray<string>;
+  /** The requests and tool calls of the quick thread's latest run. */
+  turnItems: ReadonlyArray<{ readonly type: string; readonly status: string }>;
   readonly missing: Set<string>;
 }
 
@@ -91,11 +102,14 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
   >();
   const dispatched = yield* Queue.unbounded<OrchestrationV2ServerCommand>();
   const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  /** Offered each time a run's requests and tool calls are read. */
+  const checks = yield* Queue.unbounded<ThreadId>();
   const world: World = {
     providers: [antigravity],
     shells: new Map(),
     runs: new Map(),
     said: [],
+    turnItems: [],
     missing: new Set(),
   };
   const latestOf = (threadId: ThreadId) =>
@@ -116,8 +130,13 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       getThreadRecords: (threadId, _fields, filter) =>
         Effect.sync(() => {
           if (filter?.messageRunIds !== undefined)
-            return { messages: world.said.map((text) => ({ text })) } as never;
-          if (filter?.turnItemTypes !== undefined) return { turnItems: [] } as never;
+            return {
+              messages: (threadId === INVOICES
+                ? ["Reading the schema.", "Running the\nexport tests now."]
+                : world.said
+              ).map((text) => ({ text })),
+            } as never;
+          if (filter?.turnItemTypes !== undefined) return { turnItems: world.turnItems } as never;
           if (filter?.runIds !== undefined)
             return {
               runs: filter.runIds.flatMap((id) => {
@@ -127,13 +146,28 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
             } as never;
           const latest = latestOf(threadId);
           return { runs: latest === undefined ? [] : [latest], runtimeRequests: [] } as never;
-        }),
+        }).pipe(
+          Effect.tap(() =>
+            filter?.turnItemTypes === undefined ? Effect.void : Queue.offer(checks, threadId),
+          ),
+        ),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       listProjectThreads: () => Effect.succeed([]),
       getThreadShell: (threadId) =>
         Effect.sync(() => {
-          const shell = world.shells.get(threadId);
+          if (threadId === APP_COORDINATOR)
+            return {
+              id: threadId,
+              projectId: APP,
+              title: "Coordinator",
+              coordinator: true,
+            } as never;
+          const shell =
+            world.shells.get(threadId) ??
+            (threadId === INVOICES
+              ? { modelSelection: DEFAULT_MODEL, runtimeMode: "full-access" as const }
+              : undefined);
           return (
             shell === undefined
               ? null
@@ -141,9 +175,12 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
                   id: threadId,
                   projectId: SCRATCH,
                   worktreePath: null,
+                  branch: threadId === INVOICES ? "t3/invoice-export" : null,
                   archivedAt: null,
                   settledOverride: null,
                   modelSelection: shell.modelSelection,
+                  runtimeMode: shell.runtimeMode,
+                  latestRunId: threadId === INVOICES ? RunId.make("run-invoices") : null,
                 }
           ) as never;
         }),
@@ -165,13 +202,21 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       launch: (input) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(`quick-${world.shells.size + 1}`);
-          world.shells.set(threadId, { modelSelection: input.modelSelection });
+          world.shells.set(threadId, {
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+          });
           yield* Queue.offer(launches, input);
           return { threadId } as never;
         }),
     }),
     Layer.mock(ProjectService.ProjectService)({
-      getById: (id) => Effect.succeedSome({ id, workspaceRoot: SCRATCH_ROOT } as never),
+      getById: (id) =>
+        Effect.succeedSome(
+          (id === APP
+            ? { id, title: "App", workspaceRoot: "/home/user/projects/app" }
+            : { id, workspaceRoot: SCRATCH_ROOT }) as never,
+        ),
     }),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
       ensureScratchProject: Effect.succeed({ projectId: SCRATCH }),
@@ -181,12 +226,12 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       status: Effect.succeed({
         projects: [
           {
-            projectId: ProjectId.make("project-app"),
+            projectId: APP,
             project: "App",
             coordinatorThreadId: null,
             threads: [
               {
-                threadId: ThreadId.make("thread-invoices"),
+                threadId: INVOICES,
                 title: "Invoice export",
                 state: "working",
               },
@@ -223,11 +268,19 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
         payload: { id: input.runId, status: input.status },
       } as never);
     });
-  return { quick, world, launches, sent, dispatched, runEnded };
+  const requested = (threadId: ThreadId, kind: "command" | "user_input") =>
+    Queue.offer(events, {
+      id: `event-request-${kind}`,
+      threadId,
+      occurredAt: DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"),
+      type: "runtime-request.updated",
+      payload: { id: RuntimeRequestId.make(`request-${kind}`), kind, status: "pending" },
+    } as never);
+  return { quick, world, launches, sent, dispatched, runEnded, requested, checks };
 });
 
 describe("QuickAnswers", () => {
-  it.effect("asks the quick model in a read-only thread and returns its answer", () =>
+  it.effect("asks the quick model in a thread that reads unasked and returns its answer", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       h.world.said = [ANSWER];
@@ -236,17 +289,24 @@ describe("QuickAnswers", () => {
       const launched = yield* Queue.take(h.launches);
       assert.deepInclude(launched, {
         projectId: SCRATCH,
-        runtimeMode: "approval-required",
+        title: "Deep thread",
+        runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         quickAnswers: true,
       });
       // The setting's thinking option reaches the session under the id this model reports.
       assert.deepStrictEqual(launched.modelSelection, {
         ...DEFAULT_QUICK_MODEL_SELECTION,
-        options: [{ id: "thought_level", value: "low" }],
+        options: [{ id: "thought_level", value: "medium" }],
       });
       const question = yield* Queue.take(h.sent);
-      assert.include(question.text, "App: Invoice export (working)");
+      // Ids and each thread's latest words, so a closer look is one read and most need none.
+      assert.include(question.text, "not listed: settled threads, coordinators and this thread");
+      assert.include(question.text, "- App (projectId project-app): 1 shown");
+      assert.include(
+        question.text,
+        "  - Invoice export (working, threadId thread-invoices, branch t3/invoice-export). It last said: Running the export tests now.",
+      );
       assert.isTrue(question.text.endsWith("The owner asks: What is Invoice export doing?"));
 
       yield* h.runEnded({ runId: question.runId, status: "completed" });
@@ -288,6 +348,145 @@ describe("QuickAnswers", () => {
   );
 
   it.effect(
+    "runs in the agent's Auto mode where it offers one, replacing a thread opened without",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness();
+        h.world.said = [ANSWER];
+        const first = yield* Effect.forkChild(h.quick.ask("What is running?"));
+        assert.strictEqual((yield* Queue.take(h.launches)).runtimeMode, "auto-accept-edits");
+        const firstQuestion = yield* Queue.take(h.sent);
+        yield* h.runEnded({ runId: firstQuestion.runId, status: "completed" });
+        yield* Fiber.join(first);
+
+        // Antigravity reports Auto only once a session has advertised it.
+        h.world.providers = [
+          { ...antigravity, supportedRuntimeModes: ["approval-required", "auto"] },
+        ];
+        const second = yield* Effect.forkChild(h.quick.ask("And now?"));
+        assert.strictEqual((yield* Queue.take(h.launches)).runtimeMode, "auto");
+        const secondQuestion = yield* Queue.take(h.sent);
+        assert.notStrictEqual(secondQuestion.threadId, firstQuestion.threadId);
+        yield* h.runEnded({ runId: secondQuestion.runId, status: "completed" });
+        yield* Fiber.join(second);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("warms the thread before the first question, which then cuts the warm-up short", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      yield* h.quick.warm;
+      yield* Queue.take(h.launches);
+      const warmUp = yield* Queue.take(h.sent);
+      assert.include(warmUp.text, "reply with only: Ready.");
+      assert.strictEqual(warmUp.mode, "queue");
+      // A second call's warm-up leaves a busy thread alone.
+      yield* h.quick.warm;
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+
+      const asking = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      const question = yield* Queue.take(h.sent);
+      assert.strictEqual(question.threadId, warmUp.threadId);
+      assert.strictEqual(question.mode, "restart");
+      h.world.runs.get(warmUp.runId)!.status = "interrupted";
+      yield* h.runEnded({ runId: question.runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(asking), { status: "answered", answer: ANSWER });
+
+      // Once the warm-up is over, questions queue as usual.
+      const next = yield* Effect.forkChild(h.quick.ask("And now?"));
+      const nextQuestion = yield* Queue.take(h.sent);
+      assert.strictEqual(nextQuestion.mode, "queue");
+      yield* h.runEnded({ runId: nextQuestion.runId, status: "completed" });
+      yield* Fiber.join(next);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("declines what the quick thread asks to do, so no answer waits on an approval", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      const asking = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      const question = yield* Queue.take(h.sent);
+
+      yield* h.requested(question.threadId, "command");
+      assert.deepInclude(yield* Queue.take(h.dispatched), {
+        type: "runtime-request.respond",
+        threadId: question.threadId,
+        requestId: RuntimeRequestId.make("request-command"),
+        decision: "decline",
+      });
+      yield* h.requested(question.threadId, "user_input");
+      assert.deepInclude(yield* Queue.take(h.dispatched), {
+        type: "thread.user-input.dismiss",
+        threadId: question.threadId,
+        requestId: RuntimeRequestId.make("request-user_input"),
+      });
+      // Another thread's requests are its owner's to answer.
+      yield* h.requested(INVOICES, "command");
+
+      yield* h.runEnded({ runId: question.runId, status: "completed" });
+      yield* Fiber.join(asking);
+      assert.strictEqual(yield* Queue.size(h.dispatched), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("tells the owner once when the warm-up's read had to ask for approval", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      h.world.said = [ANSWER];
+      yield* h.quick.warm;
+      const warmUp = yield* Queue.take(h.sent);
+      assert.include(warmUp.text, "t3_project_list");
+      h.world.turnItems = [
+        { type: "dynamic_tool", status: "failed" },
+        { type: "approval_request", status: "waiting" },
+      ];
+      yield* h.runEnded({ runId: warmUp.runId, status: "completed" });
+      yield* Queue.take(h.checks);
+      h.world.turnItems = [];
+
+      const first = yield* Effect.forkChild(h.quick.ask("What is running?"));
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      const told = yield* Fiber.join(first);
+      assert.strictEqual(told.status, "answered");
+      if (told.status !== "answered") return;
+      assert.include(told.note, "failed its check when the call began");
+      assert.include(told.note, "nobody can approve on a call");
+
+      const second = yield* Effect.forkChild(h.quick.ask("And now?"));
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(second), { status: "answered", answer: ANSWER });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("asks once more when a run ends without a word, and fails if that does too", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      // Antigravity ends the turn silently when a request is declined.
+      const asking = yield* Effect.forkChild(h.quick.ask("Is the queue clear?"));
+      const question = yield* Queue.take(h.sent);
+      yield* h.runEnded({ runId: question.runId, status: "completed" });
+      const nudge = yield* Queue.take(h.sent);
+      assert.strictEqual(nudge.threadId, question.threadId);
+      assert.include(nudge.text, "without calling tools");
+      h.world.said = [ANSWER];
+      yield* h.runEnded({ runId: nudge.runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(asking), { status: "answered", answer: ANSWER });
+
+      h.world.said = [];
+      const again = yield* Effect.forkChild(h.quick.ask("And the checks?"));
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      yield* h.runEnded({ runId: (yield* Queue.take(h.sent)).runId, status: "completed" });
+      assert.deepStrictEqual(yield* Fiber.join(again), {
+        status: "failed",
+        error: "It ended without an answer.",
+      });
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
     "past the wait, says it is still working with what it has, and hands over the rest",
     () =>
       Effect.gen(function* () {
@@ -309,6 +508,50 @@ describe("QuickAnswers", () => {
           answer: "A date column was parsed as text.",
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("passes the owner's words on after the status brief, and replies on the run", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const sent = yield* h.quick.message({ text: "Tell App to add a CSV export.", id: "text-1" });
+      yield* Queue.take(h.launches);
+      const message = yield* Queue.take(h.sent);
+      assert.include(message.text, "- App (projectId project-app): 1 shown");
+      assert.isTrue(message.text.endsWith("\n\nThe owner says: Tell App to add a CSV export."));
+      assert.strictEqual(message.messageId, "text-1");
+      assert.notProperty(message, "senderThreadId");
+      assert.deepStrictEqual(sent, {
+        threadId: message.threadId,
+        runId: message.runId,
+        delivery: "queued",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("names a project coordinator asking up, and refuses the thread messaging itself", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const sent = yield* h.quick.message({
+        text: "Should App and Docs share the auth library?",
+        senderThreadId: APP_COORDINATOR,
+      });
+      const message = yield* Queue.take(h.sent);
+      assert.strictEqual(message.senderThreadId, APP_COORDINATOR);
+      assert.isTrue(
+        message.text.endsWith(
+          `\n\nFrom the coordinator of "App" (threadId ${APP_COORDINATOR}):\nShould App and Docs share the auth library?`,
+        ),
+      );
+
+      const refused = yield* Effect.flip(
+        h.quick.message({ text: "Hello me", senderThreadId: sent.threadId }),
+      );
+      assert.strictEqual(
+        refused.reason,
+        "That is you. Name the project whose coordinator this is for.",
+      );
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+    }).pipe(Effect.scoped),
   );
 
   it.effect(

@@ -19,6 +19,6 @@ export const layer = McpToolAccess.toLayer(OwnerToolkit, {
             new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
         ),
       ),
-    { what: "reach this environment's owner" },
+    { what: "reach this environment's owner", deepThread: "allowed" },
   ),
 });

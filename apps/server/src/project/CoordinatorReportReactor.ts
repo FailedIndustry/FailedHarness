@@ -22,8 +22,7 @@ import { forkParked } from "../serverActivation.ts";
 /**
  * Wakes a coordinator when a turn it asked for ends or stops for the owner, so it can tell the
  * owner without being asked. Only turns the coordinator's own message started report, whether in
- * a thread or in another coordinator: a project coordinator it messaged, or the top coordinator it
- * asked up.
+ * a thread, in a project coordinator it messaged, or in the deep thread it asked up.
  */
 export class CoordinatorReportReactor extends Context.Service<
   CoordinatorReportReactor,
@@ -163,7 +162,7 @@ const make = Effect.gen(function* () {
         `You said: "${clip(sent, SENT_CHARS)}"`,
         ...(exchange.question === null ? [] : [`It asked: ${exchange.question}`]),
         answer,
-        "Check it is on track; steer, answer or stop it if not. Escalate only what is the owner's to decide or urgent, as your instructions say.",
+        "Check it is on track; steer, answer or stop it if not. If this ends work the owner asked for, tell them with notify_owner, as your instructions say.",
       ].join("\n"),
       outcome: failed ? "failed" : "completed",
       summary: `"${thread.title}" ${failed ? "failed" : "finished"}`,

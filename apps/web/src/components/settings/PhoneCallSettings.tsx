@@ -30,7 +30,7 @@ import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 
-// OpenAI Realtime's built-in voices; names are the API's own, so they stay untranslated.
+// GPT-Live's built-in voices; names are the API's own, so they stay untranslated.
 const VOICES = [
   "marin",
   "cedar",
@@ -122,7 +122,7 @@ function PhoneCallSection({
         serverScoped
         title={gt("Phone calls")}
         description={gt(
-          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. On a call, the quick answers model answers questions; work you hand over goes to the top coordinator over every project, unless you name one. Calls are answered on {environment}, with OpenAI Realtime as the voice.",
+          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. On a call, questions are answered in seconds. Deeper ones, and requests that name no project, go to the deep thread; work for a named project goes to that project's coordinator. Calls are answered on {environment}, with OpenAI GPT-Live as the voice.",
           { environment: label },
         )}
         control={
@@ -235,7 +235,7 @@ function PhoneCallSection({
             serverScoped
             title={gt("OpenAI API key")}
             description={gt(
-              "OpenAI Realtime hears the call and speaks for the coordinator. The same key cloud transcription uses.",
+              "OpenAI GPT-Live hears the call and speaks for the coordinator. The same key cloud transcription uses.",
             )}
             control={
               <SecretInput
