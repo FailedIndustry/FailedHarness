@@ -224,7 +224,7 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
     }),
   );
 
-  it.effect("marks only coordinators, the No project's as the top one", () =>
+  it.effect("marks only project coordinators, not one left in the No project", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;
       const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
@@ -234,10 +234,10 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
           .coordinator,
         "project",
       );
-      const top = { ...thread, projectId: scratchProjectId, coordinator: true };
-      assert.strictEqual(
-        (yield* policy.resolve({ thread: top, modelSelection })).coordinator,
-        "top",
+      const leftover = { ...thread, projectId: scratchProjectId, coordinator: true };
+      assert.notProperty(
+        yield* policy.resolve({ thread: leftover, modelSelection }),
+        "coordinator",
       );
       assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "coordinator");
     }),

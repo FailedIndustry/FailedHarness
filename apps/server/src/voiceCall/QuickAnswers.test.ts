@@ -42,6 +42,8 @@ const DEFAULT_MODEL: ModelSelection = {
   model: "claude-fable-5-2",
 };
 const INVOICES = ThreadId.make("thread-invoices");
+const APP = ProjectId.make("project-app");
+const APP_COORDINATOR = ThreadId.make("thread-app-coordinator");
 const ANSWER = "Invoice export is running its tests; nothing needs you.";
 
 /** Antigravity as a live session reports it: its thinking option under the other id. */
@@ -65,6 +67,7 @@ const antigravity = {
             role: "reasoning",
             options: [
               { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
               { id: "high", label: "High" },
             ],
           },
@@ -153,6 +156,13 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       listProjectThreads: () => Effect.succeed([]),
       getThreadShell: (threadId) =>
         Effect.sync(() => {
+          if (threadId === APP_COORDINATOR)
+            return {
+              id: threadId,
+              projectId: APP,
+              title: "Coordinator",
+              coordinator: true,
+            } as never;
           const shell =
             world.shells.get(threadId) ??
             (threadId === INVOICES
@@ -201,7 +211,12 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
         }),
     }),
     Layer.mock(ProjectService.ProjectService)({
-      getById: (id) => Effect.succeedSome({ id, workspaceRoot: SCRATCH_ROOT } as never),
+      getById: (id) =>
+        Effect.succeedSome(
+          (id === APP
+            ? { id, title: "App", workspaceRoot: "/home/user/projects/app" }
+            : { id, workspaceRoot: SCRATCH_ROOT }) as never,
+        ),
     }),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
       ensureScratchProject: Effect.succeed({ projectId: SCRATCH }),
@@ -211,7 +226,7 @@ const harness = Effect.fn("test.quickAnswers.harness")(function* () {
       status: Effect.succeed({
         projects: [
           {
-            projectId: ProjectId.make("project-app"),
+            projectId: APP,
             project: "App",
             coordinatorThreadId: null,
             threads: [
@@ -274,6 +289,7 @@ describe("QuickAnswers", () => {
       const launched = yield* Queue.take(h.launches);
       assert.deepInclude(launched, {
         projectId: SCRATCH,
+        title: "Deep thread",
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         quickAnswers: true,
@@ -281,11 +297,11 @@ describe("QuickAnswers", () => {
       // The setting's thinking option reaches the session under the id this model reports.
       assert.deepStrictEqual(launched.modelSelection, {
         ...DEFAULT_QUICK_MODEL_SELECTION,
-        options: [{ id: "thought_level", value: "low" }],
+        options: [{ id: "thought_level", value: "medium" }],
       });
       const question = yield* Queue.take(h.sent);
       // Ids and each thread's latest words, so a closer look is one read and most need none.
-      assert.include(question.text, "not listed: settled threads, coordinators and this quick");
+      assert.include(question.text, "not listed: settled threads, coordinators and this thread");
       assert.include(question.text, "- App (projectId project-app): 1 shown");
       assert.include(
         question.text,
@@ -492,6 +508,50 @@ describe("QuickAnswers", () => {
           answer: "A date column was parsed as text.",
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("passes the owner's words on after the status brief, and replies on the run", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const sent = yield* h.quick.message({ text: "Tell App to add a CSV export.", id: "text-1" });
+      yield* Queue.take(h.launches);
+      const message = yield* Queue.take(h.sent);
+      assert.include(message.text, "- App (projectId project-app): 1 shown");
+      assert.isTrue(message.text.endsWith("\n\nThe owner says: Tell App to add a CSV export."));
+      assert.strictEqual(message.messageId, "text-1");
+      assert.notProperty(message, "senderThreadId");
+      assert.deepStrictEqual(sent, {
+        threadId: message.threadId,
+        runId: message.runId,
+        delivery: "queued",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("names a project coordinator asking up, and refuses the thread messaging itself", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      const sent = yield* h.quick.message({
+        text: "Should App and Docs share the auth library?",
+        senderThreadId: APP_COORDINATOR,
+      });
+      const message = yield* Queue.take(h.sent);
+      assert.strictEqual(message.senderThreadId, APP_COORDINATOR);
+      assert.isTrue(
+        message.text.endsWith(
+          `\n\nFrom the coordinator of "App" (threadId ${APP_COORDINATOR}):\nShould App and Docs share the auth library?`,
+        ),
+      );
+
+      const refused = yield* Effect.flip(
+        h.quick.message({ text: "Hello me", senderThreadId: sent.threadId }),
+      );
+      assert.strictEqual(
+        refused.reason,
+        "That is you. Name the project whose coordinator this is for.",
+      );
+      assert.strictEqual(yield* Queue.size(h.sent), 0);
+    }).pipe(Effect.scoped),
   );
 
   it.effect(

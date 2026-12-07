@@ -1424,7 +1424,7 @@ const voiceCallSecret = SettingsSecretValue.pipe(Schema.withDecodingDefault(Effe
 export const DEFAULT_QUICK_MODEL_SELECTION: ModelSelection = {
   instanceId: ProviderInstanceId.make("antigravity"),
   model: "gemini-4-neon",
-  options: [{ id: "thinking_level", value: "low" }],
+  options: [{ id: "thinking_level", value: "medium" }],
 };
 
 /** Talking to the coordinators over a Telnyx phone number. */
@@ -1451,7 +1451,7 @@ export const VoiceCallSettings = Schema.Struct({
   publicUrl: voiceCallText,
   /** The OpenAI GPT-Live voice calls are answered in. */
   voice: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("marin"))),
-  /** The fast model that answers questions asked on a call, in one warm thread. */
+  /** The model of the deep thread, which researches what a call cannot settle in seconds. */
   quickModelSelection: ModelSelection.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_QUICK_MODEL_SELECTION)),
   ),

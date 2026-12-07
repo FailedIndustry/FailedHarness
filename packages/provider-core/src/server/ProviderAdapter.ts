@@ -75,7 +75,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
   /** A coordinator thread, of one project or of all of them; its instructions say how to coordinate. */
-  coordinator: Schema.optional(Schema.Literals(["project", "top"])),
+  coordinator: Schema.optional(Schema.Literal("project")),
   /** The read-only thread that answers quick questions on a call; its instructions keep it brief. */
   quickAnswers: Schema.optional(Schema.Boolean),
 });

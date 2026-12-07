@@ -22,8 +22,7 @@ import { forkParked } from "../serverActivation.ts";
 /**
  * Wakes a coordinator when a turn it asked for ends or stops for the owner, so it can tell the
  * owner without being asked. Only turns the coordinator's own message started report, whether in
- * a thread or in another coordinator: a project coordinator it messaged, or the top coordinator it
- * asked up.
+ * a thread, in a project coordinator it messaged, or in the deep thread it asked up.
  */
 export class CoordinatorReportReactor extends Context.Service<
   CoordinatorReportReactor,

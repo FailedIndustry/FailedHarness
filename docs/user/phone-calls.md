@@ -2,9 +2,9 @@
 
 Talk to your [coordinators](./thread-sidebar.md#hand-work-to-the-project-coordinator) by phone: call or text a number to ask where things stand across every project or to hand over work, and hear from them when they need you. Calls work anywhere a phone call does, including CarPlay and Android Auto.
 
-The voice always knows what is running, so it answers that itself. Other questions go to a small model behind it, which looks through your threads, pull requests, issues, code and the web and answers in a few seconds. What needs more digging goes to **deeper research**, and the answer comes back on the same call. Work you hand over goes to the **top coordinator**, which oversees every project and passes each request to the right project's coordinator. Name a project ("tell GlutWorks to …") and it goes straight to that project's coordinator.
+The voice always knows what is running, so it answers that itself. Other questions go to a small model behind it, which looks through your threads, pull requests, issues, code and the web and answers in a few seconds. What needs more goes to the **deep thread**, a thread that sees every project and takes its time: it researches, and the answer comes back on the same call or as a text. Work for a project goes to that project's coordinator, so name one ("tell GlutWorks to …"). A request that names no project goes to the deep thread, which works out which project it belongs to and hands it over.
 
-The call is answered by [OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live), a voice model that listens while it speaks and only passes things along. A small OpenAI model behind it, not the voice, looks things up and acts on what you say. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI's models hear the call and see what you ask; OpenAI's web search sees what is searched for; the deeper research model sees the questions sent to it; the coordinator's model sees what is handed to it.
+The call is answered by [OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live), a voice model that listens while it speaks and only passes things along. A small OpenAI model behind it, not the voice, looks things up and acts on what you say. [Telnyx](https://telnyx.com) carries the calls and texts. OpenAI's models hear the call and see what you ask; OpenAI's web search sees what is searched for; the deep thread's model sees the questions sent to it; the coordinator's model sees what is handed to it.
 
 ## Set up
 
@@ -19,8 +19,8 @@ The call is answered by [OpenAI GPT-Live](https://developers.openai.com/api/docs
 
 Call your Telnyx number and say your PIN (or key it in, then **#**). You first hear where things stand: what waits for you, what failed, what finished and what is still working. Then just talk:
 
-- Ask anything: what is running, how one thread is doing, what a file, pull request or issue says, or something from the web. You hear the answer in a few seconds, or that it doesn't know. A question that needs more digging starts deeper research: the call carries on, and you hear the answer when it is ready.
-- Hand over new work. Without a project it goes to the top coordinator; with one, to that project's coordinator. You hear the answer on the same call when it is ready, along with what it answers. If it fails, you hear why.
+- Ask anything: what is running, how one thread is doing, what a file, pull request or issue says, or something from the web. You hear the answer in a few seconds, or that it doesn't know. A question that needs more digging goes to the deep thread: the call carries on, and you hear the answer when it is ready.
+- Hand over new work. Name a project and it goes to that project's coordinator; without one, the deep thread works out which project it belongs to and hands it over. You hear the answer on the same call when it is ready, along with what it answers. If it fails, you hear why.
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
 
@@ -30,11 +30,11 @@ Say you're done, or just hang up.
 
 ## Text in
 
-Text your Telnyx number. Your text goes to the top coordinator as if you had said it, and its reply comes back as a text. Texts from any other number are ignored.
+Text your Telnyx number. Your text goes to the deep thread as if you had said it, and its reply comes back as a text. Name a project and the work goes to that project's coordinator. Texts from any other number are ignored.
 
 ## Hear from the coordinators
 
-When a thread a coordinator started finishes, fails or needs you, its coordinator looks first. It answers what it can and keeps threads on track. Questions that span projects, and decisions it thinks are yours, go up to the top coordinator, which answers them or asks you. Anything urgent reaches you straight away, from whichever coordinator sees it:
+When a thread a coordinator started finishes, fails or needs you, its coordinator looks first. It answers what it can and keeps threads on track. Questions that span projects go to the deep thread, which answers them, and decisions it thinks are yours come to you. Anything urgent reaches you straight away, from whichever coordinator sees it:
 
 - **Urgent** news is a call. If you don't answer, it arrives as a text instead. If the voicemail check hears a machine, the text is sent too and the call stays up, because that check sometimes takes a person for a machine.
 - **Normal** news is a text. That includes a thread finishing work you asked for, or failing at it.
@@ -51,6 +51,5 @@ If you are already on a call, it waits its turn there. Each notice starts with a
 - The OpenAI key is the same one **Transcribe with → OpenAI** uses, so you enter it once.
 - OpenAI bills GPT-Live by the minute of the call, plus the tokens and web searches of the small model behind it, on top of Telnyx's per-minute and per-text rates. Telnyx also charges for the voicemail check on urgent calls.
 - GPT-Live needs a paid OpenAI API account; the Free tier can't use it.
-- Notice codes are kept while the host runs. After a restart, a reply to an older notice reaches the top coordinator as a plain text.
-- Deeper research runs on **Settings → Voice → Quick answers model**, Gemini 4 Neon on Antigravity at low thinking by default, in one thread under **No project** that is reused from question to question. It starts up when your PIN is accepted and makes one test read; if that read fails, the first answer on the call says so. It reads threads, pull requests, checks, issues and files without asking, and can't change anything: what it would need approval for is declined at once, so an answer never waits on you. Where the agent has an Auto mode, as Antigravity does, it also runs commands that mode judges safe, such as `git log`. If that model can't run, the default model for new threads answers, and the call says so.
-- Settings from before the top coordinator chose one project for calls. That choice is no longer used: calls cover every project.
+- Notice codes are kept while the host runs. After a restart, a reply to an older notice reaches the deep thread as a plain text.
+- The deep thread runs on **Settings → Voice → Deep thread model**, Gemini 4 Neon on Antigravity at medium thinking by default, in one thread under **No project** that is reused from question to question. It starts up when your PIN is accepted and makes one test read; if that read fails, the first answer on the call says so. It reads threads, pull requests, checks, issues and files without asking. It can hand work to a project's coordinator and notify you, and can't change anything else: what it would need approval for is declined at once, so an answer never waits on you. Where the agent has an Auto mode, as Antigravity does, it also runs commands that mode judges safe, such as `git log`. If that model can't run, the default model for new threads answers, and the call says so.

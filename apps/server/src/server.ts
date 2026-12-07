@@ -1012,7 +1012,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     VoiceCalls.layer.pipe(
       Layer.provide(VoiceCallLive.layer),
-      Layer.provide(QuickAnswers.layer),
+      // Also handed out: a message to no project's coordinator goes to the deep thread.
+      Layer.provideMerge(QuickAnswers.layer),
       // The same pull request and issue instances as above, by layer memoization.
       Layer.provide(
         CallLookups.layer.pipe(

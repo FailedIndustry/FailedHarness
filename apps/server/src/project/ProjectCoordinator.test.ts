@@ -48,7 +48,6 @@ interface World {
   /** Each thread's latest run status; absent is idle. */
   readonly runs: Map<ThreadId, string>;
   readonly modes: Map<ThreadId, RuntimeMode>;
-  scratchMade: number;
 }
 
 const harness = (world: World, settings: Partial<ServerSettingsContract> = {}) =>
@@ -71,6 +70,7 @@ const harness = (world: World, settings: Partial<ServerSettingsContract> = {}) =
                 projectId: thread.projectId,
                 title: thread.title,
                 coordinator: thread.coordinator,
+                quickAnswers: thread.quickAnswers,
                 runtimeMode: world.modes.get(threadId) ?? "full-access",
                 interactionMode: "default",
                 worktreePath: world.worktrees.get(threadId) ?? null,
@@ -106,10 +106,6 @@ const harness = (world: World, settings: Partial<ServerSettingsContract> = {}) =
         }),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: "/t3/projects",
-          ensureScratchProject: Effect.sync(() => {
-            world.scratchMade += 1;
-            return { projectId: scratchProjectId };
-          }),
           isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
@@ -175,7 +171,6 @@ const makeWorld = (): World => ({
   sent: [],
   runs: new Map(),
   modes: new Map(),
-  scratchMade: 0,
 });
 
 const addThread = (
@@ -328,39 +323,6 @@ describe("ProjectCoordinator", () => {
     }).pipe(Effect.provide(harness(world)));
   });
 
-  it.effect(
-    "makes one top coordinator in the No project, lazily, and replaces it when its folder is gone",
-    () => {
-      const world = makeWorld();
-      return Effect.gen(function* () {
-        const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
-        expect(world.scratchMade).toBe(0);
-        const opened = yield* Effect.all([coordinator.openTop, coordinator.openTop], {
-          concurrency: "unbounded",
-        });
-        expect(world.launches).toHaveLength(1);
-        expect(world.launches[0]).toMatchObject({
-          projectId: scratchProjectId,
-          title: "Top coordinator",
-          coordinator: true,
-          workspaceStrategy: { type: "root" },
-          modelSelection,
-        });
-        expect(opened[1]!.threadId).toBe(opened[0]!.threadId);
-        expect(world.dispatched).toMatchObject([{ type: "thread.pin" }]);
-
-        world.worktrees.set(opened[0]!.threadId, "/t3/scratch/2026-11-30-top-coordinator");
-        world.missing.add("/t3/scratch/2026-11-30-top-coordinator");
-        const replacement = yield* coordinator.openTop;
-        expect(replacement.created).toBe(true);
-        expect(replacement.threadId).not.toBe(opened[0]!.threadId);
-        expect(world.dispatched).toContainEqual(
-          expect.objectContaining({ type: "thread.settle", threadId: opened[0]!.threadId }),
-        );
-      }).pipe(Effect.provide(harness(world)));
-    },
-  );
-
   it.effect("reports every project's active threads with their state and coordinator", () => {
     const world = makeWorld();
     return Effect.gen(function* () {
@@ -439,62 +401,87 @@ describe("ProjectCoordinator", () => {
     },
   );
 
-  it.effect("sends a project coordinator's ask-up to the top coordinator, saying who asks", () => {
-    const world = makeWorld();
-    return Effect.gen(function* () {
-      const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
-      const asker = yield* coordinator.open({ projectId });
-      const top = yield* coordinator.message({
-        text: "Should GlutWorks and GlutTools share the auth library?",
-        mode: "auto",
-        senderThreadId: asker.threadId,
-        createdBy: "agent",
-        creationSource: "mcp",
-      });
-      expect(world.launches.at(-1)).toMatchObject({ projectId: scratchProjectId });
-      expect(world.sent.at(-1)).toMatchObject({
-        threadId: top.threadId,
-        senderThreadId: asker.threadId,
-        text: `From the coordinator of "GlutWorks" (threadId ${asker.threadId}):\nShould GlutWorks and GlutTools share the auth library?`,
-      });
-
-      // Down from the top, the project coordinator hears who sent it.
-      yield* coordinator.message({
-        project: "GlutWorks",
-        text: "Yes, share it.",
-        mode: "queue",
-        senderThreadId: top.threadId,
-        createdBy: "agent",
-        creationSource: "mcp",
-      });
-      expect(world.sent.at(-1)?.text).toBe(
-        `From the top coordinator (threadId ${top.threadId}):\nYes, share it.`,
-      );
-
-      // A narrower thread cannot reach a coordinator that runs with more access than it has.
-      const narrow = yield* addThread(world, { id: "narrow", projectId, title: "Docs" });
-      world.modes.set(narrow, "approval-required");
-      const refused = yield* Effect.flip(
-        coordinator.message({
-          text: "Do something for me.",
-          mode: "queue",
-          senderThreadId: narrow,
+  it.effect(
+    "names a sender thread, and refuses one reaching a coordinator above its access",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
+        const asker = yield* coordinator.open({ projectId: otherProjectId });
+        const sent = yield* coordinator.message({
+          project: "GlutWorks",
+          text: "Is the auth library ready to share?",
+          mode: "auto",
+          senderThreadId: asker.threadId,
           createdBy: "agent",
           creationSource: "mcp",
-        }),
-      );
-      expect(refused.reason).toContain("above your approval-required/default");
-      expect(
-        yield* Effect.flip(
+        });
+        expect(world.sent.at(-1)).toMatchObject({
+          threadId: sent.threadId,
+          senderThreadId: asker.threadId,
+          text: `From the coordinator of "GlutTools" (threadId ${asker.threadId}):\nIs the auth library ready to share?`,
+        });
+
+        const narrow = yield* addThread(world, { id: "narrow", projectId, title: "Docs" });
+        world.modes.set(narrow, "approval-required");
+        const refused = yield* Effect.flip(
           coordinator.message({
-            text: "Hello me",
+            project: "GlutWorks",
+            text: "Do something for me.",
             mode: "queue",
-            senderThreadId: top.threadId,
+            senderThreadId: narrow,
             createdBy: "agent",
             creationSource: "mcp",
           }),
-        ),
-      ).toMatchObject({ reason: "That coordinator is you." });
+        );
+        expect(refused.reason).toContain("above your approval-required/default");
+        expect(
+          yield* Effect.flip(
+            coordinator.message({
+              project: "GlutWorks",
+              text: "Hello me",
+              mode: "queue",
+              senderThreadId: sent.threadId,
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ),
+        ).toMatchObject({ reason: "That coordinator is you." });
+      }).pipe(Effect.provide(harness(world)));
+    },
+  );
+
+  it.effect("lets the deep thread reach a coordinator above its access, naming it", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
+      const deep = ThreadId.make("deep");
+      world.threads.push({
+        id: deep,
+        projectId: scratchProjectId,
+        title: "Deep thread",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: deep },
+        settledOverride: null,
+        settledAt: null,
+        snoozedUntil: null,
+        updatedAt: yield* DateTime.now,
+        quickAnswers: true,
+      });
+      world.modes.set(deep, "approval-required");
+
+      const sent = yield* coordinator.message({
+        project: "GlutWorks",
+        text: "Add a CSV export.",
+        mode: "auto",
+        senderThreadId: deep,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      expect(world.sent.at(-1)).toMatchObject({
+        threadId: sent.threadId,
+        senderThreadId: deep,
+        text: `From the deep thread (threadId ${deep}):\nAdd a CSV export.`,
+      });
     }).pipe(Effect.provide(harness(world)));
   });
 
@@ -508,7 +495,7 @@ describe("ProjectCoordinator", () => {
     return Effect.gen(function* () {
       const coordinator = yield* ProjectCoordinator.ProjectCoordinator;
       yield* coordinator.open({ projectId });
-      yield* coordinator.openTop;
+      yield* coordinator.open({ projectId: otherProjectId });
       expect(world.launches.map((launch) => launch.modelSelection)).toEqual([
         coordinatorModel,
         coordinatorModel,
