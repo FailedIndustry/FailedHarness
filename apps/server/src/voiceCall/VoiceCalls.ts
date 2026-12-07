@@ -330,6 +330,15 @@ const PIN_BACKEND: Live.Backend = {
 };
 const LINE_BACKEND: Live.Backend = { instructions: LINE_BACKEND_INSTRUCTIONS, tools: LINE_TOOLS };
 
+// What a call opens with, most pressing first; idle and stopped threads are not news.
+const RECAP_STATES = [
+  ["waiting for the owner", "Waiting for the owner"],
+  ["failed", "Failed"],
+  ["done", "Finished"],
+  ["working", "Still working"],
+] as const;
+const RECAP_THREADS = 4;
+
 const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
 const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
@@ -780,6 +789,30 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** Where the owner's work stands, for the voice model to sum up when a call starts. */
+  const recap = coordinators.status.pipe(
+    Effect.map(({ projects }) => {
+      const all = projects.flatMap(({ project, threads: listed }) =>
+        listed.map((thread) => ({ state: thread.state, name: `"${thread.title}" in ${project}` })),
+      );
+      return RECAP_STATES.flatMap(([state, label]) => {
+        const names = all.filter((thread) => thread.state === state).map((thread) => thread.name);
+        if (names.length === 0) return [];
+        const more = names.length - RECAP_THREADS;
+        return [
+          `${label}: ${names.slice(0, RECAP_THREADS).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
+        ];
+      }).join(" ");
+    }),
+    // The owner still gets through when the status cannot be read.
+    Effect.catchCause((cause) =>
+      Effect.logWarning("reading the status for a call's recap failed", { cause }).pipe(
+        Effect.as(""),
+      ),
+    ),
+    Effect.withSpan("VoiceCalls.recap"),
+  );
+
   /** Sends to a thread as the owner, as the app's composer would. */
   const sendToThread = Effect.fn("VoiceCalls.sendToThread")(function* (input: {
     readonly to: Exclude<Recipient, { readonly kind: "coordinator" }>;
@@ -1096,37 +1129,40 @@ const make = Effect.gen(function* () {
       const tell = (text: string) => toModel(Live.say(text));
       /** What both models were last told is running. */
       let known: ReturnType<typeof statesOf> | null = null;
+      const tellVoice = (text: string) => toModel(Live.note(text));
       const tellBoth = (text: string) =>
-        toModel(Live.note(text)).pipe(Effect.andThen(toModel(Live.backendNote(text))));
+        tellVoice(text).pipe(Effect.andThen(toModel(Live.backendNote(text))));
       // The voice answers "what is running" from this itself, so it gets the whole picture once
       // and then only what changes: a long context makes it invent things.
-      const shareRunning = coordinators.status.pipe(
-        Effect.flatMap((running) => {
-          const now = statesOf(running);
-          const before = known;
-          known = now;
-          if (before === null) return tellBoth(summaryOf(running));
-          const changes = [
-            ...[...now].flatMap(([id, [name, state]]) =>
-              before.get(id)?.[1] === state ? [] : [`${name} is now ${state}.`],
-            ),
-            ...[...before].flatMap(([id, [name]]) =>
-              now.has(id) ? [] : [`${name} is no longer active.`],
-            ),
-          ];
-          return changes.length === 0
-            ? Effect.void
-            : tellBoth(`A change in what is running. ${changes.join(" ")}`);
-        }),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("telling the call what is running failed", { cause }),
-        ),
-      );
+      const shareRunning = (first: typeof tellBoth) =>
+        coordinators.status.pipe(
+          Effect.flatMap((running) => {
+            const now = statesOf(running);
+            const before = known;
+            known = now;
+            if (before === null) return first(summaryOf(running));
+            const changes = [
+              ...[...now].flatMap(([id, [name, state]]) =>
+                before.get(id)?.[1] === state ? [] : [`${name} is now ${state}.`],
+              ),
+              ...[...before].flatMap(([id, [name]]) =>
+                now.has(id) ? [] : [`${name} is no longer active.`],
+              ),
+            ];
+            return changes.length === 0
+              ? Effect.void
+              : tellBoth(`A change in what is running. ${changes.join(" ")}`);
+          }),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("telling the call what is running failed", { cause }),
+          ),
+        );
       // Only the owner hears what is running, so this waits for the PIN on a call they placed.
-      const followRunning = Effect.suspend(() => {
-        session.refresh = shareRunning;
-        return shareRunning;
-      });
+      const followRunning = (first: typeof tellBoth) =>
+        Effect.suspend(() => {
+          session.refresh = shareRunning(tellBoth);
+          return shareRunning(first);
+        });
       // The model never says when it has finished speaking, so a goodbye is over once its words
       // stop arriving. The mark comes back when Telnyx has played what it was sent before it.
       const hangUpAfterSpeaking = Effect.gen(function* () {
@@ -1155,9 +1191,18 @@ const make = Effect.gen(function* () {
           session.verified = true;
           // The backend model gets the line's tools only now; the server refuses them until then.
           yield* toModel(Live.backendUpdate(LINE_BACKEND));
-          yield* followRunning;
           yield* Effect.forkDetach(quick.warm);
-          return { ok: true, next: "Tell the owner they are through and ask what they need." };
+          // The backend model reads where things stand in this result and the owner hears it, so
+          // only the voice is told the rest, silently.
+          yield* followRunning(tellVoice);
+          const standing = yield* recap;
+          return {
+            ok: true,
+            next:
+              standing === ""
+                ? "Tell the owner they are through and ask what they need."
+                : `Tell the owner they are through. Then say where things stand in one or two short sentences, what needs them first, and ask what they need. ${standing}`,
+          };
         }
         // The backend model has to call this each time, so a caller who said no digits yet has
         // not used up an attempt.
@@ -1373,7 +1418,7 @@ const make = Effect.gen(function* () {
               (note) => toModel(Live.backendNote(note)),
               { discard: true },
             );
-            if (session.verified) yield* followRunning;
+            if (session.verified) yield* followRunning(tellBoth);
             return;
           // Audio arrives as fast as it plays, silence included, and the model stops itself when
           // the owner cuts in: Telnyx never holds speech that would need clearing.

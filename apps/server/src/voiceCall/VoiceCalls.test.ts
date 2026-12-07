@@ -530,13 +530,13 @@ const searchesWeb = (event: Json) =>
 const toolResult = Effect.fn("test.voiceCalls.toolResult")(function* (queue: Queue.Queue<Json>) {
   let event = yield* Queue.take(queue);
   const reconfigured = event.type === "session.update" ? event : null;
-  // With the line's tools, both models are told what is running: the voice first, silently.
+  // With the line's tools, the voice is told what is running, silently. The backend model reads
+  // where things stand in the PIN's result instead.
   let running: string | null = null;
   if (reconfigured) {
     const told = yield* Queue.take(queue);
     assert.strictEqual(told.type, "session.thinking.append");
     running = String(told.content);
-    assert.include(JSON.stringify((yield* Queue.take(queue)).item), running);
     event = yield* Queue.take(queue);
   }
   assert.strictEqual(event.type, "response.item.create");
@@ -750,6 +750,11 @@ describe("VoiceCalls", () => {
       assert.strictEqual(
         unlocked.running,
         "What is running now, by project. App: Invoice export, working. GlutWorks: CSV export, done.",
+      );
+      // Getting through opens with where things stand, most pressing first.
+      assert.include(
+        String(unlocked.output.next),
+        'Finished: "CSV export" in GlutWorks. Still working: "Invoice export" in App.',
       );
       assert.deepStrictEqual(toolNames(unlocked.reconfigured!), [
         "status",
@@ -1305,7 +1310,6 @@ describe("VoiceCalls", () => {
       for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
       assert.include(toolNames(yield* Queue.take(h.toModel)), "read_thread");
       assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.thinking.append");
-      yield* Queue.take(h.toModel);
       assert.include(yield* spokenNote(h.toModel), "they are through");
 
       // A call the server places goes to the owner's own number: no PIN, and the line's tools.
