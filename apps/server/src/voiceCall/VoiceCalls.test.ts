@@ -449,7 +449,22 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     domainEvents,
     toModel,
     calls,
+    // A tool call on its own is a whole backend response: it begins, names the call, and ends.
     speakAsModel: (event: Json) =>
+      Deferred.await(modelWriter).pipe(
+        Effect.flatMap((writer) =>
+          Effect.forEach(
+            isToolCall(event)
+              ? [backendResponse("created"), event, backendResponse("completed")]
+              : [event],
+            (each) => writer.write(JSON.stringify(each)),
+            { discard: true },
+          ),
+        ),
+        Effect.orDie,
+      ),
+    /** One event as it is, for a backend response that makes several tool calls. */
+    speakRaw: (event: Json) =>
       Deferred.await(modelWriter).pipe(
         Effect.flatMap((writer) => writer.write(JSON.stringify(event))),
         Effect.orDie,
@@ -515,6 +530,15 @@ const textFrom = (from: string, text: string) => ({
     },
   },
 });
+
+/** The start or end of one of the backend model's responses. */
+const backendResponse = (stage: "created" | "completed") => ({
+  type: "response.event",
+  delegation_id: "delegation-1",
+  event: { type: `response.${stage}` },
+});
+const isToolCall = (event: Json) =>
+  (event.event as { type?: string } | undefined)?.type === "response.output_item.done";
 
 /** A tool call from the backend model, as the voice model's session passes it on. */
 const toolCall = (name: string, args: Json) => ({
@@ -753,7 +777,7 @@ describe("VoiceCalls", () => {
       // Web search has to be listed from the start, so until the PIN the backend model is held
       // to the one tool.
       assert.deepInclude(backendOf(locked), {
-        parallel_tool_calls: false,
+        parallel_tool_calls: true,
         tool_choice: { type: "function", name: "check_pin" },
       });
       yield* speakAsModel(toolCall("check_pin", { digits: "" }));
@@ -1232,6 +1256,45 @@ describe("VoiceCalls", () => {
       assert.include(JSON.stringify((yield* Queue.take(h.toModel)).item), "is now done");
       // A run that changes nothing says nothing.
       yield* h.runEnded(WORKER, RunId.make("worker-run-2"), "completed");
+      yield* h.speakAsModel(toolCall("status", {}));
+      yield* toolResult(h.toModel);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs the lookups of one response together, and carries on once for all of them", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* verifiedCall(h);
+      const released = yield* Deferred.make<void>();
+      h.world.searchGate = Deferred.await(released);
+
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(toolCall("search_code", { project: "App", query: "export" }));
+      yield* h.speakRaw(toolCall("status", {}));
+      // The quick one answers while the slow one runs, and nothing carries on yet.
+      const first = yield* Queue.take(h.toModel);
+      assert.deepInclude(first.item, { type: "function_call_output", call_id: "call-status" });
+      yield* h.speakRaw(backendResponse("completed"));
+      yield* Deferred.succeed(released, undefined);
+      const second = yield* Queue.take(h.toModel);
+      assert.deepInclude(second.item, {
+        type: "function_call_output",
+        call_id: "call-search_code",
+      });
+      assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+
+      // Outputs that are all in before the response ends wait for its end, then carry on once.
+      h.world.searchGate = Effect.void;
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(toolCall("status", {}));
+      assert.deepInclude((yield* Queue.take(h.toModel)).item, { call_id: "call-status" });
+      yield* h.speakRaw(toolCall("search_code", { project: "App", query: "export" }));
+      assert.deepInclude((yield* Queue.take(h.toModel)).item, { call_id: "call-search_code" });
+      yield* h.speakRaw(backendResponse("completed"));
+      assert.strictEqual((yield* Queue.take(h.toModel)).type, "response.create");
+      // A response that only speaks is not answered.
+      yield* h.speakRaw(backendResponse("created"));
+      yield* h.speakRaw(backendResponse("completed"));
       yield* h.speakAsModel(toolCall("status", {}));
       yield* toolResult(h.toModel);
     }).pipe(Effect.scoped),

@@ -114,7 +114,7 @@ const PIN_BACKEND_INSTRUCTIONS = `You work behind the owner's T3 Code phone line
 
 const LINE_BACKEND_INSTRUCTIONS = `You work behind a voice assistant on the owner's T3 Code phone line. The owner may be driving. The voice assistant talks; you look things up and act, and it says what you return. So return a sentence or two of plain speech, with no lists, links or code. You see their conversation as a transcript, which can contain mistakes, unfinished phrases and later corrections: go by the latest.
 
-You can read the owner's projects yourself: what is running, threads, pull requests, issues and code, and you can search the web. A lookup takes a second or two. While you work, the owner's next request waits, so a few lookups are fine and a long dig is not.
+You can read the owner's projects yourself: what is running, threads, pull requests, issues and code, and you can search the web. A lookup takes a second or two, and lookups that don't depend on each other can be made together. While you work, the owner's next request waits, so a few lookups are fine and a long dig is not.
 
 If you can't resolve something yourself, feel free to escalate. research asks the deep thread, which sees every project, can think for longer and answers later, as an update. send_message hands work or a decision to the relevant project's coordinator, or sends the owner's words to one thread. Say what you already found, so nobody repeats it. You decide what you can handle and when escalating is useful.
 
@@ -1125,6 +1125,17 @@ const make = Effect.gen(function* () {
       /** Until the model accepts the session it refuses everything else, audio included. */
       let started = false;
       let toolsRunning = 0;
+      /** Whether the backend model's current response has ended, so all its tool calls are known. */
+      let responseEnded = false;
+      /** Whether that response made tool calls it has not yet been told to carry on from. */
+      let outputsOwed = false;
+      // The backend model made its calls together and waits for one word that all have answered.
+      // Sent sooner, while it may still name another call, it would carry on without that one.
+      const carryOn = Effect.suspend(() => {
+        if (!responseEnded || !outputsOwed || toolsRunning > 0) return Effect.void;
+        outputsOwed = false;
+        return toModel(Live.continueBackend);
+      });
       /** While the call is ending, when to stop waiting for the goodbye. */
       let goodbyeBy: number | null = null;
       // The model takes its own turns: what it is told to say, it says once the owner is not.
@@ -1436,9 +1447,19 @@ const make = Effect.gen(function* () {
             if (goodbyeBy !== null) goodbyeBy = (yield* Clock.currentTimeMillis) + GOODBYE_QUIET_MS;
             return;
           case "response.event": {
-            const call = value.event.item;
+            const inner = value.event;
+            if (inner.type === "response.created") {
+              responseEnded = false;
+              return;
+            }
+            if (inner.type !== "response.output_item.done") {
+              responseEnded = true;
+              return yield* carryOn;
+            }
+            const call = inner.item;
             const began = yield* Clock.currentTimeMillis;
             toolsRunning += 1;
+            outputsOwed = true;
             // Off the pump: while a tool runs, the call's audio must keep flowing both ways.
             yield* runTool(call.name, call.arguments).pipe(
               Effect.catchCause((cause) =>
@@ -1458,12 +1479,7 @@ const make = Effect.gen(function* () {
                 toolsRunning -= 1;
                 return toModel(Live.toolOutput(call.call_id, output));
               }),
-              // The backend model waits to be told that every call it made has its output.
-              Effect.andThen(
-                Effect.suspend(() =>
-                  toolsRunning === 0 ? toModel(Live.continueBackend) : Effect.void,
-                ),
-              ),
+              Effect.andThen(carryOn),
               Effect.forkIn(scope),
             );
             return;
