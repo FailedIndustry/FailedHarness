@@ -36,6 +36,7 @@ Each case is a call of about a minute. GPT-Live bills by the minute and the back
 | Longest update, in words (an upper bound: it runs to the end of what the voice said) | about 25        |
 | Seconds the backend held the line                                                    | lower is better |
 | Hung up after the goodbye                                                            | yes             |
+| Flagged, with what the caller wanted (the `flag-that` case only)                     | their words     |
 
 One call is one sample. The voice varies from call to call, so run a case several times before reading much into a single miss.
 

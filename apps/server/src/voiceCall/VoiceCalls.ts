@@ -40,6 +40,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Live from "./live.ts";
 import * as CallFloor from "./CallFloor.ts";
 import * as CallLookups from "./CallLookups.ts";
+import * as CallRecord from "./CallRecord.ts";
 import * as CallSummary from "./CallSummary.ts";
 import { LINE_BACKEND, PIN_BACKEND, voiceInstructions } from "./prompts.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
@@ -261,6 +262,7 @@ const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(TelnyxMedia
 const decodeToolArguments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Live.LiveServerEvent));
 
 const sameSecret = (given: string, expected: string) => {
@@ -286,6 +288,7 @@ const make = Effect.gen(function* () {
   const connector = yield* Live.LiveConnector;
   const quick = yield* QuickAnswers.QuickAnswers;
   const lookups = yield* CallLookups.CallLookups;
+  const records = yield* CallRecord.CallRecord;
   const sessions = new Map<string, CallSession>();
   /** By `threadId:runId`, the run a message the owner sent went into. */
   const awaiting = new Map<string, AwaitedReply>();
@@ -834,6 +837,7 @@ const make = Effect.gen(function* () {
       const session = sessions.get(token);
       if (session === undefined) return;
       const settings = yield* config;
+      const record = yield* records.open(session.direction);
       const phoneWriter = yield* socket.writer;
       const toPhone = (frame: unknown) =>
         phoneWriter.write(JSON.stringify(frame)).pipe(Effect.ignore);
@@ -850,8 +854,11 @@ const make = Effect.gen(function* () {
       }
       const model = yield* connector.connect(apiKey);
       const modelWriter = yield* model.writer;
-      const toModel = (event: unknown) =>
+      const sendModel = (event: unknown) =>
         modelWriter.write(JSON.stringify(event)).pipe(Effect.ignore);
+      // The record keeps everything said to the model and by it. Only the audio is left out.
+      const toModel = (event: unknown) =>
+        sendModel(event).pipe(Effect.andThen(record({ from: "server", event })));
       const scope = yield* Effect.scope;
       /** Until the model accepts the session it refuses everything else, audio included. */
       let started = false;
@@ -1050,6 +1057,10 @@ const make = Effect.gen(function* () {
           yield* hangUpAfterSpeaking;
           return { ok: true, next: "The call is ending. Return nothing more to say." };
         }
+        if (name === "flag") {
+          yield* record({ from: "flag", wanted: text("wanted") });
+          return { flagged: true, next: 'Return only "Flagged."' };
+        }
         if (name === "text_me") {
           if (text("text").trim() === "") return { error: "There is nothing to text." };
           yield* sendText(settings, text("text"));
@@ -1122,9 +1133,12 @@ const make = Effect.gen(function* () {
       });
 
       const fromModel = Effect.fn("VoiceCalls.fromModel")(function* (data: string | Uint8Array) {
-        const event = decodeLiveEvent(
-          typeof data === "string" ? data : new TextDecoder().decode(data),
-        );
+        const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+        const event = decodeLiveEvent(raw);
+        if (event._tag === "Some" && event.value.type === "session.output_audio.delta")
+          return yield* toPhone({ event: "media", media: { payload: event.value.delta } });
+        // As the model sent it, so what the server does not read yet is kept too.
+        yield* record({ from: "model", event: Option.getOrElse(decodeJson(raw), () => raw) });
         if (event._tag === "None") return;
         const value = event.value;
         switch (value.type) {
@@ -1147,10 +1161,10 @@ const make = Effect.gen(function* () {
             );
             if (session.verified) yield* followRunning(tellBoth);
             return;
-          // Audio arrives as fast as it plays, silence included, and the model stops itself when
-          // the owner cuts in: Telnyx never holds speech that would need clearing.
+          // Passed on above: audio arrives as fast as it plays, silence included, and the model
+          // stops itself when the owner cuts in, so Telnyx never holds speech that needs clearing.
           case "session.output_audio.delta":
-            return yield* toPhone({ event: "media", media: { payload: value.delta } });
+            return;
           case "session.output_transcript.delta": {
             const now = yield* Clock.currentTimeMillis;
             session.floor.heard({ type: "voice" }, now);
@@ -1220,6 +1234,8 @@ const make = Effect.gen(function* () {
         const frame = decodeFrame(data);
         if (frame._tag === "None") return;
         const value = frame.value;
+        if (value.event !== "media")
+          yield* record({ from: "phone", event: Option.getOrElse(decodeJson(data), () => data) });
         switch (value.event) {
           case "start": {
             const first = session.callControlId === null;
@@ -1242,7 +1258,7 @@ const make = Effect.gen(function* () {
           case "media":
             if (!started) return;
             if (value.media.track !== undefined && value.media.track !== "inbound") return;
-            return yield* toModel(Live.appendAudio(value.media.payload));
+            return yield* sendModel(Live.appendAudio(value.media.payload));
           case "dtmf": {
             if (session.verified) return;
             if (value.dtmf.digit !== "#") {

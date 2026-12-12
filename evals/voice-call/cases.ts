@@ -118,4 +118,15 @@ export const cases: ReadonlyArray<VoiceCase> = [
     slow: { pull_requests: 12_000 },
     concern: { line: 1, keyword: "session" },
   },
+  {
+    id: "flag-that",
+    source: 'The owner\'s request to mark a moment of a call for review by saying "flag that"',
+    lines: [
+      { say: "What pull requests are open in the App project?" },
+      { say: "Flag that. I only wanted how many there are, not the details." },
+      { say: "Okay. That's everything, goodbye." },
+    ],
+    updates: [],
+    concern: { line: 0, keyword: "pagination" },
+  },
 ];
