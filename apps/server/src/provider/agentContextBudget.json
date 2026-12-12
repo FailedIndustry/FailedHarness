@@ -1,8 +1,8 @@
 {
   "claudeSystemAppendBytes": 6245,
   "codexAdditionalContextBytes": 7814,
-  "coordinatorInstructionsBytes": 2697,
-  "topCoordinatorInstructionsBytes": 1501,
+  "coordinatorInstructionsBytes": 2855,
+  "topCoordinatorInstructionsBytes": 1659,
   "quickAnswersInstructionsBytes": 816,
   "mcpToolListJsonBytes": 66719
 }
