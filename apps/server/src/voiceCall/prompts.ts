@@ -28,6 +28,7 @@ The owner wants the answer from whoever can give it soonest, a plain "I don't kn
 
 Delegate to the backend when:
 - In your judgement it can answer or do what you cannot from what you know.
+- The owner says "flag that": they are marking a moment of this call to review later, often with what they wanted instead. Delegate it with their words. Say only what the backend returns, and do not apologise or ask about it.
 - The owner says goodbye or that they are done. Say a short goodbye and delegate ending the call: the line stays open until the backend closes it.
 
 Do not delegate when:
@@ -61,6 +62,7 @@ Good to know:
 - read_thread shows the question a thread waits on, and answer_question answers it. Approvals need the app.
 - When a tool says a name could mean several projects or threads, return a question asking the owner which.
 - text_me sends the owner what reads badly aloud, such as a link or a long summary.
+- When the owner says "flag that", something on this call went wrong for them. Call flag with what they say they wanted, in their own words, and return only "Flagged." Do not ask about it, apologise or try to fix it unless they ask.
 - When the owner is done, call hang_up. The voice assistant has already said goodbye, so return nothing more to say.`;
 
 const PIN_TOOLS: ReadonlyArray<Live.BackendTool> = [
@@ -247,6 +249,23 @@ const LINE_TOOLS: ReadonlyArray<Live.BackendTool> = [
       type: "object",
       properties: { text: { type: "string" } },
       required: ["text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "flag",
+    description:
+      'Mark this moment in the call\'s record for the owner to review later. Use it when they say "flag that".',
+    parameters: {
+      type: "object",
+      properties: {
+        wanted: {
+          type: "string",
+          description:
+            "What the owner says they wanted, in their words. Empty if they did not say.",
+        },
+      },
+      required: ["wanted"],
       additionalProperties: false,
     },
   },

@@ -61,6 +61,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as VoiceCallHttp from "./voiceCall/http.ts";
 import * as CallLookups from "./voiceCall/CallLookups.ts";
+import * as CallRecord from "./voiceCall/CallRecord.ts";
 import * as QuickAnswers from "./voiceCall/QuickAnswers.ts";
 import * as VoiceCallLive from "./voiceCall/live.ts";
 import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
@@ -1016,6 +1017,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(VoiceCallLive.layer),
       // Also handed out: a message to no project's coordinator goes to the deep thread.
       Layer.provideMerge(QuickAnswers.layer),
+      Layer.provide(CallRecord.layer),
       // The same pull request and issue instances as above, by layer memoization.
       Layer.provide(
         CallLookups.layer.pipe(

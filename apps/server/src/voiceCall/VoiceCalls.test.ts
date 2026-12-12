@@ -48,6 +48,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as CallLookups from "./CallLookups.ts";
+import * as CallRecord from "./CallRecord.ts";
 import * as CallSummary from "./CallSummary.ts";
 import * as VoiceCallHttp from "./http.ts";
 import * as Live from "./live.ts";
@@ -143,6 +144,8 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   } = {},
 ) {
   const telnyxRequests = yield* Queue.unbounded<{ url: string; body: Json }>();
+  /** Everything the calls' records were given, in order. */
+  const recorded: Array<CallRecord.CallRecordEntry> = [];
   /** Replies the bridge asked the small model to sum up. */
   const summarized = yield* Queue.unbounded<Json>();
   const sent = yield* Queue.unbounded<{
@@ -439,6 +442,18 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
           return { threadId: DEEP_THREAD, runId, delivery: "queued" as const };
         }),
     }),
+    Layer.mock(CallRecord.CallRecord)({
+      // Through the real scrub, as a line of the file would be.
+      open: (_direction, pin) =>
+        Effect.succeed((entry) =>
+          Effect.sync(
+            () =>
+              void recorded.push(
+                JSON.parse(CallRecord.withoutPin(pin)(JSON.stringify(entry))) as never,
+              ),
+          ),
+        ),
+    }),
     Layer.mock(CallLookups.CallLookups)({
       searchCode: ({ project, query }) =>
         Effect.suspend(() => world.searchGate).pipe(
@@ -470,6 +485,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     deep,
     telnyxRequests,
     summarized,
+    recorded,
     sent,
     commands,
     domainEvents,
@@ -890,6 +906,7 @@ describe("VoiceCalls", () => {
         "stop_thread",
         "take_update",
         "text_me",
+        "flag",
         "hang_up",
       ]);
 
@@ -906,6 +923,40 @@ describe("VoiceCalls", () => {
         event: "media",
         media: { payload: "AAAA" },
       });
+
+      // A model can repeat the PIN it heard once the call is unlocked.
+      yield* speakAsModel({
+        type: "response.event",
+        event: {
+          type: "response.completed",
+          response: {
+            output: [{ arguments: '{"digits":"4 7 1 9"}', text: "Four, seven, one nine." }],
+          },
+        },
+      });
+
+      // "Flag that" marks the moment in the call's record, which holds every word both ways after
+      // the PIN, and none of the audio. Before it, only what kind of event came is kept.
+      yield* speakAsModel(toolCall("flag", { wanted: "Just the PR number." }));
+      assert.deepStrictEqual((yield* toolResult(toModel)).output, {
+        flagged: true,
+        next: 'Return only "Flagged."',
+      });
+      const record = JSON.stringify(h.recorded);
+      assert.deepInclude(h.recorded, { from: "flag", wanted: "Just the PR number." });
+      assert.deepInclude(h.recorded, {
+        from: "model",
+        event: { type: "session.input_transcript.delta", delta: "Wait," },
+      });
+      assert.include(record, '"event":"start"');
+      assert.include(record, '"type":"session.start"');
+      assert.include(record, '"withheld":"before the PIN"');
+      assert.include(record, "[PIN]");
+      for (const pin of ["4 7 1 9", "4719", "seven", 'digits\\":\\"\\"'])
+        assert.notInclude(record.toLowerCase(), pin);
+      assert.include(record, "flagged");
+      assert.notInclude(record, "AAAA");
+      assert.notInclude(record, "f39/");
 
       // Words that name no project go to the deep thread without waiting.
       yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
@@ -1699,6 +1750,9 @@ describe("VoiceCalls", () => {
       yield* Queue.take(h.toModel);
       for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
       assert.include(toolNames(yield* Queue.take(h.toModel)), "read_thread");
+      // The record shows keys were pressed, not which.
+      assert.deepInclude(h.recorded, { from: "phone", event: { event: "dtmf" } });
+      assert.notInclude(JSON.stringify(h.recorded), '"dtmf":{');
       assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.thinking.append");
       assert.include(yield* spokenNote(h.toModel), "they are through");
 

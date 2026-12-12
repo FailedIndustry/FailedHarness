@@ -12,7 +12,13 @@ export type CallEvent =
       readonly keyword: string;
     }
   | { readonly t: number; readonly type: "backend-start" | "backend-end" }
-  | { readonly t: number; readonly type: "tool"; readonly name: string };
+  | {
+      readonly t: number;
+      readonly type: "tool";
+      readonly name: string;
+      /** What the flag tool was told the caller wanted. */
+      readonly wanted?: string;
+    };
 
 export interface Utterance {
   readonly start: number;
@@ -99,6 +105,8 @@ export interface Grade {
   readonly longestHeldSeconds: number;
   readonly totalHeldSeconds: number;
   readonly hungUp: boolean;
+  /** What the caller's "flag that" was recorded with, or null when the call flagged nothing. */
+  readonly flagged: string | null;
 }
 
 export const grade = (
@@ -199,5 +207,9 @@ export const grade = (
     longestHeldSeconds: Math.round(Math.max(0, ...held) * 10) / 10,
     totalHeldSeconds: Math.round(held.reduce((sum, each) => sum + each, 0) * 10) / 10,
     hungUp: events.some((event) => event.type === "tool" && event.name === "hang_up"),
+    flagged:
+      events.flatMap((event) =>
+        event.type === "tool" && event.name === "flag" ? [event.wanted ?? ""] : [],
+      )[0] ?? null,
   };
 };

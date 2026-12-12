@@ -193,5 +193,12 @@ describe("grade", () => {
       grade([...events, { t: 8_000, type: "tool", name: "hang_up" }], { concern, updates: [] })
         .hungUp,
     ).toBe(true);
+    expect(held.flagged).toBeNull();
+    expect(
+      grade([...events, { t: 8_000, type: "tool", name: "flag", wanted: "Only the number." }], {
+        concern,
+        updates: [],
+      }).flagged,
+    ).toBe("Only the number.");
   });
 });

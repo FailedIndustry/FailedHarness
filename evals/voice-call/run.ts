@@ -206,6 +206,8 @@ const answer = (
       return { started: true, next: "Tell the owner it is being looked into." };
     case "send_message":
       return { messageId: "message-1", delivery: "queued" };
+    case "flag":
+      return { flagged: true, next: 'Return only "Flagged."' };
     case "hang_up": {
       const owed = floor.leaving();
       return owed === null
@@ -314,11 +316,16 @@ const runCase = async (fixture: VoiceCase) => {
           inner.item?.type === "function_call"
         ) {
           const call = inner.item;
-          events.push({ t: now(), type: "tool", name: call.name });
+          const args = JSON.parse(call.arguments || "{}") as Record<string, unknown>;
+          events.push({
+            t: now(),
+            type: "tool",
+            name: call.name,
+            ...(call.name === "flag" ? { wanted: String(args.wanted ?? "") } : {}),
+          });
           toolsRunning += 1;
           outputsOwed = true;
           setTimeout(() => {
-            const args = JSON.parse(call.arguments || "{}") as Record<string, unknown>;
             const output = answer(call.name, args, floor);
             if (call.name === "hang_up" && "ok" in output && output.ok === true) hungUp = true;
             send(Live.toolOutput(call.call_id, output));
@@ -499,6 +506,7 @@ const summary = results.flatMap((result) => {
         ["Longest the line was held, seconds", "", "longestHeldSeconds"],
         ["Line held in total, seconds", "", "totalHeldSeconds"],
         ["Hung up after the goodbye", "true", "hungUp"],
+        ["Flagged, with what the caller wanted", "", "flagged"],
       ] as const
     ).map(
       ([label, target, key]) =>

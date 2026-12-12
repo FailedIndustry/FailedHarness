@@ -21,6 +21,7 @@ Call your Telnyx number and say your PIN (or key it in, then **#**). You first h
 
 - Ask anything: what is running, how one thread is doing, what a file, pull request or issue says, or something from the web. You hear the answer in a few seconds, or that it doesn't know. A question that needs more digging goes to the deep thread: the call carries on, and you hear the answer when it is ready.
 - Hand over new work. Name a project and it goes to that project's coordinator; without one, the deep thread works out which project it belongs to and hands it over. You hear the answer on the same call when it is ready, along with what it answers. If it fails, you hear why.
+- Say "flag that" when the call did something you did not want, and what you wanted instead. The moment is marked in the call's record for you to review later, and the call carries on.
 - Talk to one thread by name: add to its queue, steer its running turn, or interrupt it and start on something else. You can also stop it, or answer a question it is waiting on. If a name fits threads or projects in more than one place, the voice asks which one you mean.
 - Ask it to text you something that is hard to hear, like a link or a pull request.
 
@@ -39,6 +40,10 @@ Say you're done, or just hang up.
 ## Text in
 
 Text your Telnyx number. Your text goes to the deep thread as if you had said it, and its reply comes back as a text. Name a project and the work goes to that project's coordinator. Texts from any other number are ignored.
+
+## What is kept
+
+Every call is kept word for word on the machine that runs T3 Code, in a `voice-calls` folder inside its data folder: one file per call, with what you and the voice said, everything the two models were told and did, and each "flag that". Your PIN is left out: nothing said before it is accepted is kept, the keys you press are not, and the PIN is blanked wherever it turns up later. The audio is not kept. Nothing is removed and nothing leaves the machine; delete the files yourself when you no longer want them.
 
 ## Hear from the coordinators
 
