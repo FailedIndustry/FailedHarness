@@ -13,7 +13,7 @@ import * as Socket from "effect/socket/Socket";
 const LIVE_MODEL = "gpt-live-1.1";
 /** Picks the tool for what the voice model hands over. Small, because the caller is waiting. */
 const BACKEND_MODEL = "gpt-6-luna";
-const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
+export const LIVE_URL = "wss://api.openai.com/v1/live/sessions";
 /** Phone calls carry G.711 μ-law, which passes through both ways without conversion. */
 const PHONE_AUDIO = { type: "audio/pcmu", rate: 8000 };
 
@@ -130,17 +130,13 @@ export const continueBackend = { type: "response.create" };
 
 // Each append holds at most 500 tokens; longer is refused, so it is cut well short of that.
 const APPEND_CHARS = 1_200;
-const append = (type: string) => (text: string, eventId?: string) => ({
+const append = (type: string) => (text: string) => ({
   type,
-  ...(eventId === undefined ? {} : { event_id: eventId }),
   delegation_id: null,
   content: text.length <= APPEND_CHARS ? text : `${text.slice(0, APPEND_CHARS - 1).trimEnd()}…`,
 });
 
-/**
- * Something for the voice model to say in its own words, in its own turn. With an id, a
- * `session.commentary.appended` naming it comes back once the model has taken it in.
- */
+/** Something for the voice model to say in its own words, in its own turn. */
 export const say = append("session.commentary.append");
 /** Something for the voice model to know and not say, such as what is running. */
 export const note = append("session.thinking.append");
@@ -156,10 +152,14 @@ export const LiveServerEvent = Schema.Union([
     type: Schema.Literal("session.output_audio.delta"),
     delta: Schema.String,
   }),
-  Schema.Struct({ type: Schema.Literal("session.output_transcript.delta") }),
+  // Words the voice said, words the owner said, and the backend model starting on a request:
+  // together they say who has the floor.
   Schema.Struct({
-    type: Schema.Literal("session.commentary.appended"),
-    client_event_id: Schema.optional(Schema.NullOr(Schema.String)),
+    type: Schema.Literals([
+      "session.output_transcript.delta",
+      "session.input_transcript.delta",
+      "session.delegation.created",
+    ]),
   }),
   // The backend model's own stream. A response's end is when every tool call in it is known.
   Schema.Struct({
