@@ -27,6 +27,7 @@ Call your Telnyx number and say your PIN (or key it in, then **#**). You first h
 Nothing talks over you, and the voice stays quiet about what you did not ask for. You can talk over it and it stops and listens. While you are speaking, and until what you just said has been answered, nothing else is said. After that:
 
 - A reply to work you handed over on this call, or the answer to a deeper question, is said in one short line. Ask for more and you get it.
+- A project coordinator's reply is said as it wrote it when it is short, up to 300 characters. A longer one is summed up first by the small OpenAI model, which adds a second or two; the whole reply is still there when you ask.
 - Urgent news is said in one line.
 - Everything else waits. Ask "anything new?", or bring up the subject, and you hear it. A later update on the same work replaces the earlier one, so you hear where it stands, not its history.
 - Notices that are only for the app stay in the app.

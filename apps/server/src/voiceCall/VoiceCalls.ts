@@ -18,7 +18,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -40,6 +40,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Live from "./live.ts";
 import * as CallFloor from "./CallFloor.ts";
 import * as CallLookups from "./CallLookups.ts";
+import * as CallSummary from "./CallSummary.ts";
 import { LINE_BACKEND, PIN_BACKEND, voiceInstructions } from "./prompts.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
 import {
@@ -69,6 +70,8 @@ const GOODBYE_START_MS = 3_000;
 const GOODBYE_QUIET_MS = 1_500;
 const GOODBYE_GRACE_MS = 30_000;
 const OPENING_CHARS = 4_000;
+/** A summary slower than this is not worth holding a reply for. */
+const SUMMARY_WAIT = "8 seconds";
 /** How often a call checks whether the floor is free for what waits. */
 const FLOOR_TICK_MS = 300;
 // No 0/O or 1/I, so a ref typed back on a phone reads one way.
@@ -202,6 +205,8 @@ type Recipient =
 interface AwaitedReply {
   readonly request: string;
   readonly threadTitle: string | null;
+  /** Whether a project's coordinator is answering: its replies are summed up when long. */
+  readonly coordinator: boolean;
   readonly via: CallSession | "text";
 }
 
@@ -621,6 +626,7 @@ const make = Effect.gen(function* () {
     awaiting.set(`${sent.result.threadId}:${sent.result.runId}`, {
       request: input.text,
       threadTitle: sent.result.title,
+      coordinator: to.kind === "coordinator" && to.project !== undefined,
       via: input.via,
     });
     return { messageId: MessageId.make(id), delivery: sent.result.delivery };
@@ -1310,6 +1316,27 @@ const make = Effect.gen(function* () {
       effect.pipe(Effect.catchCause((cause) => Effect.logWarning("voice call failed", { cause }))),
   );
 
+  /** A long reply in a sentence or two, or null when the small model cannot be reached in time. */
+  const summarize = (reply: string) =>
+    openaiKey.pipe(
+      Effect.flatMap((apiKey) =>
+        HttpClientRequest.post(CallSummary.SUMMARY_URL).pipe(
+          HttpClientRequest.bearerToken(apiKey),
+          HttpClientRequest.bodyJsonUnsafe(CallSummary.summaryRequest(reply)),
+          http.execute,
+        ),
+      ),
+      Effect.flatMap((response) => response.json),
+      Effect.map(CallSummary.summaryFrom),
+      Effect.timeout(SUMMARY_WAIT),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("summing up a coordinator's reply for the call failed", { cause }).pipe(
+          Effect.as(null),
+        ),
+      ),
+      Effect.withSpan("VoiceCalls.summarize"),
+    );
+
   // The run a message the owner sent ended; they hear back the way they asked.
   const deliverReply = Effect.fn("VoiceCalls.deliverReply")(function* (
     threadId: ThreadId,
@@ -1329,6 +1356,14 @@ const make = Effect.gen(function* () {
       return true;
     }
     const asked = `"${shortRequest(awaited.request)}"${awaited.threadTitle === null ? "" : ` (${awaited.threadTitle})`}`;
+    // A coordinator's reply is said as written when short, and summed up when long. Without a
+    // summary it is cut to a line, like any other update.
+    const line =
+      failed || !awaited.coordinator
+        ? null
+        : outcome.length <= CallSummary.SAY_WHOLE_CHARS
+          ? outcome
+          : yield* summarize(outcome);
     const queued = yield* queueUpdate(
       awaited.via,
       failed
@@ -1342,6 +1377,7 @@ const make = Effect.gen(function* () {
         : {
             title: `The reply to ${asked}`,
             text: outcome,
+            ...(line === null ? {} : { said: `The reply to ${asked}: ${line}` }),
             next: "Pass on the gist, saying what it answers.",
             topic: threadId,
             kind: "awaited" as const,
@@ -1372,7 +1408,7 @@ const make = Effect.gen(function* () {
         (yield* queueUpdate(live, {
           title: `Notice ${ref}: ${shortRequest(message)}`,
           text: texted,
-          said: message,
+          said: CallFloor.oneLine(message),
           next: `Pass it on without reading out the code. If they answer it, call send_message with replyTo ${ref}.`,
           topic: senderThreadId ?? ref,
           kind: urgency === "urgent" ? ("urgent" as const) : ("parked" as const),

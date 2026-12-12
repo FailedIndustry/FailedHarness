@@ -48,6 +48,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as CallLookups from "./CallLookups.ts";
+import * as CallSummary from "./CallSummary.ts";
 import * as VoiceCallHttp from "./http.ts";
 import * as Live from "./live.ts";
 import * as QuickAnswers from "./QuickAnswers.ts";
@@ -99,6 +100,10 @@ interface World {
   steerable: boolean;
   /** What the quick thread answers the next question with. */
   quick: QuickAnswers.QuickAnswer;
+  /** What a thread's finished run says. */
+  reply: string;
+  /** What the small model answers a request for a summary with. */
+  summary: Json;
   /** Holds a code search back until it completes. */
   searchGate: Effect.Effect<void>;
   /** What the status says Invoice export is doing. */
@@ -138,6 +143,8 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   } = {},
 ) {
   const telnyxRequests = yield* Queue.unbounded<{ url: string; body: Json }>();
+  /** Replies the bridge asked the small model to sum up. */
+  const summarized = yield* Queue.unbounded<Json>();
   const sent = yield* Queue.unbounded<{
     threadId: ThreadId;
     text: string;
@@ -155,6 +162,8 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     pending: [],
     steerable: true,
     quick: { status: "answered", answer: QUICK_ANSWER },
+    reply: REPLY,
+    summary: {},
     searchGate: Effect.void,
     invoiceState: "working",
   };
@@ -198,6 +207,13 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
       const bytes = request.body._tag === "Uint8Array" ? request.body.body : new Uint8Array();
+      if (request.url === CallSummary.SUMMARY_URL) {
+        yield* Queue.offer(summarized, JSON.parse(new TextDecoder().decode(bytes)) as Json);
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify(world.summary), { status: 200 }),
+        );
+      }
       yield* Queue.offer(telnyxRequests, {
         url: request.url,
         body: JSON.parse(new TextDecoder().decode(bytes)),
@@ -302,7 +318,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
             } as never;
           if (filter?.messageRunIds !== undefined) {
             Queue.offerUnsafe(replied, threadId);
-            return { messages: [{ text: REPLY }] } as never;
+            return { messages: [{ text: world.reply }] } as never;
           }
           return {
             runs:
@@ -453,6 +469,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     replied,
     deep,
     telnyxRequests,
+    summarized,
     sent,
     commands,
     domainEvents,
@@ -1265,6 +1282,40 @@ describe("VoiceCalls", () => {
       assert.include(
         (yield* passedOn(h.toModel)).said,
         'The reply to "Ship the CSV export." (GlutWorks coordinator)',
+      );
+
+      // Its long reply is summed up by the small model, which gets the whole of it.
+      const longReply = `Started **CSV export** in a new worktree from \`main\`.\n\n${"- Watch out for the open pagination change.\n".repeat(8)}Tests run next.`;
+      h.world.reply = longReply;
+      h.world.summary = {
+        output: [
+          { type: "reasoning" },
+          {
+            content: [
+              { type: "output_text", text: "The CSV export is underway. Nothing needs you." },
+            ],
+          },
+        ],
+      };
+      yield* h.speakAsModel(toolCall("send_message", { project: "GlutWorks", text: "And now?" }));
+      yield* toolResult(h.toModel);
+      yield* h.runEnded(GLUT_COORDINATOR, (yield* Queue.take(h.sent)).runId, "completed");
+      assert.strictEqual((yield* Queue.take(h.summarized)).input, longReply);
+      const summed = yield* passedOn(h.toModel);
+      assert.strictEqual(
+        summed.said,
+        'The reply to "And now?" (GlutWorks coordinator): The CSV export is underway. Nothing needs you.',
+      );
+      assert.include(summed.backend, longReply);
+
+      // Without a summary short enough to say, the reply is cut to a line like any update.
+      h.world.summary = { output: [{ content: [{ text: "Too long. ".repeat(40) }] }] };
+      yield* h.speakAsModel(toolCall("send_message", { project: "GlutWorks", text: "Again?" }));
+      yield* toolResult(h.toModel);
+      yield* h.runEnded(GLUT_COORDINATOR, (yield* Queue.take(h.sent)).runId, "completed");
+      assert.match(
+        (yield* passedOn(h.toModel)).said,
+        /^The reply to "Again\?" \(GlutWorks coordinator\): Started CSV export in a new worktree from main\./,
       );
 
       yield* h.speakAsModel(toolCall("send_message", { project: "glut", text: "Hello" }));

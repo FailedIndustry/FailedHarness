@@ -42,3 +42,9 @@ One call is one sample. The voice varies from call to call, so run a case severa
 ## Add a case
 
 A case in `cases.ts` is the caller's lines, the updates that arrive and when, any slow tools, and the concern the voice must answer. Give each update a keyword only it would make the voice say, and name where the bad experience came from. `grade.test.ts` tests the grader.
+
+## Summaries of long replies
+
+A coordinator's reply over 300 characters is summed up by GPT-6 Luna before it is said (`apps/server/src/voiceCall/CallSummary.ts`). `pnpm voice-call-summary --out runs/voice-call-summary` sends a handful of long replies through that same request, three times each, and reports how long each took, what it cost, whether the summary came back under 300 characters, and whether the details the owner has to hear are still in it. One of the replies quotes an instruction, to check it is shortened and not obeyed.
+
+A run costs well under a cent. The details are found by keyword, so read the summaries in `summary.md` before trusting a miss.

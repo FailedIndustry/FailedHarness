@@ -245,7 +245,7 @@ describe("CallFloor", () => {
     floor.add(update("docs", "parked"));
     assert.isNull(floor.leaving());
     floor.add(update("reply", "awaited"));
-    floor.add(update("outage", "urgent", { said: "**Main** is broken." }));
+    floor.add(update("outage", "urgent", { said: "Main is broken." }));
     // Handed over and not yet heard is still owed.
     floor.tick(0);
     assert.strictEqual(floor.leaving(), "reply title: reply text. Main is broken.");

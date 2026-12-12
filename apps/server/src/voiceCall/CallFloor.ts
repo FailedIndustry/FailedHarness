@@ -28,7 +28,7 @@ export interface CallUpdate {
   readonly title: string;
   /** In full, for the backend model and for reading out when asked. */
   readonly text: string;
-  /** All the voice is given to pass on, when the title or text hold what is not said, such as a notice's code. */
+  /** All the voice is given to pass on, as it is, when a line cut from the title and text would not do. */
   readonly said?: string;
   /** What the backend model does once the owner has heard it. */
   readonly next: string;
@@ -64,7 +64,7 @@ export const oneLine = (text: string) => {
 };
 
 /** What the voice is given to say for an update: what it is about, and one line of it. */
-const spoken = (update: CallUpdate) => oneLine(update.said ?? `${update.title}: ${update.text}`);
+const spoken = (update: CallUpdate) => update.said ?? oneLine(`${update.title}: ${update.text}`);
 
 export const waitingList = (updates: ReadonlyArray<CallUpdate>) =>
   updates.map((update) => `[${update.id}] ${update.title}`).join("; ");
