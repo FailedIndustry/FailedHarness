@@ -43,7 +43,7 @@ Text your Telnyx number. Your text goes to the deep thread as if you had said it
 
 ## What is kept
 
-Every call is kept word for word on the machine that runs T3 Code, in a `voice-calls` folder inside its data folder: one file per call, with what you and the voice said, everything the two models were told and did, and each "flag that". That includes the PIN you say or key in. The audio is not kept. Nothing is removed and nothing leaves the machine; delete the files yourself when you no longer want them.
+Every call is kept word for word on the machine that runs T3 Code, in a `voice-calls` folder inside its data folder: one file per call, with what you and the voice said, everything the two models were told and did, and each "flag that". Your PIN is left out: nothing said before it is accepted is kept, the keys you press are not, and the PIN is blanked wherever it turns up later. The audio is not kept. Nothing is removed and nothing leaves the machine; delete the files yourself when you no longer want them.
 
 ## Hear from the coordinators
 

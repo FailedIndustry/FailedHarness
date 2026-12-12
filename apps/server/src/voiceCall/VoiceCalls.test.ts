@@ -443,7 +443,16 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
         }),
     }),
     Layer.mock(CallRecord.CallRecord)({
-      open: () => Effect.succeed((entry) => Effect.sync(() => void recorded.push(entry))),
+      // Through the real scrub, as a line of the file would be.
+      open: (_direction, pin) =>
+        Effect.succeed((entry) =>
+          Effect.sync(
+            () =>
+              void recorded.push(
+                JSON.parse(CallRecord.withoutPin(pin)(JSON.stringify(entry))) as never,
+              ),
+          ),
+        ),
     }),
     Layer.mock(CallLookups.CallLookups)({
       searchCode: ({ project, query }) =>
@@ -900,8 +909,19 @@ describe("VoiceCalls", () => {
         media: { payload: "AAAA" },
       });
 
-      // "Flag that" marks the moment in the call's record, which holds every word both ways, the
-      // PIN check included, and none of the audio.
+      // A model can repeat the PIN it heard once the call is unlocked.
+      yield* speakAsModel({
+        type: "response.event",
+        event: {
+          type: "response.completed",
+          response: {
+            output: [{ arguments: '{"digits":"4 7 1 9"}', text: "Four, seven, one nine." }],
+          },
+        },
+      });
+
+      // "Flag that" marks the moment in the call's record, which holds every word both ways after
+      // the PIN, and none of the audio. Before it, only what kind of event came is kept.
       yield* speakAsModel(toolCall("flag", { wanted: "Just the PR number." }));
       assert.deepStrictEqual((yield* toolResult(toModel)).output, {
         flagged: true,
@@ -915,7 +935,10 @@ describe("VoiceCalls", () => {
       });
       assert.include(record, '"event":"start"');
       assert.include(record, '"type":"session.start"');
-      assert.include(record, "4 7 1 9");
+      assert.include(record, '"withheld":"before the PIN"');
+      assert.include(record, "[PIN]");
+      for (const pin of ["4 7 1 9", "4719", "seven", 'digits\\":\\"\\"'])
+        assert.notInclude(record.toLowerCase(), pin);
       assert.include(record, "flagged");
       assert.notInclude(record, "AAAA");
       assert.notInclude(record, "f39/");
@@ -1673,6 +1696,9 @@ describe("VoiceCalls", () => {
       yield* Queue.take(h.toModel);
       for (const digit of "4719#") phone.send(JSON.stringify({ event: "dtmf", dtmf: { digit } }));
       assert.include(toolNames(yield* Queue.take(h.toModel)), "read_thread");
+      // The record shows keys were pressed, not which.
+      assert.deepInclude(h.recorded, { from: "phone", event: { event: "dtmf" } });
+      assert.notInclude(JSON.stringify(h.recorded), '"dtmf":{');
       assert.strictEqual((yield* Queue.take(h.toModel)).type, "session.thinking.append");
       assert.include(yield* spokenNote(h.toModel), "they are through");
 

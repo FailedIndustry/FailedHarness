@@ -263,6 +263,15 @@ const decodeToolArguments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+/** A model event with its words taken out: its type, and the type of the event inside it. */
+const kindOnly = (sent: unknown) => {
+  const outer = sent as { type?: unknown; event?: { type?: unknown } } | null;
+  return {
+    type: outer?.type,
+    ...(outer?.event?.type === undefined ? {} : { event: { type: outer.event.type } }),
+    withheld: "before the PIN",
+  };
+};
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Live.LiveServerEvent));
 
 const sameSecret = (given: string, expected: string) => {
@@ -837,7 +846,10 @@ const make = Effect.gen(function* () {
       const session = sessions.get(token);
       if (session === undefined) return;
       const settings = yield* config;
-      const record = yield* records.open(session.direction);
+      const record = yield* records.open(
+        session.direction,
+        yield* requireSettingsSecret(resolver, settings.pin).pipe(Effect.orElseSucceed(() => "")),
+      );
       const phoneWriter = yield* socket.writer;
       const toPhone = (frame: unknown) =>
         phoneWriter.write(JSON.stringify(frame)).pipe(Effect.ignore);
@@ -1137,8 +1149,10 @@ const make = Effect.gen(function* () {
         const event = decodeLiveEvent(raw);
         if (event._tag === "Some" && event.value.type === "session.output_audio.delta")
           return yield* toPhone({ event: "media", media: { payload: event.value.delta } });
-        // As the model sent it, so what the server does not read yet is kept too.
-        yield* record({ from: "model", event: Option.getOrElse(decodeJson(raw), () => raw) });
+        // As the model sent it, so what the server does not read yet is kept too. Until the PIN is
+        // accepted the caller is saying it, so only what kind of event came is kept.
+        const sent = Option.getOrElse(decodeJson(raw), (): unknown => raw);
+        yield* record({ from: "model", event: session.verified ? sent : kindOnly(sent) });
         if (event._tag === "None") return;
         const value = event.value;
         switch (value.type) {
@@ -1235,7 +1249,14 @@ const make = Effect.gen(function* () {
         if (frame._tag === "None") return;
         const value = frame.value;
         if (value.event !== "media")
-          yield* record({ from: "phone", event: Option.getOrElse(decodeJson(data), () => data) });
+          yield* record({
+            from: "phone",
+            // A key pressed before the PIN is accepted is a digit of it.
+            event:
+              value.event === "dtmf" && !session.verified
+                ? { event: "dtmf" }
+                : Option.getOrElse(decodeJson(data), (): unknown => data),
+          });
         switch (value.event) {
           case "start": {
             const first = session.callControlId === null;
