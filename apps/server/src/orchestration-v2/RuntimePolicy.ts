@@ -217,12 +217,10 @@ export const layerFromProjectStore: Layer.Layer<
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
-          ...(input.thread.coordinator === true
-            ? {
-                coordinator: (yield* isScratchProject(input.thread.projectId))
-                  ? ("top" as const)
-                  : ("project" as const),
-              }
+          // No project has no coordinator: one left from when it had runs as an ordinary thread.
+          ...(input.thread.coordinator === true &&
+          !(yield* isScratchProject(input.thread.projectId))
+            ? { coordinator: "project" as const }
             : {}),
           ...(input.thread.quickAnswers === true ? { quickAnswers: true } : {}),
         });

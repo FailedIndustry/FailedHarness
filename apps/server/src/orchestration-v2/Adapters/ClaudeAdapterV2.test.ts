@@ -118,7 +118,6 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import {
   AGENT_FEEDBACK_INSTRUCTIONS,
   COORDINATOR_INSTRUCTIONS,
-  TOP_COORDINATOR_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -463,7 +462,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
   });
 
   it("appends a coordinator's instructions to its system prompt and to no other thread's", () => {
-    const append = (coordinator?: "project" | "top") =>
+    const append = (coordinator?: "project") =>
       (
         ClaudeAdapterV2.makeClaudeQueryOptions({
           modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -476,12 +475,9 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       ).append ?? "";
     const plain = append();
     assert.notInclude(plain, "<project_coordinator>");
-    assert.notInclude(plain, "<top_coordinator>");
     const coordinator = append("project");
     assert.include(coordinator, COORDINATOR_INSTRUCTIONS);
     assert.equal(coordinator.replace(`\n\n${COORDINATOR_INSTRUCTIONS}`, ""), plain);
-    const top = append("top");
-    assert.equal(top.replace(`\n\n${TOP_COORDINATOR_INSTRUCTIONS}`, ""), plain);
   });
 
   it("gives delegated children Claude's subagent prompt cache TTL", () => {

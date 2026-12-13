@@ -133,15 +133,33 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+/**
+ * The deep thread runs T3's tools unasked, so it may only read with them, apart from the few that
+ * pass work on: to a project's coordinator, or to the owner.
+ */
+const refuseDeepThread = ({ caller }: Caller) =>
+  caller?.quickAnswers === true
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "The deep thread does not change things itself. Hand this to the project's coordinator with message_coordinator.",
+        }),
+      )
+    : Effect.void;
+
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
+  Effect.tap(refuseDeepThread),
   Effect.tap(assertLiveCaller),
 );
 
-const orchestratingCaller = refuseReadOnlyClient.pipe(
+const passingOnCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
 );
+
+const orchestratingCaller = passingOnCaller.pipe(Effect.tap(refuseDeepThread));
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
@@ -178,11 +196,14 @@ export const writes = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
     /** What a linked caller is refused, after "cannot". */
     readonly what?: string;
+    /** Whether the deep thread may make it: only what passes work on to someone else. */
+    readonly deepThread?: "allowed";
   },
-) =>
-  declare(
+) => {
+  const caller = options?.deepThread === "allowed" ? passingOnCaller : orchestratingCaller;
+  return declare(
     (params: P) =>
-      orchestratingCaller.pipe(
+      caller.pipe(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -190,8 +211,9 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
-    () => orchestratingCaller,
+    () => caller,
   );
+};
 
 /**
  * Drives work that runs for this environment's owner in modes its definition picks, such as a

@@ -52,6 +52,24 @@ environment without proxying traffic. A [hosted pairing URL](../../apps/web/src/
 puts the backend target in the query and the pairing secret in the URL fragment so the secret never
 reaches the hosted origin, then strips it from history.
 
+## The tunnel to the server's own port
+
+A tunnel carries raw bytes, so a page it brings to this server's own port arrives as a loopback
+client with no credential, which is why that port is refused unless `previewTunnelServesT3Code` is
+on. With it on, the connection is the credential: the server dialled it, so
+[`PreviewTunnelClients`](../../apps/server/src/preview/PreviewTunnelClients.ts) knows which
+loopback peer belongs to which tunnel session, and `/api/auth/preview-tunnel-credential` trades
+that for a one-time pairing credential with the session's own scopes.
+
+- **Only that one route trusts the connection.** Every other route keeps asking for a cookie or
+  token. Do not widen it: every page in the client's webview, a project's dev server included,
+  reaches this port over the same kind of connection.
+- **Origin is the page check.** The route needs `access:write` behind the tunnel and an `Origin`
+  equal to the request's own host, which a browser sends on every POST and another page cannot
+  forge. A GET could not tell the web app from an `<img>` on someone else's page.
+- **The session it issues outlives the tunnel.** It is an ordinary paired browser session, listed
+  and revoked under Sharing & access; revoking the device that opened the tunnel does not end it.
+
 ## Desktop previews tunnel loopback
 
 A desktop webview for a remote environment keeps `localhost` URLs and tunnels loopback connections

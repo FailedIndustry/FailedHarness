@@ -1,4 +1,5 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { expect, it } from "@effect/vitest";
 import {
@@ -17,12 +18,13 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServer } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as PreviewTunnel from "./PreviewTunnel.ts";
+import * as PreviewTunnelClients from "./PreviewTunnelClients.ts";
 
 const listen = (onConnection: (socket: NodeNet.Socket) => void) =>
   Effect.acquireRelease(
@@ -81,6 +83,31 @@ const makeSettings = Effect.fn(function* (
   };
 });
 
+/** Answers with the scopes of the tunnel session this server sees behind the request, if any. */
+const tunnelSessionRoute = HttpRouter.add(
+  "GET",
+  "/tunnel-session",
+  Effect.gen(function* () {
+    const clients = yield* PreviewTunnelClients.PreviewTunnelClients;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    return yield* HttpServerResponse.json({
+      scopes: clients.scopesOf(NodeHttpServerRequest.toIncomingMessage(request).socket) ?? null,
+    });
+  }),
+);
+
+/** The raw answer to a plain request, as a client that came by no tunnel makes it. */
+const requestDirectly = (port: number, path: string) =>
+  new Promise<string>((resolve, reject) => {
+    let answer = "";
+    const socket = NodeNet.createConnection({ host: "127.0.0.1", port }, () =>
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`),
+    );
+    socket.on("data", (chunk) => (answer += chunk.toString()));
+    socket.on("close", () => resolve(answer));
+    socket.on("error", reject);
+  });
+
 /** Serves the tunnel route; `wsTicket=reader` authenticates without terminal:operate. */
 const serveTunnel = (
   sessionInvalidated: Effect.Effect<void> = Effect.never,
@@ -89,9 +116,12 @@ const serveTunnel = (
   Effect.gen(function* () {
     const settingsLayer = settings ?? (yield* makeSettings()).layer;
     const services = yield* Layer.build(
-      HttpRouter.serve(PreviewTunnel.routeLayer, { disableListenLog: true }).pipe(
+      HttpRouter.serve(Layer.mergeAll(PreviewTunnel.routeLayer, tunnelSessionRoute), {
+        disableListenLog: true,
+      }).pipe(
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provide(PreviewTunnel.layer.pipe(Layer.provide(settingsLayer))),
+        Layer.provide(PreviewTunnelClients.layer),
         Layer.provide(
           Layer.mock(SessionStore.SessionStore, {
             cookieName: "t3_session",
@@ -193,6 +223,29 @@ it.effect.each([
     const response = yield* refusal(client);
     expect(response).toEqual({ status: 403, portRefused });
     expect(dialled).toBe(0);
+  }),
+);
+
+it.effect("reaches its own port when set to, as the session that opened the tunnel", () =>
+  Effect.gen(function* () {
+    const settings = yield* makeSettings();
+    yield* settings.set({ previewTunnelServesT3Code: true });
+    const tunnel = yield* serveTunnel(Effect.never, settings.layer);
+    const client = yield* openTunnel(`${tunnel.origin}/api/preview/tunnel?port=${tunnel.port}`);
+    const answered = Promise.withResolvers<string>();
+    let received = "";
+    client.on("error", answered.reject);
+    client.on("open", () =>
+      client.send("GET /tunnel-session HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    );
+    client.on("message", (data: Buffer) => (received += data.toString()));
+    client.on("close", () => answered.resolve(received));
+    expect(yield* Effect.promise(() => answered.promise)).toContain(
+      JSON.stringify({ scopes: [AuthOrchestrationReadScope, AuthTerminalOperateScope] }),
+    );
+    // A connection the tunnel did not open is nobody's, whatever port it comes from.
+    const direct = yield* Effect.promise(() => requestDirectly(tunnel.port, "/tunnel-session"));
+    expect(direct).toContain(JSON.stringify({ scopes: null }));
   }),
 );
 

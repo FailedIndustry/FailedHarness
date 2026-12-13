@@ -60,8 +60,10 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as VoiceCallHttp from "./voiceCall/http.ts";
+import * as CallLookups from "./voiceCall/CallLookups.ts";
+import * as CallRecord from "./voiceCall/CallRecord.ts";
 import * as QuickAnswers from "./voiceCall/QuickAnswers.ts";
-import * as VoiceCallRealtime from "./voiceCall/realtime.ts";
+import * as VoiceCallLive from "./voiceCall/live.ts";
 import * as VoiceCalls from "./voiceCall/VoiceCalls.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -117,6 +119,7 @@ import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
+import * as PreviewTunnelClients from "./preview/PreviewTunnelClients.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -569,6 +572,7 @@ const layerTerminal = TerminalManager.layer(
 
 const layerPreview = Layer.empty.pipe(
   Layer.provideMerge(PreviewTunnel.layer),
+  Layer.provideMerge(PreviewTunnelClients.layer),
   Layer.provideMerge(PreviewManager.layer),
   Layer.provideMerge(layerPortScanner),
 );
@@ -1010,8 +1014,16 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(
     VoiceCalls.layer.pipe(
-      Layer.provide(VoiceCallRealtime.layer),
-      Layer.provide(QuickAnswers.layer),
+      Layer.provide(VoiceCallLive.layer),
+      // Also handed out: a message to no project's coordinator goes to the deep thread.
+      Layer.provideMerge(QuickAnswers.layer),
+      Layer.provide(CallRecord.layer),
+      // The same pull request and issue instances as above, by layer memoization.
+      Layer.provide(
+        CallLookups.layer.pipe(
+          Layer.provide(Layer.merge(layerPullRequestService, layerIssueService)),
+        ),
+      ),
       Layer.provide(SecretResolver.layer),
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(

@@ -6,7 +6,6 @@ import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSe
 import {
   COORDINATOR_INSTRUCTIONS,
   QUICK_ANSWERS_INSTRUCTIONS,
-  TOP_COORDINATOR_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -59,6 +58,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
+import { QuickAnswers } from "../voiceCall/QuickAnswers.ts";
 import { VoiceCalls } from "../voiceCall/VoiceCalls.ts";
 import { ProjectCoordinator } from "../project/ProjectCoordinator.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
@@ -117,6 +117,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(VcsStatusBroadcaster)({}),
   Layer.mock(VoiceCalls)({}),
   Layer.mock(ProjectCoordinator)({}),
+  Layer.mock(QuickAnswers)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -174,9 +175,7 @@ it.effect("agent context matches the committed budget", () =>
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
       // Only a project's coordinator thread carries these, on top of the context above.
       coordinatorInstructionsBytes: utf8Bytes(COORDINATOR_INSTRUCTIONS),
-      // Only the top coordinator, over every project, carries these instead.
-      topCoordinatorInstructionsBytes: utf8Bytes(TOP_COORDINATOR_INSTRUCTIONS),
-      // Only the thread that answers quick questions on a call carries these.
+      // Only the deep thread, over every project, carries these.
       quickAnswersInstructionsBytes: utf8Bytes(QUICK_ANSWERS_INSTRUCTIONS),
       // The model sees these fields. outputSchema and annotations are protocol metadata.
       mcpToolListJsonBytes: utf8Bytes(

@@ -2,8 +2,13 @@
 // connection per WebSocket. Raw bytes, so pages keep their own origin, HMR sockets and TLS.
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
-import { allowsPreviewTunnel, AuthTerminalOperateScope } from "@t3tools/contracts";
-import type * as NodeNet from "node:net";
+import {
+  allowsPreviewTunnel,
+  AuthTerminalOperateScope,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts";
+// @effect-diagnostics nodeBuiltinImport:off - the dialled socket's own port names its session.
+import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,12 +17,13 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import type * as Socket from "effect/socket/Socket";
+import * as Socket from "effect/socket/Socket";
 
 import { authenticateMediaRequest } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { PreviewTunnelClients } from "./PreviewTunnelClients.ts";
 
 const PREVIEW_TUNNEL_ROUTE = "/api/preview/tunnel";
 /**
@@ -60,10 +66,14 @@ export class PreviewTunnelConnectError extends Schema.TaggedError<PreviewTunnelC
 export class PreviewTunnel extends Context.Service<
   PreviewTunnel,
   {
-    /** Connects to a loopback port. `servedPort` is the port the request arrived on. */
+    /**
+     * Connects to a loopback port. `servedPort` is the port the request arrived on, and `scopes`
+     * are those of the session asking.
+     */
     readonly connect: (input: {
       readonly port: number;
       readonly servedPort: number | undefined;
+      readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
     }) => Effect.Effect<
       { readonly reader: Socket.Reader; readonly writer: Socket.Writer },
       PreviewTunnelDisabledError | PreviewTunnelPortRefusedError | PreviewTunnelConnectError,
@@ -79,6 +89,7 @@ export class PreviewTunnel extends Context.Service<
 
 const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettingsService;
+  const clients = yield* PreviewTunnelClients;
   const managedPolicy = serverSettings.managedPolicy;
   const allowedBy = (settings: { readonly enablePreviewTunnel: boolean }) =>
     allowsPreviewTunnel({ settings, managedPolicy });
@@ -103,13 +114,53 @@ const make = Effect.gen(function* () {
     return { reader: yield* socket.reader, writer: yield* socket.writer };
   });
 
+  // As `NodeSocket.makeNet`, but the connection is admitted as its session's before any byte moves.
+  const dialSelf = Effect.fnUntraced(function* (
+    host: string,
+    port: number,
+    scopes: ReadonlyArray<AuthEnvironmentScope>,
+  ) {
+    const socket = yield* NodeSocket.fromDuplex(
+      Effect.acquireRelease(
+        Effect.callback<NodeNet.Socket, Socket.SocketError>((resume) => {
+          const connection = NodeNet.createConnection({ host, port });
+          connection.once("connect", () => {
+            clients.admit(connection, scopes);
+            resume(Effect.succeed(connection));
+          });
+          connection.on("error", (cause) =>
+            resume(
+              Effect.fail(
+                new Socket.SocketError({
+                  reason: new Socket.SocketOpenError({ kind: "Unknown", cause }),
+                }),
+              ),
+            ),
+          );
+          return Effect.sync(() => connection.destroy());
+        }),
+        (connection) => Effect.sync(() => connection.destroy()),
+      ),
+      { openTimeout: CONNECT_TIMEOUT },
+    );
+    return { reader: yield* socket.reader, writer: yield* socket.writer };
+  });
+
   const connect: PreviewTunnel["Service"]["connect"] = Effect.fn("PreviewTunnel.connect")(
-    function* ({ port, servedPort }) {
+    function* ({ port, servedPort, scopes }) {
       yield* Effect.annotateCurrentSpan({ port });
       if (!(yield* enabled)) return yield* new PreviewTunnelDisabledError();
-      // Tunnelling to this server would hand the page an unauthenticated loopback client.
       if (port === servedPort) {
-        return yield* new PreviewTunnelPortRefusedError({ port });
+        // A plain tunnel to this server would hand the page an unauthenticated loopback client.
+        const servesT3Code = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.previewTunnelServesT3Code),
+          Effect.orElseSucceed(() => false),
+        );
+        if (!servesT3Code) return yield* new PreviewTunnelPortRefusedError({ port });
+        return yield* dialSelf("127.0.0.1", port, scopes).pipe(
+          Effect.catch(() => dialSelf("::1", port, scopes)),
+          Effect.mapError((cause) => new PreviewTunnelConnectError({ port, cause })),
+        );
       }
       return yield* dial("127.0.0.1", port).pipe(
         Effect.catch(() => dial("::1", port)),
@@ -174,7 +225,7 @@ const handler = Effect.gen(function* () {
   return yield* Effect.gen(function* () {
     const turnedOff = yield* tunnel.watchTurnedOff;
     // Dialled before the upgrade so a dead port fails the handshake instead of an open socket.
-    const upstream = yield* tunnel.connect({ port, servedPort });
+    const upstream = yield* tunnel.connect({ port, servedPort, scopes: session.scopes });
     const client = yield* request.upgrade;
     const clientReader = yield* client.reader;
     const clientWriter = yield* client.writer;

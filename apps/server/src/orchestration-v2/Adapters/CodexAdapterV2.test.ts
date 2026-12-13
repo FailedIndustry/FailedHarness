@@ -1,9 +1,6 @@
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import {
-  COORDINATOR_INSTRUCTIONS,
-  TOP_COORDINATOR_INSTRUCTIONS,
-} from "@t3tools/provider-core/server/runtimeInstructions";
+import { COORDINATOR_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
@@ -299,7 +296,7 @@ describe("CodexAdapterV2 runtime policy", () => {
 
   it.effect("tells only a coordinator how to coordinate, in its own context entry", () =>
     Effect.gen(function* () {
-      const build = (coordinator?: "project" | "top") =>
+      const build = (coordinator?: "project") =>
         CodexAdapterV2.buildCodexTurnStartParams({
           nativeThreadId: "native-coordinator",
           codexInput: [{ type: "text", text: "Add dark mode" }],
@@ -317,10 +314,6 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.equal(
         coordinator.additionalContext?.["t3_code_coordinator"]?.value,
         COORDINATOR_INSTRUCTIONS,
-      );
-      assert.equal(
-        (yield* build("top")).additionalContext?.["t3_code_coordinator"]?.value,
-        TOP_COORDINATOR_INSTRUCTIONS,
       );
       for (const other of [yield* build()]) {
         assert.notProperty(other.additionalContext ?? {}, "t3_code_coordinator");

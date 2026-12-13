@@ -275,6 +275,7 @@ export const make = Effect.gen(function* () {
       threadStop: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       previewTunnelSetting: true,
+      previewTunnelServesT3CodeSetting: true,
       environmentIcon: true,
       projectCloneTracking: true,
       projectOrganization: true,

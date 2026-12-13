@@ -22,6 +22,7 @@ import {
   mcpClientScopes,
 } from "@t3tools/contracts";
 import type { AuthEnvironmentScope, DpopFailureReason } from "@t3tools/contracts";
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import { parseOAuthScope } from "@t3tools/shared/oauthScope";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
@@ -35,6 +36,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { PreviewTunnelClients } from "../preview/PreviewTunnelClients.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
@@ -289,6 +291,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const tunnelClients = yield* PreviewTunnelClients;
 
     return handlers
       .handle(
@@ -516,6 +519,44 @@ export const layer = HttpApiBuilder.group(
               }
             }
             return yield* serverAuth.issuePairingCredential(args.payload);
+          },
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("pairing_credential_issuance_failed", error),
+          ),
+          Effect.catchTags({
+            ManagedPolicyRefusedError: (error) =>
+              Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
+          }),
+        ),
+      )
+      .handle(
+        "previewTunnelCredential",
+        Effect.fn("environment.auth.previewTunnelCredential")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.name);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const scopes = tunnelClients.scopesOf(
+              // Absent when the request did not arrive on a socket of this server's.
+              NodeHttpServerRequest.toIncomingMessage(request).socket ?? {},
+            );
+            const host = request.headers.host;
+            // Every page in the client's webview reaches this port over the same tunnel, so only
+            // this server's own page may sign in. A browser sends Origin on every POST.
+            if (scopes === undefined || !host || request.headers.origin !== `http://${host}`) {
+              return yield* new EnvironmentHttpForbiddenError({
+                message: "This request did not come from T3 Code opened through a preview tunnel.",
+              });
+            }
+            if (!scopes.includes(AuthAccessWriteScope)) {
+              return yield* new EnvironmentHttpForbiddenError({
+                message: "The session behind this preview tunnel cannot sign in other clients.",
+              });
+            }
+            yield* appendCredentialResponseHeaders;
+            return yield* serverAuth.issuePairingCredential({
+              scopes: scopes.filter(Schema.is(AuthGrantScope)),
+              label: "Localhost preview",
+            });
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("pairing_credential_issuance_failed", error),

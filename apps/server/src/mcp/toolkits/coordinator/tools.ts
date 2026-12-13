@@ -4,12 +4,14 @@ import { Tool, Toolkit } from "effect/ai";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectCoordinator from "../../../project/ProjectCoordinator.ts";
+import * as QuickAnswers from "../../../voiceCall/QuickAnswers.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
   ProjectCoordinator.ProjectCoordinator,
+  QuickAnswers.QuickAnswers,
 ];
 
 const CoordinatorStatusTool = Tool.make("coordinator_status", {
@@ -39,10 +41,10 @@ const CoordinatorStatusTool = Tool.make("coordinator_status", {
 
 const MessageCoordinatorTool = Tool.make("message_coordinator", {
   description:
-    "Message a project's coordinator, starting it if it has none, or with no project the top coordinator over every project. Its reply comes back to you.",
+    "Message a project's coordinator, starting it if it has none, or with no project the deep thread, which sees every project. Its reply comes back to you.",
   parameters: Schema.Struct({
     project: Schema.optional(Schema.String).annotate({
-      description: "The project's name, part of it, or its id. Omit for the top coordinator.",
+      description: "The project's name, part of it, or its id. Omit for the deep thread.",
     }),
     message: Schema.String.check(Schema.isMinLength(1)),
     mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])).annotate({

@@ -1431,6 +1431,25 @@ function ConnectionsSettingsContent({
                 }
               />
             ) : null}
+            {accessServerConfig?.environment.capabilities.previewTunnelServesT3CodeSetting &&
+            allowsPreviewTunnel(accessServerConfig) ? (
+              <SettingsRow
+                title={gt("T3 Code in the preview tunnel")}
+                description={gt(
+                  "Lets a device open this server's own web app in its localhost preview, at localhost and this server's port, signed in as that device. For a phone app that lacks screens this server has.",
+                )}
+                control={
+                  <Switch
+                    checked={accessServerConfig.settings.previewTunnelServesT3Code}
+                    disabled={!canWriteAccess}
+                    aria-label={gt("Open T3 Code through the preview tunnel")}
+                    onCheckedChange={(enabled) =>
+                      void updateAccessSettings({ previewTunnelServesT3Code: enabled })
+                    }
+                  />
+                }
+              />
+            ) : null}
             {accessEnvironment ? (
               <details className="group px-3 sm:px-4">
                 <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">

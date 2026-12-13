@@ -227,25 +227,35 @@ describe("CoordinatorReportReactor", () => {
   );
 
   it.effect(
-    "wakes the top coordinator with the pairing when a project coordinator answers what it sent",
+    "wakes a project coordinator with the pairing when the deep thread answers what it asked up",
     () =>
       Effect.gen(function* () {
-        const projectCoordinator = thread(CHILD, { title: "Coordinator", coordinator: true });
+        const deepThread = thread(CHILD, { title: "Deep thread", quickAnswers: true });
         const [wake] = yield* react(runEvent(run()), {
-          coordinator: thread(COORDINATOR, { title: "Top coordinator" }),
-          child: projectCoordinator,
-          reply: "Started Invoice export from main.",
+          child: deepThread,
+          reply: "Yes, share the auth library.",
         });
         if (wake?.type !== "message.dispatch") return assert.fail("no wake");
         assert.strictEqual(wake.threadId, COORDINATOR);
-        assert.include(wake.text, 'Thread "Coordinator" (threadId child) finished its turn');
+        assert.include(wake.text, 'Thread "Deep thread" (threadId child) finished its turn');
         assert.include(wake.text, 'You said: "Add a CSV export button."');
-        assert.include(wake.text, 'It answered: "Started Invoice export from main."');
+        assert.include(wake.text, 'It answered: "Yes, share the auth library."');
 
-        // A coordinator never reports a turn to itself, which would loop.
+        // A thread never reports a turn to itself, which would loop.
         const own = run({ userMessageId: FROM_ITSELF });
+        assert.lengthOf(yield* react(runEvent(own), { child: deepThread, childRun: own }), 0);
+
+        // The deep thread is not woken by what it handed on: the coordinator tells the owner.
         assert.lengthOf(
-          yield* react(runEvent(own), { child: projectCoordinator, childRun: own }),
+          yield* react(runEvent(run()), {
+            coordinator: thread(COORDINATOR, {
+              title: "Deep thread",
+              coordinator: false,
+              quickAnswers: true,
+            }),
+            child: thread(CHILD, { title: "Coordinator", coordinator: true }),
+            reply: "Started Invoice export from main.",
+          }),
           0,
         );
       }),

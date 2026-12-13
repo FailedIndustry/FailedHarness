@@ -70,7 +70,7 @@ export function CoordinatorModelSettings() {
     if (reason) {
       toastManager.add({
         type: "error",
-        title: gt("Quick answers model not saved"),
+        title: gt("Deep thread model not saved"),
         description: reason,
       });
       return;
@@ -85,7 +85,7 @@ export function CoordinatorModelSettings() {
         settingKeys={["coordinatorModelSelection"]}
         {...setting("coordinator-model")}
         description={gt(
-          "The model the top coordinator and each project's coordinator start on. When off, they use the default model for new threads, else the last one used.",
+          "The model each project's coordinator starts on. When off, they use the default model for new threads, else the last one used.",
         )}
         control={
           connectedEnvironments.length === 0 ? (
@@ -164,7 +164,7 @@ export function CoordinatorModelSettings() {
                 instanceEntries={entries}
                 modelOptionsByInstance={quickModelOptions}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                triggerAriaLabel={gt("Quick answers model")}
+                triggerAriaLabel={gt("Deep thread model")}
                 getModelDisabledReason={modelDisabledReason}
                 onInstanceModelChange={(instanceId, model) =>
                   setQuickModel(pickModelSelection(quick, instanceId, model))

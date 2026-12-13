@@ -40,6 +40,10 @@ The rest of this document is meant to help you navigate the codebase and make ch
 
 Of note: Most T3 Code contributions will come from T3 Code itself, often controlled remotely. This means you should be careful about accessing data, killing dev servers, and other things that may damage the T3 Code instance that the contributor is using.
 
+## Bring risks to the owner first
+
+When privacy, reliability, or another concern would add complexity or change the scope of what was asked, stop and present the risk and the options to the owner. Proceed only after they accept one. If they decline, leave it out or handle it the way they direct. Do not add safeguards nobody asked for.
+
 ## Terminology
 
 - **you** = the agent reading this file. **we / us / maintainers** = Theo, Julius, and the people building T3 Code. **user** = person driving coding agents in T3 Code. **agent** = coding agent running inside T3 Code.
