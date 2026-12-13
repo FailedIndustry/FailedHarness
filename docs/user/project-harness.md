@@ -30,7 +30,7 @@ The harness keeps installed tools and downloads in a cache folder shared by the 
 
 On a thread with its own worktree, or on a pull request whose branch has one, choose **Play this branch**. The session starts right away and takes over the main area beside the sidebar. While the harness builds the branch and loads the app, the view shows what it is doing; the picture appears once the app is ready to play. The app is isolated from the network, and the session records so you can mark moments.
 
-- **Marks.** A mark notes a moment, or with **last N seconds** what just happened, so it becomes evidence in the packet. Only recorded sessions take marks.
+- **Marks.** A mark notes a moment, or with **last N seconds** what just happened, so it becomes evidence in the packet. Only recorded sessions take marks. While you play, `F8` marks a screenshot of the moment and `F9` marks a clip of the range you picked (the last 30 seconds if none), without leaving the game. A shortcut uses the note you typed, or a stock note if the field is empty. The game does not receive these two keys; change them under **Settings → Keybindings** if it needs them.
 - **Keyboard and pointer.** When T3 Code is served over HTTPS (for example with Tailscale Serve), the stream gets Escape and the clipboard. Over plain HTTP, Escape releases the pointer instead of reaching the game. Use the fullscreen button for keyboard lock.
 - **Network reach.** The stream travels through T3 Code's own connection, so it works wherever T3 Code does, including remote connections.
 - **Forgotten sessions.** A session you play stops by itself after 10 minutes with nobody watching it, and an agent's after 30 minutes without use, so none keeps the machine busy.

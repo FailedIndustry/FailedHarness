@@ -13,6 +13,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { withHarnessStreamKeys } from "@t3tools/shared/harnessStreamKeys";
+
 import { requestUrl } from "../requestUrl.ts";
 import * as HarnessService from "./HarnessService.ts";
 
@@ -117,6 +119,15 @@ const tunnelWebSocket = Effect.fn("HarnessStreamProxy.tunnelWebSocket")(function
   return HttpServerResponse.empty();
 });
 
+const readText = (message: NodeHttp.IncomingMessage) =>
+  Effect.callback<string | null>((resume) => {
+    const chunks: Array<Buffer> = [];
+    message.on("data", (chunk: Buffer) => chunks.push(chunk));
+    message.once("end", () => resume(Effect.succeed(Buffer.concat(chunks).toString("utf8"))));
+    message.once("error", () => resume(Effect.succeed(null)));
+    return Effect.sync(() => message.destroy());
+  });
+
 const proxyHttp = Effect.fn("HarnessStreamProxy.proxyHttp")(function* (
   request: HttpServerRequest.HttpServerRequest,
   upstreamPath: string,
@@ -151,12 +162,26 @@ const proxyHttp = Effect.fn("HarnessStreamProxy.proxyHttp")(function* (
   headers["cache-control"] = "no-store, no-transform";
   // The page's URL holds the viewer token; no request from it may carry that elsewhere.
   headers["referrer-policy"] = "no-referrer";
+  const status = response.statusCode ?? 502;
+  // The page is the one file changed on its way through: it gets the script that keeps T3 Code's
+  // shortcuts from the game.
+  if (request.method === "GET" && /^text\/html\b/i.test(headers["content-type"] ?? "")) {
+    const page = yield* readText(response);
+    if (page === null) {
+      return HttpServerResponse.text("The session's stream is not answering", { status: 502 });
+    }
+    return HttpServerResponse.text(withHarnessStreamKeys(page), {
+      status,
+      headers,
+      contentType: headers["content-type"],
+    });
+  }
   return HttpServerResponse.stream(
     NodeStream.fromReadable<Uint8Array>({ evaluate: () => response }).pipe(
       Stream.interruptWhen(target.revoked),
     ),
     {
-      status: response.statusCode ?? 502,
+      status,
       headers,
       ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
     },

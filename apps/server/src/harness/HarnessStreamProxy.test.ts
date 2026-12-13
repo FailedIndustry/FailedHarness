@@ -10,6 +10,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { HttpRouter } from "effect/http";
 
+import { HARNESS_STREAM_COMMAND } from "@t3tools/shared/harnessStreamKeys";
+
 import * as HarnessService from "./HarnessService.ts";
 import * as HarnessStreamProxy from "./HarnessStreamProxy.ts";
 
@@ -33,7 +35,11 @@ const fixture = async () => {
       "set-cookie": "selkies=1",
       "x-frame-options": "DENY",
     });
-    response.end("<html>selkies</html>");
+    response.end(
+      request.url?.endsWith("/page")
+        ? "<!doctype html><html><head><title>Selkies</title></head><body></body></html>"
+        : "<html>selkies</html>",
+    );
   });
   await new Promise<void>((resolve) => upstream.listen(socketPath, resolve));
   const { handler, dispose } = HttpRouter.toWebHandler(
@@ -89,6 +95,19 @@ describe("harness stream proxy", () => {
     expect(response.headers.get("set-cookie")).toBeNull();
     expect(response.headers.get("x-frame-options")).toBeNull();
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it("puts the shortcut script first in the stream page's head, ahead of the page's own scripts", async () => {
+    const { handler } = await fixture();
+    const response = await handler(
+      new Request(`http://t3.test/api/harness/stream/${SESSION}/${TOKEN}/page`),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    const page = await response.text();
+    expect(page.startsWith("<!doctype html><html><head><script>")).toBe(true);
+    expect(page).toContain(HARNESS_STREAM_COMMAND);
+    expect(page.endsWith("</script><title>Selkies</title></head><body></body></html>")).toBe(true);
   });
 
   it("answers an unknown session or viewer token with 404 and contacts nothing", async () => {

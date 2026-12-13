@@ -171,6 +171,10 @@
       "types": "./src/appLinks.ts",
       "import": "./src/appLinks.ts"
     },
+    "./harnessStreamKeys": {
+      "types": "./src/harnessStreamKeys.ts",
+      "import": "./src/harnessStreamKeys.ts"
+    },
     "./htmlRender": {
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"

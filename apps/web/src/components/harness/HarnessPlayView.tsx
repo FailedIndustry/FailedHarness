@@ -7,6 +7,11 @@ import {
   type HarnessSession,
   type HarnessSessionId,
 } from "@t3tools/contracts";
+import {
+  HARNESS_STREAM_COMMAND,
+  HARNESS_STREAM_READY,
+  HARNESS_STREAM_SHORTCUTS,
+} from "@t3tools/shared/harnessStreamKeys";
 import { msg, T, useGT } from "gt-react";
 import {
   Gamepad2Icon,
@@ -16,26 +21,34 @@ import {
   WifiIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { m } from "../../i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { harnessEnvironment, harnessSnapshotAtom } from "../../state/harness";
 import { useEnvironmentQuery } from "../../state/query";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { usePreparedConnection } from "../../state/session";
+import { registerCommands } from "../../shortcuts/dispatcher";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebar } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import {
+  harnessStreamShortcuts,
   harnessViewerUrl,
+  isHarnessMarkCommand,
+  MARK_CLIP_DEFAULT_SECONDS,
   MARK_LAST_SECONDS_CHOICES,
   type HarnessCheckout,
+  type HarnessMarkCommand,
 } from "./harnessPlay.logic";
 import { closeHarnessPlay, restartHarnessPlay, useHarnessPlayStore } from "./harnessPlayStore";
 
@@ -102,7 +115,12 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
         ) : null}
         <div className="ms-auto flex min-w-0 items-center gap-1">
           {session !== null && live && session.recorded ? (
-            <MarkForm session={session} canOperate={canOperate} checkout={checkout} />
+            <MarkForm
+              session={session}
+              canOperate={canOperate}
+              checkout={checkout}
+              stageRef={stageRef}
+            />
           ) : null}
           {session?.streamed && live ? (
             <>
@@ -494,10 +512,12 @@ function MarkForm({
   session,
   canOperate,
   checkout,
+  stageRef,
 }: {
   session: HarnessSession;
   canOperate: boolean;
   checkout: HarnessCheckout;
+  stageRef: RefObject<HTMLDivElement | null>;
 }) {
   const gt = useGT();
   const mark = useAtomCommand(harnessEnvironment.mark, { reportFailure: false });
@@ -506,16 +526,21 @@ function MarkForm({
   const [saving, setSaving] = useState(false);
   const enabled = canOperate && session.phase === "running";
 
-  const submit = async () => {
-    const trimmed = note.trim();
-    if (!enabled || trimmed.length === 0 || saving) return;
+  const formSeconds = lastSeconds === "moment" ? undefined : Number(lastSeconds);
+  const clipSeconds = formSeconds ?? MARK_CLIP_DEFAULT_SECONDS;
+
+  /** A shortcut marks at once, with the typed note if there is one; the form needs a note. */
+  const submit = useStableCallback(async (command: HarnessMarkCommand | null) => {
+    const typed = note.trim();
+    if (!enabled || saving || (command === null && typed.length === 0)) return;
     setSaving(true);
-    const seconds = lastSeconds === "moment" ? undefined : Number(lastSeconds);
+    const seconds =
+      command === null ? formSeconds : command === "harness.markClip" ? clipSeconds : undefined;
     const result = await mark({
       environmentId: checkout.environmentId,
       input: {
         sessionId: session.id,
-        note: trimmed,
+        note: typed.length > 0 ? typed : m(msg("Marked from the keyboard")),
         ...(seconds === undefined ? {} : { lastSeconds: seconds }),
       },
     });
@@ -528,8 +553,62 @@ function MarkForm({
           thrownErrorMessage(squashAtomCommandFailure(result), m) ??
           m(msg("The harness request failed.")),
       });
-    } else setNote("");
-  };
+      return;
+    }
+    setNote("");
+    // The form shows its own result; a key pressed mid-game has nothing else to answer it.
+    if (command !== null) {
+      toastManager.add({
+        type: "success",
+        title:
+          seconds === undefined
+            ? m(msg("Screenshot marked"))
+            : m(msg("Clip marked: last {seconds}s", { seconds })),
+      });
+    }
+  });
+
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const screenshotKey = shortcutLabelForCommand(keybindings, "harness.markScreenshot");
+  const clipKey = shortcutLabelForCommand(keybindings, "harness.markClip");
+  const streamShortcuts = enabled ? harnessStreamShortcuts(keybindings, navigator.platform) : [];
+  const streamWindow = useStableCallback(
+    () => stageRef.current?.querySelector("iframe")?.contentWindow ?? null,
+  );
+  const postStreamShortcuts = useStableCallback(() => {
+    streamWindow()?.postMessage({ t3: HARNESS_STREAM_SHORTCUTS, shortcuts: streamShortcuts }, "*");
+  });
+  const streamShortcutsKey = JSON.stringify(streamShortcuts);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the stream page, another document, which keys to keep from the game
+  useEffect(postStreamShortcuts, [postStreamShortcuts, streamShortcutsKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hears the mark keys from the app's own window and, through the stream page's messages, from the game
+  useEffect(() => {
+    const press = (command: HarnessMarkCommand) => (event: KeyboardEvent) => {
+      event.preventDefault();
+      if (!event.repeat) void submit(command);
+    };
+    const unregister = registerCommands(
+      {
+        "harness.markScreenshot": press("harness.markScreenshot"),
+        "harness.markClip": press("harness.markClip"),
+      },
+      { capture: true },
+    );
+    const onMessage = (event: MessageEvent) => {
+      const data: unknown = event.data;
+      if (event.source === null || event.source !== streamWindow()) return;
+      if (typeof data !== "object" || data === null || !("t3" in data)) return;
+      if (data.t3 === HARNESS_STREAM_READY) postStreamShortcuts();
+      if (data.t3 === HARNESS_STREAM_COMMAND && "command" in data) {
+        if (isHarnessMarkCommand(data.command)) void submit(data.command);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      unregister();
+      window.removeEventListener("message", onMessage);
+    };
+  }, [submit, postStreamShortcuts, streamWindow]);
 
   const choices: Record<string, string> = {
     moment: gt("Now"),
@@ -546,7 +625,7 @@ function MarkForm({
       className="flex min-w-0 items-center gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit(null);
       }}
     >
       <Input
@@ -587,6 +666,22 @@ function MarkForm({
         {saving ? <Spinner /> : null}
         <T context="verb, marks a moment of the recording">Mark</T>
       </Button>
+      {screenshotKey === null && clipKey === null ? null : (
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground max-lg:hidden">
+          {screenshotKey === null ? null : (
+            <>
+              <Kbd>{screenshotKey}</Kbd>
+              <T context="what a keyboard shortcut marks in a recording">screenshot</T>
+            </>
+          )}
+          {clipKey === null ? null : (
+            <>
+              <Kbd>{clipKey}</Kbd>
+              {gt("last {seconds}s", { seconds: clipSeconds })}
+            </>
+          )}
+        </span>
+      )}
     </form>
   );
 }
