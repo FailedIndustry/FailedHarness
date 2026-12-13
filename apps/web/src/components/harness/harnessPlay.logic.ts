@@ -3,12 +3,16 @@ import type {
   EnvironmentId,
   HarnessDescription,
   ProjectId,
+  ResolvedKeybindingsConfig,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import type { HarnessStreamShortcut } from "@t3tools/shared/harnessStreamKeys";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { effectiveShortcutsForCommand } from "../../keybindings";
+import { isMacPlatform } from "../../lib/utils";
 
 /** A checkout a harness session runs in, and the thread it belongs to when there is one. */
 export interface HarnessCheckout {
@@ -25,6 +29,33 @@ export const PLAYTEST_PROMPT =
   "Run a playtest of this branch with the project's harness: call harness_session_start (it runs hidden and recorded), play each claim of the change through the harness's own commands, mark what you see with harness_mark, then call harness_session_stop, which stores the review packet. Report each claim as seen or not.";
 
 export const MARK_LAST_SECONDS_CHOICES = [10, 30, 60] as const;
+
+/** What the clip shortcut marks while the range is left on "Now". */
+export const MARK_CLIP_DEFAULT_SECONDS = 30;
+
+const HARNESS_MARK_COMMANDS = ["harness.markScreenshot", "harness.markClip"] as const;
+export type HarnessMarkCommand = (typeof HARNESS_MARK_COMMANDS)[number];
+
+export const isHarnessMarkCommand = (value: unknown): value is HarnessMarkCommand =>
+  HARNESS_MARK_COMMANDS.some((command) => command === value);
+
+/** The mark shortcuts as the stream page matches them: `mod` is the platform's own key. */
+export function harnessStreamShortcuts(
+  keybindings: ResolvedKeybindingsConfig,
+  platform: string,
+): ReadonlyArray<HarnessStreamShortcut> {
+  const mac = isMacPlatform(platform);
+  return HARNESS_MARK_COMMANDS.flatMap((command) =>
+    effectiveShortcutsForCommand(keybindings, command, { platform }).map((shortcut) => ({
+      command,
+      key: shortcut.key,
+      metaKey: shortcut.metaKey || (shortcut.modKey && mac),
+      ctrlKey: shortcut.ctrlKey || (shortcut.modKey && !mac),
+      shiftKey: shortcut.shiftKey,
+      altKey: shortcut.altKey,
+    })),
+  );
+}
 
 /** A checkout offers play only when its `t3.json` declares a harness. */
 export const offersHarness = (

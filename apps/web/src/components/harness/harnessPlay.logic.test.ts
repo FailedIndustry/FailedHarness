@@ -1,7 +1,9 @@
 import { ProjectId, type HarnessDescription } from "@t3tools/contracts";
+import { compileResolvedKeybindingsConfig, DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  harnessStreamShortcuts,
   harnessViewerUrl,
   offersHarness,
   pickBranchCheckoutThread,
@@ -134,5 +136,41 @@ describe("pickBranchCheckoutThread", () => {
 
   it("finds nothing when no thread checks the branch out", () => {
     expect(pickBranchCheckoutThread([thread("a")], { projectId, branch: "main" })).toBeNull();
+  });
+});
+
+describe("harnessStreamShortcuts", () => {
+  const withKeys = (rules: ReadonlyArray<{ key: string; command: "harness.markClip" }>) =>
+    compileResolvedKeybindingsConfig([...DEFAULT_KEYBINDINGS, ...rules]);
+
+  it("gives the stream page F8 for a screenshot and F9 for a clip by default", () => {
+    expect(harnessStreamShortcuts(withKeys([]), "Linux")).toEqual([
+      {
+        command: "harness.markScreenshot",
+        key: "f8",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      },
+      {
+        command: "harness.markClip",
+        key: "f9",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      },
+    ]);
+  });
+
+  it("resolves a rebound mod chord to the platform's own key", () => {
+    const keys = withKeys([{ key: "mod+shift+m", command: "harness.markClip" }]);
+    const clip = (platform: string) =>
+      harnessStreamShortcuts(keys, platform).find(
+        (shortcut) => shortcut.command === "harness.markClip" && shortcut.key === "m",
+      );
+    expect(clip("MacIntel")).toMatchObject({ metaKey: true, ctrlKey: false, shiftKey: true });
+    expect(clip("Linux")).toMatchObject({ metaKey: false, ctrlKey: true, shiftKey: true });
   });
 });
