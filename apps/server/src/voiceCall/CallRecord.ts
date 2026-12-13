@@ -41,6 +41,8 @@ const SPOKEN = ["zero|oh", "one", "two", "three", "four", "five", "six", "seven"
 /**
  * Takes the PIN out of text, as digits or as spoken words, run together or spaced out. A model
  * can repeat what it heard at any point in a call, so this runs over every line of a record.
+ * Known and accepted by the owner: it works one line at a time and digit by digit, so a PIN split
+ * across streamed events, or said as grouped numbers ("forty-seven nineteen"), gets through.
  */
 export const withoutPin = (pin: string) => {
   const digits = [...pin.replace(/\D/g, "")];
