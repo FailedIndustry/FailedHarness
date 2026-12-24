@@ -76,6 +76,9 @@ export const sessionStart = (input: {
   type: "session.start",
   session: {
     model: LIVE_MODEL,
+    // The owner stops to think in the middle of a long request. At the default the voice took
+    // those pauses for the end of their turn and answered over them. Fixed for the session.
+    speech_eagerness: "low",
     instructions: input.instructions,
     input: [
       {

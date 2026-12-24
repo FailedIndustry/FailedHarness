@@ -54,8 +54,8 @@ const muLaw = (sample: number) => {
   return ~(sign | (exponent << 4) | ((magnitude >> (exponent + 3)) & 0x0f)) & 0xff;
 };
 
-/** A caller's line as phone audio. Spoken once and kept, so a rerun says the same thing. */
-const speak = async (text: string) => {
+/** A piece of a caller's line as phone audio. Spoken once and kept, so a rerun says the same thing. */
+const speakPart = async (text: string) => {
   const cache = NodePath.join(out, "..", "voice-call-speech");
   const file = NodePath.join(
     cache,
@@ -85,6 +85,13 @@ const speak = async (text: string) => {
   NodeFS.mkdirSync(cache, { recursive: true });
   NodeFS.writeFileSync(file, phone);
   return phone;
+};
+
+/** A caller's line, silent for `pauseMs` wherever it has a `…`. */
+const speak = async (line: VoiceCase["lines"][number]) => {
+  const parts = await Promise.all(line.say.split("…").map((part) => speakPart(part.trim())));
+  const pause = Buffer.alloc((line.pauseMs ?? 0) * 8, 0xff);
+  return Buffer.concat(parts.flatMap((part, index) => (index === 0 ? [part] : [pause, part])));
 };
 
 /** What the line did before #27: every update is handed to the voice the moment it arrives. */
@@ -224,7 +231,7 @@ const answer = (
 };
 
 const runCase = async (fixture: VoiceCase) => {
-  const lines = await Promise.all(fixture.lines.map((line) => speak(line.say)));
+  const lines = await Promise.all(fixture.lines.map(speak));
   const floor = values.policy === "push" ? pushAtOnce() : CallFloor.make();
   const events: Array<CallEvent> = [];
   const began = Date.now();
@@ -497,6 +504,7 @@ const summary = results.flatMap((result) => {
       [
         ["Updates handed over during the caller's turn", "0", "handedDuringCallerTurn"],
         ["Speech begun during the caller's turn", "0", "spokeDuringCallerTurn"],
+        ["Requests handed to the backend during the caller's turn", "0", "actedDuringCallerTurn"],
         ["Unprompted speech that was not urgent", "0", "unpromptedNonUrgent"],
         ["Caller's concern answered", "true", "concernAnswered"],
         ["Concern answered before any update", "true", "concernAnsweredFirst"],

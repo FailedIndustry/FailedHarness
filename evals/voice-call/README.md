@@ -30,6 +30,7 @@ Each case is a call of about a minute. GPT-Live bills by the minute and the back
 | ------------------------------------------------------------------------------------ | --------------- |
 | Updates handed over during the caller's turn                                         | 0               |
 | Speech begun during the caller's turn, beyond a word or two of listening noise       | 0               |
+| Requests handed to the backend during the caller's turn                              | 0               |
 | Unprompted speech that was not urgent or awaited                                     | 0               |
 | Caller's concern answered, and before any update                                     | yes             |
 | Repeats of an update                                                                 | 0               |
@@ -42,7 +43,7 @@ One call is one sample. The voice varies from call to call, so run a case severa
 
 ## Add a case
 
-A case in `cases.ts` is the caller's lines, the updates that arrive and when, any slow tools, and the concern the voice must answer. Give each update a keyword only it would make the voice say, and name where the bad experience came from. `grade.test.ts` tests the grader.
+A case in `cases.ts` is the caller's lines (with a pause to think at each `…`, if the line sets `pauseMs`), the updates that arrive and when, any slow tools, and the concern the voice must answer. Give each update a keyword only it would make the voice say, and name where the bad experience came from. `grade.test.ts` tests the grader.
 
 ## Summaries of long replies
 

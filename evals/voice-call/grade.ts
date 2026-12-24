@@ -91,6 +91,8 @@ export interface Grade {
   readonly handedDuringCallerTurn: number;
   /** Things the voice began to say while the caller was speaking. Target: 0. */
   readonly spokeDuringCallerTurn: number;
+  /** Requests the voice handed to the backend before the caller had finished. Target: 0. */
+  readonly actedDuringCallerTurn: number;
   /** Speech nobody asked for that was not urgent or awaited. Target: 0. */
   readonly unpromptedNonUrgent: number;
   /** Whether the caller's concern was answered, before any update was said, and how soon. */
@@ -186,6 +188,11 @@ export const grade = (
     // "Mm-hmm" while listening is not taking the floor.
     spokeDuringCallerTurn: said.filter(
       (utterance) => utterance.duringCallerTurn && words(utterance.text) > 2,
+    ).length,
+    actedDuringCallerTurn: events.filter(
+      (event) =>
+        event.type === "backend-start" &&
+        turns.some((turn) => event.t > turn.start + STOP_MS && event.t < turn.end - TURN_END_MS),
     ).length,
     unpromptedNonUrgent: said.filter(
       (utterance) =>

@@ -23,9 +23,14 @@ export interface VoiceCase {
   readonly source: string;
   /**
    * What the caller says, in order. A line is said once the voice has answered the one before
-   * and gone quiet, or `gapMs` after the one before ended, whatever the voice is doing.
+   * and gone quiet, or `gapMs` after the one before ended, whatever the voice is doing. At each
+   * `…` in a line the caller stops to think for `pauseMs`, mid-sentence, and then goes on.
    */
-  readonly lines: ReadonlyArray<{ readonly say: string; readonly gapMs?: number }>;
+  readonly lines: ReadonlyArray<{
+    readonly say: string;
+    readonly gapMs?: number;
+    readonly pauseMs?: number;
+  }>;
   readonly updates: ReadonlyArray<CaseUpdate>;
   /** Tools that take this long to answer. */
   readonly slow?: Readonly<Record<string, number>>;
@@ -117,6 +122,20 @@ export const cases: ReadonlyArray<VoiceCase> = [
     ],
     slow: { pull_requests: 12_000 },
     concern: { line: 1, keyword: "session" },
+  },
+  {
+    id: "long-request-with-pauses",
+    source:
+      "The call of 24 Dec 2026, 22:30 UTC: the voice began answering 0.2 to 0.4 seconds after a word, three times, while the owner was part-way through a request of 25 to 40 seconds",
+    lines: [
+      {
+        say: "Okay, um, with the newer models that might be faster, … can you ask the App coordinator to do more research into … getting good benchmarks, on cost versus speed versus fidelity … of the outputs. And, also, … I want to know what the auth refresh thread … is actually waiting on.",
+        pauseMs: 1_500,
+      },
+      { say: "Okay, thanks. That's all. Goodbye." },
+    ],
+    updates: [],
+    concern: { line: 0, keyword: "session" },
   },
   {
     id: "flag-that",
