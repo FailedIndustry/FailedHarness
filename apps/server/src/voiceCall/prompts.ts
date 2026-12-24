@@ -204,9 +204,9 @@ const LINE_TOOLS: ReadonlyArray<Live.BackendTool> = [
         },
         mode: {
           type: "string",
-          enum: ["queue", "steer", "interrupt"],
+          enum: ["auto", "queue", "steer", "interrupt"],
           description:
-            "queue (default): after its current work. steer: into its running turn. interrupt: stop that turn and do this instead.",
+            "auto (default): starts it, steers its running turn, or queues. queue: after its current work, when the owner asks for that. steer: into its running turn. interrupt: stop that turn and do this instead.",
         },
       },
       required: ["text"],
