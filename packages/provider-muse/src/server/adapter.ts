@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts";
 import type { MuseSettings } from "../settings.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { WORKTREE_ID_ENV } from "@t3tools/shared/computeEnvironment";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import * as Cause from "effect/Cause";
@@ -1794,7 +1795,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         const epoch = ++hostEpoch;
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const environment = McpProviderSession.withAgentDeviceEnvironment(
-          options.environment,
+          input.runtimePolicy.worktreeId === undefined
+            ? options.environment
+            : { ...options.environment, [WORKTREE_ID_ENV]: input.runtimePolicy.worktreeId },
           mcpSession,
         );
         const launch = yield* agentScope.wrap({

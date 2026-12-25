@@ -46,6 +46,18 @@ describe("mergeProviderInstanceEnvironment", () => {
     ),
   );
 
+  it.effect("puts farm in front of a PATH the instance configures", () =>
+    Effect.gen(function* () {
+      const environment = yield* mergeProviderInstanceEnvironment(
+        [{ name: "PATH", value: "/opt/tools", sensitive: false }],
+        { PATH: "/usr/bin", FARM_SHIM_DIR: process.cwd(), FARM_SOCKET: "/farm.sock" },
+      );
+      expect(environment.PATH?.startsWith(process.cwd())).toBe(true);
+      expect(environment.PATH?.endsWith("/opt/tools")).toBe(true);
+      expect(environment.T3_COMPUTE_SOCKET).toBe("/farm.sock");
+    }),
+  );
+
   it.effect("leaves inherited provider homes unchanged", () =>
     Effect.gen(function* () {
       const baseEnv = { CODEX_HOME: "~/.codex", CLAUDE_CONFIG_DIR: "~\\.claude" };

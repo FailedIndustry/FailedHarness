@@ -1,5 +1,6 @@
 import type { ProviderInstanceEnvironment } from "@t3tools/contracts";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
+import { withComputeEnvironment } from "@t3tools/shared/computeEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -11,11 +12,11 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
 ) {
   // Commands the agent runs inherit this env; the AppImage mount's libraries would shadow the system's.
   const hostEnv = stripAppImageRuntimeEnv(baseEnv);
+  const home = yield* HostProcess.HomeDirectory;
   if (!environment || environment.length === 0) {
-    return hostEnv;
+    return withComputeEnvironment(hostEnv, home);
   }
 
-  const home = yield* HostProcess.HomeDirectory;
   const windows = (yield* HostProcess.Platform) === "win32";
   const next: NodeJS.ProcessEnv = { ...hostEnv };
   for (const variable of environment) {
@@ -32,5 +33,5 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
     }
     next[name] = expandHomeVariable(name, variable.value, home);
   }
-  return next;
+  return withComputeEnvironment(next, home);
 });

@@ -55,6 +55,7 @@ import {
 } from "@t3tools/contracts";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { WORKTREE_ID_ENV } from "@t3tools/shared/computeEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   COMPUTER_USE_TOOL_SOURCE,
@@ -1783,6 +1784,11 @@ function codexThreadRuntimeParams(input: {
                 input.threadId,
               ]),
             ),
+          }),
+      ...(input.runtimePolicy?.worktreeId === undefined
+        ? {}
+        : {
+            [`shell_environment_policy.set.${WORKTREE_ID_ENV}`]: input.runtimePolicy.worktreeId,
           }),
       ...(t3Server === undefined
         ? {}

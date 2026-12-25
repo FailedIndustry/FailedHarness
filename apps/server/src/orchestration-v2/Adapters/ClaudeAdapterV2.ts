@@ -83,6 +83,7 @@ import {
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { WORKTREE_ID_ENV } from "@t3tools/shared/computeEnvironment";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -802,6 +803,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
+  readonly worktreeId?: string | undefined;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
@@ -1793,6 +1795,7 @@ export const layerQueryRunner: Layer.Layer<
               }
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
+          ...(input.worktreeId === undefined ? {} : { [WORKTREE_ID_ENV]: input.worktreeId }),
         },
       };
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.
@@ -14315,6 +14318,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               queryRunner
                 .open({
                   threadId: turnInput.threadId,
+                  worktreeId: turnInput.runtimePolicy.worktreeId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
                   ...(turnInput.resume ? { resume: true } : {}),

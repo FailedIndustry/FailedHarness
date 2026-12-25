@@ -10,6 +10,8 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import { worktreeComputeId } from "@t3tools/shared/computeEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -221,6 +223,25 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
 
       assert.deepEqual((yield* resolve(null)).workspace, trackedWorkspace);
       assert.notProperty(yield* resolve("/work"), "workspace");
+    }),
+  );
+
+  it.effect("identifies a worktree's build cache only where farm is installed", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const resolve = (worktreePath: string | null, env: NodeJS.ProcessEnv) =>
+        policy
+          .resolve({ thread: makeThread({ now, worktreePath }), modelSelection })
+          .pipe(
+            Effect.provideService(HostProcess.Environment, env),
+            Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-home"),
+          );
+      const farm = { FARM_SOCKET: "/farm.sock" };
+
+      assert.equal((yield* resolve("/work", farm)).worktreeId, worktreeComputeId("/work"));
+      assert.notProperty(yield* resolve(null, farm), "worktreeId");
+      assert.notProperty(yield* resolve("/work", {}), "worktreeId");
     }),
   );
 

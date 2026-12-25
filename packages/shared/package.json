@@ -407,6 +407,10 @@
       "types": "./src/AgentScope.ts",
       "import": "./src/AgentScope.ts"
     },
+    "./computeEnvironment": {
+      "types": "./src/computeEnvironment.ts",
+      "import": "./src/computeEnvironment.ts"
+    },
     "./managedPolicyFile": {
       "types": "./src/managedPolicyFile.ts",
       "import": "./src/managedPolicyFile.ts"

@@ -8,6 +8,8 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { WORKTREE_ID_ENV, withComputeEnvironment } from "@t3tools/shared/computeEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -211,10 +213,16 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const { [WORKTREE_ID_ENV]: worktreeId } = withComputeEnvironment(
+          yield* HostProcess.Environment,
+          yield* HostProcess.HomeDirectory,
+          input.thread.worktreePath,
+        );
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(worktreeId === undefined ? {} : { worktreeId }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
           // No project has no coordinator: one left from when it had runs as an ordinary thread.

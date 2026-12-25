@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a fake farm binary lives in a temp dir.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -24,6 +29,8 @@ import {
   type ServerSettings as ContractServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
+import { worktreeComputeId } from "@t3tools/shared/computeEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -44,9 +51,11 @@ import * as GitManager from "../git/GitManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as CheckoutRemovalHooks from "../workspace/CheckoutRemovalHooks.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -595,6 +604,9 @@ interface HarnessOptions {
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  /** A directory holding an executable `farm`; without it no farm is installed. */
+  readonly farmBin?: string;
+  readonly removalHooks?: CheckoutRemovalHooks.CheckoutRemovalHooks["Service"];
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -626,6 +638,8 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   const closedIdle = yield* Queue.unbounded<{ readonly threadId: string }>();
   const scriptRuns =
     yield* Queue.unbounded<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput>();
+
+  const farmRuns = yield* Queue.unbounded<ReadonlyArray<string>>();
 
   const updateSettings = (patch: ServerSettingsPatch) =>
     Effect.gen(function* () {
@@ -725,6 +739,18 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               ),
           ),
         ),
+      getShellSnapshot: (query) =>
+        Ref.get(snapshots).pipe(
+          Effect.map((snapshot) => ({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            archivedThreads: [],
+            threads: snapshot.threads.filter(
+              (thread) =>
+                thread.worktreePath === query?.worktreePath && thread.settledOverride !== "settled",
+            ),
+          })),
+        ),
       getThread: (threadId) => {
         if (options.projections) return options.projections.getThread(threadId);
         const thread = options.currentThreads?.find((candidate) => candidate.id === threadId);
@@ -765,7 +791,25 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.succeed(ServerSettings.ServerSettingsService, serverSettings),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+    Layer.mock(ProcessRunner.ProcessRunner)({
+      run: ({ args }) => Queue.offer(farmRuns, args).pipe(Effect.andThen(Effect.never)),
+    }),
+    options.removalHooks === undefined
+      ? Layer.empty
+      : Layer.succeed(CheckoutRemovalHooks.CheckoutRemovalHooks, options.removalHooks),
+    Layer.succeed(HostProcess.Environment, { PATH: options.farmBin ?? "" }),
     FileSystem.layerNoop({
+      stat: (path) =>
+        path === `${options.farmBin}/farm`
+          ? Effect.succeed({ type: "File" } as FileSystem.File.Info)
+          : Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: path,
+              }),
+            ),
       exists: (path) =>
         options.unreadablePaths?.includes(path)
           ? Effect.fail(
@@ -796,6 +840,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     invalidatedCwds,
     closedIdle,
     scriptRuns,
+    farmRuns,
     observedEvents,
     publishEvent: (event: OrchestrationV2DomainEvent) => PubSub.publish(domainEvents, event),
     updateSettings,
@@ -2541,6 +2586,46 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: shared.id });
         assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: own.id });
         assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("drops the build cache of a settled or removed worktree nobody else works in", () =>
+    Effect.gen(function* () {
+      const shared = appThread("shared-worktree-thread", "settled", "/worktrees/shared");
+      const own = appThread("own-worktree-thread", "settled", "/worktrees/own");
+      const removalHooks = yield* CheckoutRemovalHooks.CheckoutRemovalHooks.pipe(
+        Effect.provide(CheckoutRemovalHooks.layer),
+      );
+      const farmBin = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-settle-farm-"))),
+        (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+      );
+      NodeFS.writeFileSync(NodePath.join(farmBin, "farm"), "", { mode: 0o755 });
+      const fixture = yield* makeHarness({
+        farmBin,
+        snapshot: makeSnapshot([shell({ worktreePath: "/worktrees/shared" })]),
+        currentThreads: [shared, own],
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/own"],
+        removalHooks,
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(shared));
+        yield* fixture.publishEvent(settledEvent(own));
+        // The fake farm never exits: neither the settle scripts nor a removal wait for it.
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, shared.id);
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
+        const dropped = (worktreePath: string) => [
+          "cache",
+          "drop",
+          worktreeComputeId(worktreePath),
+        ];
+        assert.deepStrictEqual(yield* Queue.take(fixture.farmRuns), dropped("/worktrees/own"));
+        yield* removalHooks.beforeRemove("/worktrees/shared");
+        assert.deepStrictEqual(yield* Queue.take(fixture.farmRuns), dropped("/worktrees/shared"));
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

@@ -36,6 +36,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as CheckoutRemovalHooks from "../workspace/CheckoutRemovalHooks.ts";
+import { makeDropWorktreeCache } from "../workspace/worktreeCache.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -359,6 +361,26 @@ export const make = Effect.gen(function* () {
   });
   const terminals = yield* TerminalManager.TerminalManager;
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const scope = yield* Effect.scope;
+  const dropWorktreeCache = yield* makeDropWorktreeCache;
+  const removalHooks = yield* Effect.serviceOption(CheckoutRemovalHooks.CheckoutRemovalHooks);
+  if (Option.isSome(removalHooks)) {
+    yield* removalHooks.value.register((checkout) =>
+      dropWorktreeCache(checkout).pipe(Effect.forkIn(scope), Effect.asVoid),
+    );
+  }
+  // Another thread still working in the worktree keeps using its cache.
+  const dropSettledWorktreeCache = Effect.fn("ThreadSettlementServiceV2.dropSettledWorktreeCache")(
+    function* (worktreePath: string) {
+      const { threads } = yield* projections.getShellSnapshot({
+        location: "active",
+        unsettledOnly: true,
+        worktreePath,
+      });
+      if (threads.length === 0) yield* dropWorktreeCache(worktreePath);
+    },
+    Effect.ignoreCause({ log: "Debug" }),
+  );
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
@@ -831,6 +853,7 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return;
       }
+      yield* dropSettledWorktreeCache(worktreePath).pipe(Effect.forkIn(scope));
       const run = yield* projectScripts.runForThread({
         threadId,
         projectId: thread.projectId,

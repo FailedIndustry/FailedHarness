@@ -12,6 +12,7 @@ export const T3_PROJECT_FILE_SCHEMA_URL = "https://t3.codes/schema/t3.json";
 const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const T3_PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
 const T3_PROJECT_FILE_MAX_SCRIPTS = 50;
+const T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES = 100;
 
 // Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
@@ -75,6 +76,51 @@ export const T3ProjectFileScript = Schema.Struct({
   description: "A project script that team members can import into T3 Code.",
 });
 export type T3ProjectFileScript = typeof T3ProjectFileScript.Type;
+
+const computePatterns = (description: string) =>
+  Schema.Array(
+    trimmedNonEmpty(
+      { description: "Glob pattern relative to the repository root." },
+      T3_PROJECT_FILE_PATH_MAX_LENGTH,
+    ),
+  )
+    .annotate({ description })
+    .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES));
+
+export const T3ProjectFileCompute = Schema.Struct({
+  ignore: Schema.optionalKey(
+    computePatterns("Files left out of the snapshots sent to a compute runner."),
+  ),
+  artifacts: Schema.optionalKey(
+    computePatterns("Files a sealed job returns to the worktree when it finishes."),
+  ),
+  gpu: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Literals(["shared", "exclusive"]))
+      .annotate({
+        description:
+          'How each named profile or task uses the GPU: "shared" runs beside other GPU work, "exclusive" runs alone.',
+      })
+      .check(
+        Schema.isMaxProperties(T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES),
+        Schema.isPropertyNames(
+          Schema.String.check(
+            Schema.isNonEmpty(),
+            Schema.isMaxLength(T3_PROJECT_FILE_PATH_MAX_LENGTH),
+          ),
+        ),
+      ),
+  ),
+  isolation: Schema.optionalKey(
+    Schema.Literals(["trusted", "sealed"]).annotate({
+      description:
+        'How jobs run: "trusted" (the default) as ordinary processes of the user, "sealed" in a container.',
+    }),
+  ),
+}).annotate({
+  description:
+    "How a compute runner such as farm should run this repository's builds and tests. T3 Code itself does not act on it.",
+});
+export type T3ProjectFileCompute = typeof T3ProjectFileCompute.Type;
 
 export const T3ProjectFile = Schema.Struct({
   $schema: Schema.optionalKey(
@@ -150,6 +196,7 @@ export const T3ProjectFile = Schema.Struct({
       T3_PROJECT_FILE_PATH_MAX_LENGTH,
     ),
   ),
+  compute: Schema.optionalKey(T3ProjectFileCompute),
   scripts: Schema.optionalKey(
     Schema.Array(T3ProjectFileScript)
       .annotate({

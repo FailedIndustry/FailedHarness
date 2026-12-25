@@ -29,4 +29,23 @@ describe("parseT3ProjectFile", () => {
       }`),
     ).toEqual({ defaultThreadEnvMode: "worktree" });
   });
+
+  it("reads compute hints and rejects unknown modes and unbounded patterns", () => {
+    const parse = (compute: unknown) => parseT3ProjectFile(JSON.stringify({ compute }));
+    const compute = {
+      ignore: ["target/**"],
+      artifacts: ["dist/**"],
+      gpu: { train: "exclusive", test: "shared" },
+      isolation: "sealed",
+    };
+    expect(parse(compute)).toEqual({ compute });
+    expect(parse({})).toEqual({ compute: {} });
+    expect(parse({ gpu: { train: "half" } })).toBeNull();
+    expect(parse({ gpu: { "": "shared" } })).toBeNull();
+    expect(parse({ isolation: "none" })).toBeNull();
+    expect(parse({ ignore: [""] })).toBeNull();
+    expect(parse({ ignore: Array.from({ length: 101 }, () => "a") })).toBeNull();
+    const gpu = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`task-${i}`, "shared"]));
+    expect(parse({ gpu })).toBeNull();
+  });
 });
