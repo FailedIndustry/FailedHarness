@@ -1,4 +1,5 @@
-import { type HarnessSession, OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { HarnessSession } from "@t3tools/contracts/harness";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

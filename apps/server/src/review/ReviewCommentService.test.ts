@@ -1,14 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ThreadId,
-  type OrchestrationProjectShell,
-  type OrchestrationV2AppThread,
-  type ReviewCommentAnchorInput,
-  type ReviewPacket,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { ReviewCommentAnchorInput } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket } from "@t3tools/contracts/reviewPacket";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

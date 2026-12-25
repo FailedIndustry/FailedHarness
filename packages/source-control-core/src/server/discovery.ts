@@ -1,13 +1,15 @@
 import * as NodeUtil from "node:util";
+import type {
+  SourceControlProviderAuth,
+  SourceControlProviderDiscoveryItem,
+  SourceControlProviderInfo,
+  SourceControlProviderKind,
+} from "@t3tools/contracts/sourceControl";
 import {
   VcsProcessExitError,
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
-  type SourceControlProviderAuth,
-  type SourceControlProviderDiscoveryItem,
-  type SourceControlProviderInfo,
-  type SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import type * as Cause from "effect/Cause";
@@ -66,6 +68,8 @@ export type SourceControlCliDiscoverySpec = SourceControlDiscoverySpecBase & {
 export type SourceControlApiDiscoverySpec = SourceControlDiscoverySpecBase & {
   readonly type: "api";
   readonly probeAuth: Effect.Effect<SourceControlProviderAuth, never>;
+  /** For a host whose server URL is a setting. Failure means unknown, as for a managed CLI. */
+  readonly refineUnknownRemote?: SourceControlManagedCliDiscoverySpec["refineUnknownRemote"];
 };
 
 export type SourceControlManagedCliDiscoverySpec = SourceControlDiscoverySpecBase & {
@@ -317,12 +321,18 @@ export function probeSourceControlProvider(input: {
     return first;
   });
 
-  // A CLI that is not installed is never spawned, and auth waits until the version probe answers.
+  const missing = (item: DiscoveryProbeResult): SourceControlProviderDiscoveryItem => ({
+    ...item,
+    auth: unknownAuth(item.installHint),
+  });
+  // A CLI that is not installed is never spawned. Version and auth run together because a slow
+  // version command would otherwise hold the whole answer. A `gt` on PATH may be Graphite, so
+  // its auth waits until the version probe says which CLI it is.
   return isExecutableOnPath(spec.executable).pipe(
-    Effect.flatMap((found): Effect.Effect<DiscoveryProbeResult> =>
-      found
-        ? probeCli({ spec, process: input.process, cwd: input.cwd })
-        : Effect.succeed({
+    Effect.flatMap((found): Effect.Effect<SourceControlProviderDiscoveryItem> => {
+      if (!found) {
+        return Effect.succeed(
+          missing({
             kind: spec.kind,
             label: spec.label,
             executable: spec.executable,
@@ -331,12 +341,22 @@ export function probeSourceControlProvider(input: {
             installHint: spec.installHint,
             detail: Option.none(),
           }),
-    ),
-    Effect.flatMap((item): Effect.Effect<SourceControlProviderDiscoveryItem> =>
-      item.status === "available"
-        ? Effect.map(auth, (auth) => ({ ...item, auth }))
-        : Effect.succeed({ ...item, auth: unknownAuth(item.installHint) }),
-    ),
+        );
+      }
+      const version = probeCli({ spec, process: input.process, cwd: input.cwd });
+      if (spec.rejectedVersionMeansMissing === true) {
+        return Effect.flatMap(version, (item) =>
+          item.status === "available"
+            ? Effect.map(auth, (auth) => ({ ...item, auth }))
+            : Effect.succeed(missing(item)),
+        );
+      }
+      return Effect.all([version, auth], { concurrency: "unbounded" }).pipe(
+        Effect.map(([item, auth]) =>
+          item.status === "available" ? { ...item, auth } : missing(item),
+        ),
+      );
+    }),
   );
 }
 
@@ -430,6 +450,9 @@ function refineWithSpec(input: {
   if (spec.type === "managed-cli") {
     return spec.refineUnknownRemote({ cwd: input.cwd, context });
   }
+  if (spec.type === "api") {
+    return spec.refineUnknownRemote?.({ cwd: input.cwd, context }) ?? Effect.succeed(null);
+  }
   if (!isCliRemoteRefinementSpec(spec)) return Effect.succeed(null);
   const args = spec.remoteRefinementArgs?.(context) ?? spec.authArgs;
   return Effect.service(HostProcess.Environment).pipe(
@@ -454,6 +477,8 @@ function refineWithSpec(input: {
         ? Effect.fail(new UnknownRemoteUnanswered())
         : Effect.succeed(provider);
     }),
+    Effect.when(isExecutableOnPath(spec.executable)),
+    Effect.map(Option.getOrNull),
   );
 }
 

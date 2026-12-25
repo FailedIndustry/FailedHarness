@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ReviewClaimsFile, ReviewPacketStrict } from "@t3tools/contracts";
+import { ReviewClaimsFile, ReviewPacketStrict } from "@t3tools/contracts/reviewPacket";
 
 const buildJsonSchema = (title: string, schema: Schema.Top): Record<string, unknown> => {
   const document = Schema.toJsonSchemaDocument(schema);

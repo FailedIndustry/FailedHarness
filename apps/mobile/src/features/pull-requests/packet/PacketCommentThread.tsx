@@ -1,11 +1,11 @@
 import { formatClipRange, unsentEntryIds } from "@t3tools/client-runtime/review-packet-comments";
-import {
-  isUnknownUnionMember,
-  type ReviewCommentEntry,
-  type ReviewCommentState,
-  type ReviewCommentThread,
-} from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react-native";
+import { isUnknownUnionMember } from "@t3tools/contracts/baseSchemas";
+import type {
+  ReviewCommentEntry,
+  ReviewCommentState,
+  ReviewCommentThread,
+} from "@t3tools/contracts/reviewComment";
+import { T, useGT, Var, plural, part } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -27,10 +27,10 @@ const STATE_CHIP_CLASS: Record<ReviewCommentState, readonly [string, string]> = 
 function CommentStateChip(props: { readonly state: ReviewCommentState }) {
   const gt = useGT();
   const label = {
-    pending: gt("Not sent", { $context: "a review comment not yet sent to the agent" }),
-    open: gt("Waiting on agent", { $context: "a review comment sent to the agent" }),
-    answered: gt("Answered", { $context: "a review comment the agent answered" }),
-    resolved: gt("Resolved", { $context: "a review comment the reviewer resolved" }),
+    pending: gt({ context: "a review comment not yet sent to the agent" })`Not sent`,
+    open: gt({ context: "a review comment sent to the agent" })`Waiting on agent`,
+    answered: gt({ context: "a review comment the agent answered" })`Answered`,
+    resolved: gt({ context: "a review comment the reviewer resolved" })`Resolved`,
   }[props.state];
   const [container, text] = STATE_CHIP_CLASS[props.state];
   return (
@@ -52,12 +52,12 @@ function AnchorLabel(props: {
   const label =
     anchor.kind === "image-region"
       ? anchor.region === undefined
-        ? gt("Screenshot")
-        : gt("Area of a screenshot")
+        ? gt`Screenshot`
+        : gt`Area of a screenshot`
       : anchor.kind === "video-range" && range !== null
         ? anchor.region === undefined
           ? formatClipRange(range)
-          : gt("{range} with an area", { range: formatClipRange(range) })
+          : gt`${{ range: formatClipRange(range) }} with an area`
         : anchor.kind === "code-range"
           ? `${anchor.path}:${anchor.startLine === anchor.endLine ? anchor.startLine : `${anchor.startLine}-${anchor.endLine}`}`
           : null;
@@ -105,16 +105,16 @@ function AgentEntry(props: { readonly entry: Extract<ReviewCommentEntry, { autho
         <Text className="text-xs font-t3-medium">
           {entry.kind === "fixed" ? (
             entry.fixedIn === undefined ? (
-              gt("Fixed", { $context: "the agent's answer to a review comment" })
+              gt({ context: "the agent's answer to a review comment" })`Fixed`
             ) : (
               <T context="the agent's answer to a review comment, then a commit">
                 Fixed in <Var>{entry.fixedIn.slice(0, 7)}</Var>
               </T>
             )
           ) : entry.kind === "answered" ? (
-            gt("Answered", { $context: "the agent's answer to a review comment" })
+            gt({ context: "the agent's answer to a review comment" })`Answered`
           ) : (
-            gt("Disagrees", { $context: "the agent's answer to a review comment" })
+            gt({ context: "the agent's answer to a review comment" })`Disagrees`
           )}
         </Text>
         <Text className="text-2xs text-foreground-tertiary">
@@ -139,18 +139,14 @@ function PersonEntry(props: {
   const { thread, entry } = props;
   const editable = props.unsent && model.comments.canWrite;
   const remove = () =>
-    Dialog.alert(
-      gt("Delete this comment?"),
-      gt("It has not been sent, so the agent never sees it."),
-      [
-        { text: gt("Cancel"), style: "cancel" },
-        {
-          text: gt("Delete"),
-          style: "destructive",
-          onPress: () => void model.actions.remove(thread.id, entry.id),
-        },
-      ],
-    );
+    Dialog.alert(gt`Delete this comment?`, gt`It has not been sent, so the agent never sees it.`, [
+      { text: gt`Cancel`, style: "cancel" },
+      {
+        text: gt`Delete`,
+        style: "destructive",
+        onPress: () => void model.actions.remove(thread.id, entry.id),
+      },
+    ]);
   return (
     <View className="gap-0.5">
       <Text selectable className="text-sm text-foreground">
@@ -162,7 +158,7 @@ function PersonEntry(props: {
         </Text>
         {props.unsent && thread.entries[0]?.id !== entry.id ? (
           <Text className="text-2xs text-foreground-tertiary">
-            · {gt("Not sent", { $context: "a review comment not yet sent to the agent" })}
+            · {gt({ context: "a review comment not yet sent to the agent" })`Not sent`}
           </Text>
         ) : null}
         {editable ? (
@@ -171,8 +167,8 @@ function PersonEntry(props: {
               size="compact"
               tone="text"
               icon="pencil"
-              label={gt("Edit", { $context: "button, edits an unsent review comment" })}
-              accessibilityLabel={gt("Edit comment")}
+              label={gt({ context: "button, edits an unsent review comment" })`Edit`}
+              accessibilityLabel={gt`Edit comment`}
               onPress={() =>
                 model.openComposer(
                   { kind: "edit", commentId: thread.id, entryId: entry.id, text: entry.text },
@@ -184,8 +180,8 @@ function PersonEntry(props: {
               size="compact"
               tone="text"
               icon="trash"
-              label={gt("Delete")}
-              accessibilityLabel={gt("Delete comment")}
+              label={gt`Delete`}
+              accessibilityLabel={gt`Delete comment`}
               onPress={remove}
             />
           </View>
@@ -223,8 +219,8 @@ export function PacketCommentThread(props: {
               icon={thread.state === "resolved" ? "arrow.uturn.backward" : "checkmark"}
               label={
                 thread.state === "resolved"
-                  ? gt("Reopen", { $context: "button, reopens a resolved review comment" })
-                  : gt("Resolve", { $context: "button, resolves a review comment" })
+                  ? gt({ context: "button, reopens a resolved review comment" })`Reopen`
+                  : gt({ context: "button, resolves a review comment" })`Resolve`
               }
               onPress={() => void model.actions.setResolved(thread.id, thread.state !== "resolved")}
             />
@@ -250,9 +246,7 @@ export function PacketCommentThread(props: {
             size="compact"
             tone="text"
             icon="arrow.uturn.backward"
-            label={gt("Reply", {
-              $context: "button, opens a follow-up box under a review comment",
-            })}
+            label={gt({ context: "button, opens a follow-up box under a review comment" })`Reply`}
             onPress={() =>
               model.openComposer({ kind: "reply", commentId: thread.id }, props.context)
             }
@@ -307,10 +301,7 @@ export function PacketCommentThreadList(props: {
               tintColorClassName="accent-icon-muted"
             />
             <Text className="text-xs text-foreground-muted">
-              {gt(
-                "{count, plural, one {{count} resolved comment} other {{count} resolved comments}}",
-                { count: resolved.length },
-              )}
+              {gt`${plural({ count: resolved.length }, { one: part`${{ count: resolved.length }} resolved comment`, other: part`${{ count: resolved.length }} resolved comments` })}`}
             </Text>
           </Pressable>
           {resolvedShown ? resolved.map(render) : null}

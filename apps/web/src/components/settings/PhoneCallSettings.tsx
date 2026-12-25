@@ -1,17 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  type OwnerNotifyCeiling,
-  type SettingsSecretValue,
-  type VoiceCallRequirement,
-  type VoiceCallSettings,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OwnerNotifyCeiling, VoiceCallSettings } from "@t3tools/contracts/settings";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
+import type { VoiceCallRequirement } from "@t3tools/contracts/voiceCall";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT } from "gt-react";
 import { CheckIcon, CopyIcon, PhoneOutgoingIcon } from "lucide-react";
 
@@ -84,26 +81,26 @@ function PhoneCallSection({
   const checklist = AsyncResult.isSuccess(status) ? status.value : null;
   const unsupported = AsyncResult.isFailure(status);
   const requirementLabel: Record<VoiceCallRequirement, string> = {
-    "public-address": gt("a public address (sign in to T3 Connect)"),
-    "telnyx-api-key": gt("Telnyx API key"),
-    "telnyx-public-key": gt("Telnyx public key"),
-    "telnyx-connection": gt("Call Control application ID"),
-    "telnyx-number": gt("Telnyx number"),
-    "owner-number": gt("your number"),
-    pin: gt("PIN"),
-    "openai-api-key": gt("OpenAI API key"),
+    "public-address": gt`a public address (sign in to T3 Connect)`,
+    "telnyx-api-key": gt`Telnyx API key`,
+    "telnyx-public-key": gt`Telnyx public key`,
+    "telnyx-connection": gt`Call Control application ID`,
+    "telnyx-number": gt`Telnyx number`,
+    "owner-number": gt`your number`,
+    pin: gt`PIN`,
+    "openai-api-key": gt`OpenAI API key`,
   };
   const ceilingLabels: Record<OwnerNotifyCeiling, string> = {
-    call: gt("Call, text or app"),
-    text: gt("Text or app, never call"),
-    app: gt("Only in the app"),
+    call: gt`Call, text or app`,
+    text: gt`Text or app, never call`,
+    app: gt`Only in the app`,
   };
   const placeCall = async () => {
     const result = await callMe({ environmentId, input: {} });
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt("Calling {number}", { number: calls.ownerNumber }),
+        title: gt`Calling ${{ number: calls.ownerNumber }}`,
       });
       return;
     }
@@ -111,23 +108,20 @@ function PhoneCallSection({
     const error = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: gt("Could not place the test call"),
+      title: gt`Could not place the test call`,
       description: error instanceof Error ? error.message : undefined,
     });
   };
 
   return (
-    <SettingsSection {...setting("voice-phone-calls")} title={gt("Phone calls")}>
+    <SettingsSection {...setting("voice-phone-calls")} title={gt`Phone calls`}>
       <SettingsRow
         serverScoped
-        title={gt("Phone calls")}
-        description={gt(
-          "Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. On a call, questions are answered in seconds. Deeper ones, and requests that name no project, go to the deep thread; work for a named project goes to that project's coordinator. Calls are answered on {environment}, with OpenAI GPT-Live as the voice.",
-          { environment: label },
-        )}
+        title={gt`Phone calls`}
+        description={gt`Call or text your Telnyx number to talk to your coordinators, and hear from them when they need you. On a call, questions are answered in seconds. Deeper ones, and requests that name no project, go to the deep thread; work for a named project goes to that project's coordinator. Calls are answered on ${{ environment: label }}, with OpenAI GPT-Live as the voice.`}
         control={
           <Switch
-            aria-label={gt("Phone calls")}
+            aria-label={gt`Phone calls`}
             checked={calls.enabled}
             disabled={disabled || unsupported}
             onCheckedChange={(enabled) => save({ enabled })}
@@ -136,24 +130,22 @@ function PhoneCallSection({
       />
       {unsupported ? (
         <SettingsRow
-          title={gt("Update this server")}
-          description={gt("This server is too old for phone calls.")}
+          title={gt`Update this server`}
+          description={gt`This server is too old for phone calls.`}
         />
       ) : null}
       {calls.enabled && !unsupported ? (
         <>
           <SettingsRow
             serverScoped
-            title={gt("Your number")}
-            description={gt(
-              "The only number answered or read, and the one called and texted. Include the country code.",
-            )}
+            title={gt`Your number`}
+            description={gt`The only number answered or read, and the one called and texted. Include the country code.`}
             control={
               <DraftInput
                 size="sm"
                 inputMode="tel"
                 placeholder="+15551234567"
-                aria-label={gt("Your number")}
+                aria-label={gt`Your number`}
                 disabled={disabled}
                 value={calls.ownerNumber}
                 onCommit={(ownerNumber) => save({ ownerNumber: ownerNumber.trim() })}
@@ -162,13 +154,13 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("PIN")}
-            description={gt("Say or key it in when you call. Caller ID alone can be faked.")}
+            title={gt`PIN`}
+            description={gt`Say or key it in when you call. Caller ID alone can be faked.`}
             control={
               <SecretInput
                 size="sm"
                 inputMode="numeric"
-                aria-label={gt("PIN")}
+                aria-label={gt`PIN`}
                 disabled={disabled}
                 configured={isSet(calls.pin)}
                 value=""
@@ -178,10 +170,8 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Reach me by")}
-            description={gt(
-              "The coordinator calls for urgent news and texts for the rest. This is the loudest it may go.",
-            )}
+            title={gt`Reach me by`}
+            description={gt`The coordinator calls for urgent news and texts for the rest. This is the loudest it may go.`}
             control={
               <Select
                 value={calls.notifyCeiling}
@@ -190,7 +180,7 @@ function PhoneCallSection({
                   if (next !== null) save({ notifyCeiling: next as OwnerNotifyCeiling });
                 }}
               >
-                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Reach me by")}>
+                <SelectTrigger size="sm" className="max-w-72" aria-label={gt`Reach me by`}>
                   <SelectValue>{(value: OwnerNotifyCeiling) => ceilingLabels[value]}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup alignItemWithTrigger={false}>
@@ -205,17 +195,14 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Quiet hours")}
-            description={gt(
-              "Between these times, by the clock on {environment}, a call becomes a text. Leave empty for none.",
-              { environment: label },
-            )}
+            title={gt`Quiet hours`}
+            description={gt`Between these times, by the clock on ${{ environment: label }}, a call becomes a text. Leave empty for none.`}
             control={
               <div className="flex items-center gap-2">
                 <DraftInput
                   size="sm"
                   type="time"
-                  aria-label={gt("Quiet hours start")}
+                  aria-label={gt`Quiet hours start`}
                   disabled={disabled}
                   value={calls.quietHoursStart}
                   onCommit={(quietHoursStart) => save({ quietHoursStart })}
@@ -223,7 +210,7 @@ function PhoneCallSection({
                 <DraftInput
                   size="sm"
                   type="time"
-                  aria-label={gt("Quiet hours end")}
+                  aria-label={gt`Quiet hours end`}
                   disabled={disabled}
                   value={calls.quietHoursEnd}
                   onCommit={(quietHoursEnd) => save({ quietHoursEnd })}
@@ -233,14 +220,12 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("OpenAI API key")}
-            description={gt(
-              "OpenAI GPT-Live hears the call and speaks for the coordinator. The same key cloud transcription uses.",
-            )}
+            title={gt`OpenAI API key`}
+            description={gt`OpenAI GPT-Live hears the call and speaks for the coordinator. The same key cloud transcription uses.`}
             control={
               <SecretInput
                 size="sm"
-                aria-label={gt("OpenAI API key")}
+                aria-label={gt`OpenAI API key`}
                 disabled={disabled}
                 configured={openaiKeySet}
                 value=""
@@ -250,7 +235,7 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Voice")}
+            title={gt`Voice`}
             control={
               <Select
                 value={calls.voice}
@@ -259,7 +244,7 @@ function PhoneCallSection({
                   if (voice !== null) save({ voice });
                 }}
               >
-                <SelectTrigger size="sm" className="max-w-72" aria-label={gt("Voice")}>
+                <SelectTrigger size="sm" className="max-w-72" aria-label={gt`Voice`}>
                   <SelectValue>{(value: string) => value}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup alignItemWithTrigger={false}>
@@ -274,11 +259,11 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Telnyx API key")}
+            title={gt`Telnyx API key`}
             control={
               <SecretInput
                 size="sm"
-                aria-label={gt("Telnyx API key")}
+                aria-label={gt`Telnyx API key`}
                 disabled={disabled}
                 configured={isSet(calls.telnyxApiKey)}
                 value=""
@@ -288,15 +273,13 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Telnyx public key")}
-            description={gt(
-              "From API keys in the Telnyx portal. It proves calls come from Telnyx.",
-            )}
+            title={gt`Telnyx public key`}
+            description={gt`From API keys in the Telnyx portal. It proves calls come from Telnyx.`}
             control={
               <DraftInput
                 size="sm"
                 font="mono"
-                aria-label={gt("Telnyx public key")}
+                aria-label={gt`Telnyx public key`}
                 disabled={disabled}
                 value={calls.telnyxPublicKey}
                 onCommit={(telnyxPublicKey) => save({ telnyxPublicKey: telnyxPublicKey.trim() })}
@@ -305,12 +288,12 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Call Control application ID")}
+            title={gt`Call Control application ID`}
             control={
               <DraftInput
                 size="sm"
                 font="mono"
-                aria-label={gt("Call Control application ID")}
+                aria-label={gt`Call Control application ID`}
                 disabled={disabled}
                 value={calls.telnyxConnectionId}
                 onCommit={(telnyxConnectionId) =>
@@ -321,13 +304,13 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Telnyx number")}
+            title={gt`Telnyx number`}
             control={
               <DraftInput
                 size="sm"
                 inputMode="tel"
                 placeholder="+15557654321"
-                aria-label={gt("Telnyx number")}
+                aria-label={gt`Telnyx number`}
                 disabled={disabled}
                 value={calls.telnyxNumber}
                 onCommit={(telnyxNumber) => save({ telnyxNumber: telnyxNumber.trim() })}
@@ -336,12 +319,12 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Webhook URL")}
+            title={gt`Webhook URL`}
             description={
               checklist?.webhookUrl ? (
                 <span className="break-all font-mono">{checklist.webhookUrl}</span>
               ) : (
-                gt("Sign in to T3 Connect on this server, or set a public address below.")
+                gt`Sign in to T3 Connect on this server, or set a public address below.`
               )
             }
             control={
@@ -366,15 +349,13 @@ function PhoneCallSection({
           </SettingsRow>
           <SettingsRow
             serverScoped
-            title={gt("Public address")}
-            description={gt(
-              "Only for Tailscale Funnel or your own domain. Leave empty to use T3 Connect.",
-            )}
+            title={gt`Public address`}
+            description={gt`Only for Tailscale Funnel or your own domain. Leave empty to use T3 Connect.`}
             control={
               <DraftInput
                 size="sm"
                 placeholder="https://"
-                aria-label={gt("Public address")}
+                aria-label={gt`Public address`}
                 disabled={disabled}
                 value={calls.publicUrl}
                 onCommit={(publicUrl) => save({ publicUrl: publicUrl.trim() })}
@@ -383,15 +364,13 @@ function PhoneCallSection({
           />
           <SettingsRow
             serverScoped
-            title={gt("Test call")}
+            title={gt`Test call`}
             description={
               checklist === null
-                ? gt("Checking the setup…")
+                ? gt`Checking the setup…`
                 : checklist.missing.length === 0
-                  ? gt("Everything is set. Call your Telnyx number, or have it call you.")
-                  : gt("Still needed: {missing}", {
-                      missing: checklist.missing.map((item) => requirementLabel[item]).join(", "),
-                    })
+                  ? gt`Everything is set. Call your Telnyx number, or have it call you.`
+                  : gt`Still needed: ${{ missing: checklist.missing.map((item) => requirementLabel[item]).join(", ") }}`
             }
             control={
               <Button

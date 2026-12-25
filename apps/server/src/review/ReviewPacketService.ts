@@ -16,6 +16,8 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import {
   ReviewPacketReadError,
   ReviewPacketStrict,
   findDanglingMediaReferences,
@@ -26,7 +28,7 @@ import {
   type ReviewPacketListResult,
   type ReviewPacketSubmitInput,
   type ReviewPacketSubmitResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewPacket";
 
 import { openMediaFile } from "../assets/MediaFile.ts";
 import * as ServerConfig from "../config.ts";
@@ -450,7 +452,9 @@ const make = Effect.gen(function* () {
     packet: ReviewPacket,
   ) {
     const named = packet.change.repository.trim().toLowerCase();
-    const identity = yield* identities.resolve(folder);
+    const identity = yield* identities
+      .resolve(folder)
+      .pipe(Effect.mapError(storeError("repositoryIdentity")));
     const own = ownPullRequestRepositories(identity).find(
       (candidate) => candidate.key.repository === named,
     );

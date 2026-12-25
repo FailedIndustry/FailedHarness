@@ -19,6 +19,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
+  /** The account keeps working past this limit, at extra cost. */
+  overageAllowed: Schema.optional(Schema.Boolean),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
@@ -57,6 +59,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
       url: TrimmedNonEmptyString,
     }),
   ),
+  /** Limits need T3 to read the provider's sign-in, and the user has not allowed usage access yet. */
+  needsUsageAccess: Schema.optional(Schema.Literal(true)),
   unavailable: Schema.optional(
     Schema.Struct({
       reason: Schema.Literals(["unsupported", "probeFailed"]),

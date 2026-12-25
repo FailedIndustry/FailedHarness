@@ -1,6 +1,8 @@
-import { OrchestratorMcpFailure, OwnerNotifyChannel, OwnerNotifyUrgency } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { OwnerNotifyChannel, OwnerNotifyUrgency } from "@t3tools/contracts/voiceCall";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as VoiceCalls from "../../../voiceCall/VoiceCalls.ts";

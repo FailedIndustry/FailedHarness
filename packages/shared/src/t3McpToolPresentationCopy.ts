@@ -1,5 +1,5 @@
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mSource, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 import { resolveT3McpToolDefinition, type T3McpToolPresentation } from "./t3McpToolPresentation.ts";
 
@@ -16,6 +16,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Read a review guide", msg("Read a review guide")],
   ["Read a pull request", msg("Read a pull request")],
   ["List pull requests", msg("List pull requests")],
+  ["Search pull requests", msg("Search pull requests")],
   ["Open a pull request", msg("Open a pull request")],
   ["Update a pull request", msg("Update a pull request")],
   ["Respond on a pull request", msg("Respond on a pull request")],
@@ -106,6 +107,9 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Update environment preferences", msg("Update environment preferences")],
   ["Read themes", msg("Read themes")],
   ["Set the theme", msg("Set the theme")],
+  ["List MCP servers", msg("List MCP servers")],
+  ["Set up an MCP server", msg("Set up an MCP server")],
+  ["Remove an MCP server", msg("Remove an MCP server")],
   ["Launch a project thread", msg("Launch a project thread")],
   ["List projects", msg("List projects")],
   ["Read a project", msg("Read a project")],
@@ -119,13 +123,24 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Preview an HTML page", msg("Preview an HTML page")],
   ["Render an HTML page", msg("Render an HTML page")],
   ["Send a message", msg("Send a message")],
+  ["Read review comments", msg("Read review comments")],
+  ["Answer a review comment", msg("Answer a review comment")],
+  ["Read the review queue", msg("Read the review queue")],
+  ["Start a harness session", msg("Start a harness session")],
+  ["Check the harness session", msg("Check the harness session")],
+  ["Mark a moment in the harness session", msg("Mark a moment in the harness session")],
+  ["Stop the harness session", msg("Stop the harness session")],
+  ["Check the harness setup", msg("Check the harness setup")],
+  ["Notify the owner", msg("Notify the owner")],
+  ["Check every project's status", msg("Check every project's status")],
+  ["Message a coordinator", msg("Message a coordinator")],
 ]);
 
 /** @public */
 export function resolveT3McpToolPresentation(
   toolName: string | null | undefined,
   input?: unknown,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mSource,
 ): T3McpToolPresentation | null {
   const definition = resolveT3McpToolDefinition(toolName, input);
   if (definition === null) return null;

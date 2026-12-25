@@ -1,5 +1,6 @@
 import type { PacketVisual } from "@t3tools/client-runtime/review-packet";
-import type { ReviewCommentState, ReviewPacket } from "@t3tools/contracts";
+import type { ReviewCommentState } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket } from "@t3tools/contracts/reviewPacket";
 import { createContext, use } from "react";
 
 import type { PacketCommentIntent } from "./PullRequestPacketCommentScreen";

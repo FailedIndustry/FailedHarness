@@ -1,11 +1,7 @@
-import {
-  type HarnessSession,
-  type HarnessSnapshot,
-  type ProjectId,
-  type ThreadId,
-  WS_METHODS,
-} from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HarnessSession, HarnessSnapshot } from "@t3tools/contracts/harness";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {

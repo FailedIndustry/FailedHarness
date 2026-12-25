@@ -6,13 +6,13 @@ import {
   HARNESS_MARK_NOTE_MAX_CHARS,
   type HarnessSession,
   type HarnessSessionId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harness";
 import {
   HARNESS_STREAM_COMMAND,
   HARNESS_STREAM_READY,
   HARNESS_STREAM_SHORTCUTS,
 } from "@t3tools/shared/harnessStreamKeys";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import {
   Gamepad2Icon,
   MaximizeIcon,
@@ -23,7 +23,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { m } from "../../i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
@@ -82,12 +81,12 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
       : (snapshot?.sessions.find((entry) => entry.id === sessionId) ??
         (started?.id === sessionId ? started : null));
   const live = session !== null && isLiveHarnessSession(session);
-  const title = checkout.claim?.title ?? gt("Play {project}", { project: checkout.projectTitle });
-  const closeLabel = session?.by === "agent" ? gt("Close") : gt("Close and stop the session");
+  const title = checkout.claim?.title ?? gt`Play ${{ project: checkout.projectTitle }}`;
+  const closeLabel = session?.by === "agent" ? gt`Close` : gt`Close and stop the session`;
 
   return (
     <section
-      aria-label={gt("Harness session")}
+      aria-label={gt`Harness session`}
       className="fixed inset-y-0 end-0 z-50 flex min-w-0 flex-col bg-black"
       style={{ insetInlineStart: !isMobile && state === "expanded" ? "var(--sidebar-width)" : 0 }}
     >
@@ -106,9 +105,7 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
         {session?.outbound && live ? (
           <SharedTooltipTrigger
             render={<span className="inline-flex shrink-0 text-warning-foreground" />}
-            label={gt(
-              "This session can make outbound network connections: the game and its server use this machine's network.",
-            )}
+            label={gt`This session can make outbound network connections: the game and its server use this machine's network.`}
           >
             <WifiIcon aria-hidden className="size-3.5" />
           </SharedTooltipTrigger>
@@ -125,14 +122,14 @@ function HarnessPlayView({ checkout }: { checkout: HarnessCheckout }) {
           {session?.streamed && live ? (
             <>
               <IconButton
-                label={gt("Reconnect the stream")}
+                label={gt`Reconnect the stream`}
                 disabled={!session.viewable}
                 onClick={() => setAttempt((value) => value + 1)}
               >
                 <RefreshCwIcon />
               </IconButton>
               <IconButton
-                label={gt("Fullscreen")}
+                label={gt`Fullscreen`}
                 onClick={() => void stageRef.current?.requestFullscreen()}
               >
                 <MaximizeIcon />
@@ -204,9 +201,7 @@ function SessionStatus({
       {session.markCount > 0 ? (
         <span>
           ·{" "}
-          {gt("{count, plural, one {{count} mark} other {{count} marks}}", {
-            count: session.markCount,
-          })}
+          {gt`${plural({ count: session.markCount }, { one: part`${{ count: session.markCount }} mark`, other: part`${{ count: session.markCount }} marks` })}`}
         </span>
       ) : null}
     </span>
@@ -372,6 +367,7 @@ function SessionStream({
   onReconnect: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const connection = usePreparedConnection(checkout.environmentId);
   const httpBaseUrl = connection._tag === "Some" ? connection.value.httpBaseUrl : null;
   const mintViewer = useAtomCommand(harnessEnvironment.viewer, { reportFailure: false });
@@ -425,7 +421,7 @@ function SessionStream({
       {stream.step === "minting" ? null : (
         <StreamFrame
           src={stream.src}
-          title={gt("Harness stream")}
+          title={gt`Harness stream`}
           playing={stream.step === "playing"}
           onPlaying={() => setStream({ step: "playing", src: stream.src })}
           onStalled={() =>
@@ -520,6 +516,7 @@ function MarkForm({
   stageRef: RefObject<HTMLDivElement | null>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const mark = useAtomCommand(harnessEnvironment.mark, { reportFailure: false });
   const [note, setNote] = useState("");
   const [lastSeconds, setLastSeconds] = useState<string>("moment");
@@ -563,7 +560,7 @@ function MarkForm({
         title:
           seconds === undefined
             ? m(msg("Screenshot marked"))
-            : m(msg("Clip marked: last {seconds}s", { seconds })),
+            : m(msg`Clip marked: last ${{ seconds }}s`),
       });
     }
   });
@@ -611,12 +608,9 @@ function MarkForm({
   }, [submit, postStreamShortcuts, streamWindow]);
 
   const choices: Record<string, string> = {
-    moment: gt("Now"),
+    moment: gt`Now`,
     ...Object.fromEntries(
-      MARK_LAST_SECONDS_CHOICES.map((seconds) => [
-        String(seconds),
-        gt("Last {seconds}s", { seconds }),
-      ]),
+      MARK_LAST_SECONDS_CHOICES.map((seconds) => [String(seconds), gt`Last ${{ seconds }}s`]),
     ),
   };
 
@@ -631,8 +625,8 @@ function MarkForm({
       <Input
         className="w-40 min-w-0 sm:w-64"
         size="sm"
-        aria-label={gt("Mark note")}
-        placeholder={gt("Mark what you see…")}
+        aria-label={gt`Mark note`}
+        placeholder={gt`Mark what you see…`}
         maxLength={HARNESS_MARK_NOTE_MAX_CHARS}
         disabled={!enabled || saving}
         value={note}
@@ -646,7 +640,7 @@ function MarkForm({
           if (typeof value === "string") setLastSeconds(value);
         }}
       >
-        <SelectTrigger size="sm" className="w-auto max-sm:hidden" aria-label={gt("Mark range")}>
+        <SelectTrigger size="sm" className="w-auto max-sm:hidden" aria-label={gt`Mark range`}>
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>
@@ -677,7 +671,7 @@ function MarkForm({
           {clipKey === null ? null : (
             <>
               <Kbd>{clipKey}</Kbd>
-              {gt("last {seconds}s", { seconds: clipSeconds })}
+              {gt`last ${{ seconds: clipSeconds }}s`}
             </>
           )}
         </span>

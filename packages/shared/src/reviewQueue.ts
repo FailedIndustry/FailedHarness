@@ -3,8 +3,8 @@ import type {
   PullRequestMergeability,
   PullRequestReviewDecision,
   PullRequestState,
-  ReviewPacketChangeSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import type { ReviewPacketChangeSummary } from "@t3tools/contracts/reviewPacket";
 
 /** What the queue reads of a pull request. A list row carries all of it. */
 export interface ReviewQueuePullRequest {

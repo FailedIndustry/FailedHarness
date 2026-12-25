@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the test signs as Telnyx does, with Ed25519.
+// oxlint-disable effecttsgo/node-builtin-import -- the test signs as Telnyx does, with Ed25519.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -8,11 +8,12 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ServerCommand,
-  type ServerSettings,
-  type VoiceCallSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings, VoiceCallSettings } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -26,16 +27,14 @@ import * as Queue from "effect/Queue";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpClientResponse,
-  HttpRouter,
-  HttpServer,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type * as NetAddress from "effect/net/NetAddress";
 
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
@@ -194,10 +193,9 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     readonly messageId: MessageId;
   }) =>
     Effect.gen(function* () {
-      if (input.mode !== "queue" && !world.steerable)
+      if (input.mode === "restart" && !world.steerable)
         return yield* new ThreadManagementService.ThreadManagementNoSteerableRunError({
           threadId: input.threadId,
-          mode: input.mode === "restart" ? "restart" : "steer",
         });
       const runId = RunId.make(`run-${++runs}`);
       yield* Queue.offer(sent, { ...input, runId });
@@ -1021,11 +1019,11 @@ describe("VoiceCalls", () => {
 
       h.world.steerable = false;
       yield* h.speakAsModel(
-        toolCall("send_message", { to: "invoice", text: "Also XLSX.", mode: "steer" }),
+        toolCall("send_message", { to: "invoice", text: "Also XLSX.", mode: "interrupt" }),
       );
       assert.include(
         String((yield* toolResult(h.toModel)).output.error),
-        "no running turn that can be steered",
+        "no running turn that can be restarted",
       );
       yield* h.speakAsModel(toolCall("send_message", { to: "billing", text: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "No active thread");

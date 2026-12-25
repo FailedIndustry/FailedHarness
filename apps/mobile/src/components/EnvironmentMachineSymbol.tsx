@@ -1,23 +1,17 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
-import { msg, useMessages } from "gt-react-native";
+import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import { msg, useMessages, type Msg } from "gt-react-native";
 
 import { SymbolView, type AppSymbolName } from "./ui/AppSymbol";
 
-export const ENVIRONMENT_MACHINE_SYMBOLS = {
-  server: "server.rack",
-  cloud: "cloud",
-  linux: "terminal",
-  desktop: "desktopcomputer",
-  laptop: "laptopcomputer",
-  "mac-mini": "macmini",
-  "mac-studio": "macstudio",
-} as const satisfies Record<EnvironmentMachineKind, AppSymbolName>;
+export const ENVIRONMENT_MACHINE_SYMBOLS: typeof MACHINE_SYMBOLS &
+  Record<EnvironmentMachineKind, AppSymbolName> = MACHINE_SYMBOLS;
 
-const ENVIRONMENT_MACHINE_KIND_LABELS: Record<EnvironmentMachineKind, string> = {
-  server: msg("Server", { $context: "machine type" }),
+const ENVIRONMENT_MACHINE_KIND_LABELS: Record<EnvironmentMachineKind, string | Msg> = {
+  server: msg({ context: "machine type" })`Server`,
   cloud: msg("Cloud VM"),
   linux: msg("Linux/WSL"),
-  desktop: msg("Desktop", { $context: "machine type" }),
+  desktop: msg({ context: "machine type" })`Desktop`,
   laptop: msg("Laptop"),
   "mac-mini": msg("Mini PC"),
   "mac-studio": msg("Workstation"),

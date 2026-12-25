@@ -1,12 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { CheckIcon, GitBranchPlusIcon, SendIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { m } from "~/i18n/messages";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
 import { reviewCommentEnvironment } from "~/state/reviewComments";
 import { environmentThreadShells } from "~/state/threads";
@@ -93,8 +92,8 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add({
           type: "error",
-          title: m(msg("Could not send the comments")),
-          description: formatEnvironmentQueryError(result.cause),
+          title: resolve(msg("Could not send the comments")),
+          description: formatEnvironmentQueryError(result.cause, resolve),
         });
       }
       return;
@@ -115,7 +114,7 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
   return (
     <div
       role="region"
-      aria-label={gt("Unsent review comments")}
+      aria-label={gt`Unsent review comments`}
       className="sticky bottom-0 z-10 -mx-4 mt-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 bg-background/95 py-2 ps-4 pe-14 text-sm backdrop-blur-sm"
     >
       {unsent === 0 && notice !== null ? (
@@ -127,14 +126,14 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
             </T>
             <span className="text-muted-foreground">
               {notice.delivery === "queued"
-                ? gt("It will read them after its current turn.")
-                : gt("It is reading them now.")}
+                ? gt`It will read them after its current turn.`
+                : gt`It is reading them now.`}
             </span>
           </span>
           <Button
             size="icon-xs"
             variant="ghost-muted"
-            aria-label={gt("Dismiss")}
+            aria-label={gt`Dismiss`}
             onClick={() => setNotice(null)}
           >
             <XIcon aria-hidden />
@@ -144,16 +143,13 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
         <>
           <span className="flex min-w-0 grow basis-full flex-wrap items-center gap-x-1.5 gap-y-1 sm:basis-0">
             <span className="font-medium">
-              {gt(
-                "{count, plural, one {{count} comment not sent} other {{count} comments not sent}}",
-                { count: unsent },
-              )}
+              {gt`${plural({ count: unsent }, { one: part`${{ count: unsent }} comment not sent`, other: part`${{ count: unsent }} comments not sent` })}`}
             </span>
             {target.data === null ? (
               target.error === null ? (
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   <Spinner />
-                  {gt("Finding the thread that owns this change…")}
+                  {gt`Finding the thread that owns this change…`}
                 </span>
               ) : (
                 <span className="text-muted-foreground">{target.error}</span>
@@ -167,9 +163,9 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
               </span>
             ) : candidates.length > 1 ? (
               <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                {gt("Goes to", {
-                  $context: "label before a picker of threads to send review comments to",
-                })}
+                {gt({
+                  context: "label before a picker of threads to send review comments to",
+                })`Goes to`}
                 <Select
                   value={chosen.threadId}
                   onValueChange={(value) => {
@@ -179,7 +175,7 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
                   <SelectTrigger
                     size="xs"
                     className="w-auto min-w-0 max-w-64"
-                    aria-label={gt("Thread to send to")}
+                    aria-label={gt`Thread to send to`}
                   >
                     <span className="min-w-0 truncate">{chosen.title}</span>
                   </SelectTrigger>
@@ -194,9 +190,9 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
               </span>
             ) : (
               <span className="flex min-w-0 items-baseline gap-1 text-muted-foreground">
-                {gt("Goes to", {
-                  $context: "label before the thread review comments will be sent to",
-                })}
+                {gt({
+                  context: "label before the thread review comments will be sent to",
+                })`Goes to`}
                 <ThreadLink threadId={chosen.threadId} title={chosen.title} />
               </span>
             )}
@@ -210,7 +206,7 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
                 onClick={checkout.run}
               >
                 {checkout.busy ? <Spinner /> : <GitBranchPlusIcon aria-hidden />}
-                {gt("Check out in a worktree")}
+                {gt`Check out in a worktree`}
               </Button>
             ) : null}
             <Button
@@ -219,7 +215,7 @@ export function PacketSendBar({ checkout }: { checkout: PacketCheckout | null })
               onClick={() => void send()}
             >
               {sending ? <Spinner /> : <SendIcon aria-hidden />}
-              {gt("Send to agent")}
+              {gt`Send to agent`}
             </Button>
           </span>
         </>

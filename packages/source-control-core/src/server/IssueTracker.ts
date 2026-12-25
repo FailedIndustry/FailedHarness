@@ -4,28 +4,29 @@
  */
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
-import type {
-  IssueState,
-  IssueCandidates,
-  IssueCapabilities,
-  IssueComment,
-  IssueCommentsPage,
-  IssueCreateResult,
-  IssueEvent,
-  IssueInvolvement,
-  IssueListSort,
-  IssueLinkedPullRequest,
-  IssueListState,
-  IssueReaction,
-  IssueReactionContent,
-  IssueSummary,
-  IssueTemplateList,
-  IssueTrackerKind,
-  IssueTrackerScope,
-  IssueViewerPermissions,
-  StandaloneIssueTrackerDescriptor,
-} from "@t3tools/contracts";
-import { IssueTrackerKind as IssueTrackerKindSchema } from "@t3tools/contracts";
+import {
+  type IssueState,
+  type IssueCandidates,
+  type IssueCapabilities,
+  type IssueComment,
+  type IssueCommentAudience,
+  type IssueCommentsPage,
+  type IssueCreateResult,
+  type IssueEvent,
+  type IssueInvolvement,
+  type IssueListSort,
+  type IssueLinkedPullRequest,
+  type IssueListState,
+  type IssueReaction,
+  type IssueReactionContent,
+  type IssueSummary,
+  type IssueTemplateList,
+  type IssueTrackerKind,
+  type IssueTrackerScope,
+  type IssueViewerPermissions,
+  type StandaloneIssueTrackerDescriptor,
+  IssueTrackerKind as IssueTrackerKindSchema,
+} from "@t3tools/contracts/issue";
 import type { IssueLink } from "../shared/definition.ts";
 
 /**
@@ -89,8 +90,11 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
   readonly states: ReadonlyArray<IssueState>;
   readonly reactions?: ReadonlyArray<IssueReaction>;
   readonly comments: ReadonlyArray<IssueComment>;
+  readonly commentAudiences?: boolean | undefined;
   /** Where older comments carry on; null once the conversation is whole. */
   readonly commentsCursor: string | null;
+  /** The issue was read but its comments were not, so `comments` is not the conversation. */
+  readonly commentsUnavailable?: boolean;
   readonly events: ReadonlyArray<IssueEvent>;
   readonly linkedPullRequests: ReadonlyArray<IssueLinkedPullRequest>;
 }
@@ -132,8 +136,18 @@ export interface IssueTrackerApi {
       },
   ) => Effect.Effect<TrackerIssuePage, IssueTrackerError>;
 
-  /** The issue with its first page of conversation, in one read where the tracker allows. */
-  readonly getIssue: (input: IssueTarget) => Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
+  /** Summaries for the requested keys only. Omit issues the viewer cannot read. */
+  readonly getIssueSummaries?: (
+    input: IssueScopeTarget & { readonly keys: ReadonlyArray<string> },
+  ) => Effect.Effect<ReadonlyArray<TrackerIssueSummary>, IssueTrackerError>;
+
+  /**
+   * The issue with its first page of conversation, in one read where the tracker allows. A `brief`
+   * read may leave out reactions, events and permissions, which only the issue page uses.
+   */
+  readonly getIssue: (
+    input: IssueTarget & { readonly brief?: boolean },
+  ) => Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
 
   /** Confirms an issue exists and names it for a thread link. */
   readonly getIssueLink?: (
@@ -155,9 +169,12 @@ export interface IssueTrackerApi {
     },
   ) => Effect.Effect<IssueCreateResult, IssueTrackerError>;
 
-  /** Only called when `capabilities.comment` is true. */
+  /** Only called when `capabilities.comment` is true; an internal audience only with `internalComments`. */
   readonly comment?: (
-    input: IssueTarget & { readonly body: string },
+    input: IssueTarget & {
+      readonly body: string;
+      readonly audience?: IssueCommentAudience | undefined;
+    },
   ) => Effect.Effect<void, IssueTrackerError>;
 
   /**
@@ -200,7 +217,7 @@ export interface IssueTrackerApi {
 
   /** Only called when `capabilities.labels` or `capabilities.assignees` is true. */
   readonly listCandidates?: (
-    input: IssueScopeTarget,
+    input: IssueScopeTarget & { readonly query?: string | undefined },
   ) => Effect.Effect<IssueCandidates, IssueTrackerError>;
 }
 

@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { chooseSendTarget } from "@t3tools/client-runtime/review-packet-comments";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import { msg, T, useGT, Var } from "gt-react-native";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 
@@ -12,7 +12,6 @@ import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { ListFilterMenu } from "../../layout/workspace/ListFilterMenu";
 import { useSelectWorkspaceDetail } from "../../layout/workspace/useSelectWorkspaceDetail";
-import { m } from "../../../i18n/messages";
 import { useEnvironmentQuery } from "../../../state/query";
 import { reviewCommentEnvironment } from "../../../state/reviewComments";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -31,6 +30,7 @@ interface SentNotice {
  */
 export function PacketSendCard() {
   const gt = useGT();
+  const m = useMessages();
   const model = usePacketScreen();
   const environmentId = EnvironmentId.make(model.change.environmentId);
   const change = packetChangeRef(model.change);
@@ -66,7 +66,7 @@ export function PacketSendCard() {
     setSending(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        Dialog.alert(m(msg("Could not send the comments")), failureMessage(result));
+        Dialog.alert(m(msg("Could not send the comments")), failureMessage(result, m));
       }
       return;
     }
@@ -91,22 +91,17 @@ export function PacketSendCard() {
           </T>{" "}
           <Text className="text-foreground-muted">
             {notice.delivery === "queued"
-              ? gt("It will read them after its current turn.")
-              : gt("It is reading them now.")}
+              ? gt`It will read them after its current turn.`
+              : gt`It is reading them now.`}
           </Text>
         </Text>
         <View className="flex-row gap-2">
           <Button
             size="compact"
-            label={gt("Open thread")}
+            label={gt`Open thread`}
             onPress={() => openThread(notice.threadId)}
           />
-          <Button
-            size="compact"
-            tone="text"
-            label={gt("Dismiss")}
-            onPress={() => setNotice(null)}
-          />
+          <Button size="compact" tone="text" label={gt`Dismiss`} onPress={() => setNotice(null)} />
         </View>
       </View>
     );
@@ -115,16 +110,14 @@ export function PacketSendCard() {
   return (
     <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card p-3">
       <Text className="text-sm font-t3-semibold">
-        {gt("{count, plural, one {{count} comment not sent} other {{count} comments not sent}}", {
-          count: unsent,
-        })}
+        {gt`${plural({ count: unsent }, { one: part`${{ count: unsent }} comment not sent`, other: part`${{ count: unsent }} comments not sent` })}`}
       </Text>
       {target.data === null ? (
         target.error === null ? (
           <View className="flex-row items-center gap-2">
             <AppActivityIndicator size="small" />
             <Text className="text-xs text-foreground-muted">
-              {gt("Finding the thread that owns this change…")}
+              {gt`Finding the thread that owns this change…`}
             </Text>
           </View>
         ) : (
@@ -139,19 +132,19 @@ export function PacketSendCard() {
             </T>
           </Text>
           <View className="flex-row">
-            <Button size="compact" tone="text" label={gt("Check again")} onPress={target.refresh} />
+            <Button size="compact" tone="text" label={gt`Check again`} onPress={target.refresh} />
           </View>
         </View>
       ) : candidates.length > 1 ? (
         <View className="flex-row flex-wrap items-center gap-2">
           <Text className="text-xs text-foreground-muted">
-            {gt("Goes to", {
-              $context: "label before a picker of threads to send review comments to",
-            })}
+            {gt({
+              context: "label before a picker of threads to send review comments to",
+            })`Goes to`}
           </Text>
           <ListFilterMenu
             label={chosen.title}
-            accessibilityLabel={gt("Thread to send to")}
+            accessibilityLabel={gt`Thread to send to`}
             actions={candidates.map((candidate) => ({
               id: candidate.threadId,
               title: candidate.title,
@@ -162,14 +155,14 @@ export function PacketSendCard() {
         </View>
       ) : (
         <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-          {gt("Goes to {thread}", { thread: chosen.title })}
+          {gt`Goes to ${{ thread: chosen.title }}`}
         </Text>
       )}
       <View className="flex-row">
         <Button
           tone="contrast"
           icon="paperplane"
-          label={gt("Send to agent")}
+          label={gt`Send to agent`}
           loading={sending}
           disabled={!canSend || chosen === null || sending}
           onPress={() => void send()}

@@ -1,6 +1,6 @@
 import { liveHarnessSessionForThread } from "@t3tools/client-runtime/state/harness";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react";
 import { Gamepad2Icon } from "lucide-react";
 
@@ -22,7 +22,7 @@ export function HarnessSessionIndicator(props: {
   const gt = useGT();
   const sessionId = useLiveHarnessSessionId(props.thread);
   if (sessionId === null) return null;
-  const label = gt("Harness session running");
+  const label = gt`Harness session running`;
   const open = () => {
     const snapshot = AsyncResult.getOrElse(
       appAtomRegistry.get(harnessSnapshotAtom(props.thread.environmentId)),

@@ -4,12 +4,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedProjectRef } from "@t3tools/contracts";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { projectEnvironment } from "../state/projects";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -22,6 +21,7 @@ export const canOpenProjectCoordinator = (projectRef: ScopedProjectRef) =>
 /** Opens the project's coordinator thread, making one when the project has none live. */
 export function useOpenProjectCoordinator(): (projectRef: ScopedProjectRef) => Promise<void> {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const openCoordinator = useAtomCommand(projectEnvironment.openCoordinator, {
     reportFailure: false,
@@ -43,9 +43,9 @@ export function useOpenProjectCoordinator(): (projectRef: ScopedProjectRef) => P
     if (isAtomCommandInterrupted(result)) return;
     toastManager.add({
       type: "error",
-      title: gt("Could not open the coordinator"),
+      title: gt`Could not open the coordinator`,
       description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
     });
   };
 }

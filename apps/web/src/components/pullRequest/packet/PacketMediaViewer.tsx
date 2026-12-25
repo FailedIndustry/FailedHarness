@@ -1,8 +1,5 @@
-import {
-  isUnknownUnionMember,
-  type ReviewCommentThread,
-  type ReviewRegion,
-} from "@t3tools/contracts";
+import { isUnknownUnionMember } from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentThread, ReviewRegion } from "@t3tools/contracts/reviewComment";
 import { T, useGT, Var } from "gt-react";
 import {
   ChevronLeftIcon,
@@ -124,7 +121,7 @@ function PacketMediaDialog({
         className="h-[calc(100dvh-2rem)] max-h-[60rem] w-full max-w-[84rem] overflow-hidden"
       >
         <DialogTitle className="sr-only">
-          {visual.kind === "clip" ? gt("Review a clip") : gt("Review a screenshot")}
+          {visual.kind === "clip" ? gt`Review a clip` : gt`Review a screenshot`}
         </DialogTitle>
         <header className="flex min-w-0 items-center gap-1 border-b border-border/60 px-2 py-1.5">
           {visuals.length > 1 ? (
@@ -132,7 +129,7 @@ function PacketMediaDialog({
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt("Previous media")}
+                aria-label={gt`Previous media`}
                 onClick={() => step(-1)}
               >
                 <ChevronLeftIcon aria-hidden />
@@ -140,7 +137,7 @@ function PacketMediaDialog({
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt("Next media")}
+                aria-label={gt`Next media`}
                 onClick={() => step(1)}
               >
                 <ChevronRightIcon aria-hidden />
@@ -155,7 +152,7 @@ function PacketMediaDialog({
               </span>
             ) : null}
           </span>
-          <Button size="icon-xs" variant="ghost-muted" aria-label={gt("Close")} onClick={onClose}>
+          <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
             <XIcon aria-hidden />
           </Button>
         </header>
@@ -265,7 +262,7 @@ function RegionLayer({
         <button
           key={outline.id}
           type="button"
-          aria-label={gt("Comment {number}", { number: outline.number })}
+          aria-label={gt`Comment ${{ number: outline.number }}`}
           aria-pressed={selectedId === outline.id}
           className={cn(
             "absolute rounded-sm border-2 outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-inset",
@@ -354,7 +351,7 @@ function ImageReview({ visual, label, claimId, threads, selectedId, onSelect }: 
       </div>
       {model.canWrite ? (
         <p className="text-center text-xs text-white/70">
-          {gt("Drag on the screenshot to mark an area, or tap it to comment on all of it.")}
+          {gt`Drag on the screenshot to mark an area, or tap it to comment on all of it.`}
         </p>
       ) : null}
     </>
@@ -366,14 +363,14 @@ function ImageReview({ visual, label, claimId, threads, selectedId, onSelect }: 
           <h4 className="flex items-center gap-1.5 text-xs font-medium [&_svg]:size-3.5">
             {mark.region === null ? <ScanIcon aria-hidden /> : <SquareDashedIcon aria-hidden />}
             {mark.region === null
-              ? gt("New comment on the whole screenshot")
-              : gt("New comment on the marked area")}
+              ? gt`New comment on the whole screenshot`
+              : gt`New comment on the marked area`}
           </h4>
           <CommentComposer
             draftKey={draftKey}
-            label={gt("Comment on this screenshot")}
-            placeholder={gt("What is wrong or worth knowing here?")}
-            submitLabel={gt("Comment", { $context: "verb, saves a review comment" })}
+            label={gt`Comment on this screenshot`}
+            placeholder={gt`What is wrong or worth knowing here?`}
+            submitLabel={gt({ context: "verb, saves a review comment" })`Comment`}
             onSubmit={(text) =>
               model.create(
                 {
@@ -397,7 +394,7 @@ function ImageReview({ visual, label, claimId, threads, selectedId, onSelect }: 
           onClick={() => setMark({ region: null, range: null })}
         >
           <ScanIcon aria-hidden />
-          {gt("Comment on the whole screenshot")}
+          {gt`Comment on the whole screenshot`}
         </Button>
       ) : null}
       <MediaThreads
@@ -424,7 +421,7 @@ function MediaThreads({
 }) {
   const gt = useGT();
   return threads.length === 0 ? (
-    <p className="text-xs text-muted-foreground">{gt("No comments here yet.")}</p>
+    <p className="text-xs text-muted-foreground">{gt`No comments here yet.`}</p>
   ) : (
     <CommentThreadList
       threads={threads}
@@ -573,10 +570,10 @@ function ClipReview({ visual, label, claimId, threads, selectedId, onSelect }: R
         {model.canWrite ? (
           <>
             <Button size="xs" variant="overlay" onClick={() => markAt("start")}>
-              {gt("Mark start")} <Kbd>I</Kbd>
+              {gt`Mark start`} <Kbd>I</Kbd>
             </Button>
             <Button size="xs" variant="overlay" onClick={() => markAt("end")}>
-              {gt("Mark end")} <Kbd>O</Kbd>
+              {gt`Mark end`} <Kbd>O</Kbd>
             </Button>
             <Button
               size="xs"
@@ -586,7 +583,7 @@ function ClipReview({ visual, label, claimId, threads, selectedId, onSelect }: R
               onClick={() => setDrawing((current) => !current)}
             >
               <SquareDashedIcon aria-hidden />
-              {drawing ? gt("Drag on the frame…") : gt("Mark an area")}
+              {drawing ? gt`Drag on the frame…` : gt`Mark an area`}
             </Button>
           </>
         ) : null}
@@ -608,7 +605,7 @@ function ClipReview({ visual, label, claimId, threads, selectedId, onSelect }: R
               </T>
             </span>
             {mark.region === null ? null : (
-              <span className="text-muted-foreground">{gt("with a marked area")}</span>
+              <span className="text-muted-foreground">{gt`with a marked area`}</span>
             )}
           </h4>
           {/* Marking only a start keeps the keyboard on the clip, so O can mark the end. */}
@@ -616,9 +613,9 @@ function ClipReview({ visual, label, claimId, threads, selectedId, onSelect }: R
             key={range.endMs > range.startMs ? "range" : "moment"}
             autoFocus={range.endMs > range.startMs}
             draftKey={draftKey}
-            label={gt("Comment on this part of the clip")}
-            placeholder={gt("What happens here that should not, or should?")}
-            submitLabel={gt("Comment", { $context: "verb, saves a review comment" })}
+            label={gt`Comment on this part of the clip`}
+            placeholder={gt`What happens here that should not, or should?`}
+            submitLabel={gt({ context: "verb, saves a review comment" })`Comment`}
             onSubmit={(text) =>
               model.create(
                 {
@@ -638,9 +635,7 @@ function ClipReview({ visual, label, claimId, threads, selectedId, onSelect }: R
         </section>
       ) : model.canWrite ? (
         <p className="text-xs text-muted-foreground">
-          {gt(
-            "Drag along the bar under the clip to mark a range, or use Mark start and Mark end at the playhead.",
-          )}
+          {gt`Drag along the bar under the clip to mark a range, or use Mark start and Mark end at the playhead.`}
         </p>
       ) : null}
       <MediaThreads
@@ -721,7 +716,7 @@ function RangeStrip({
   return (
     <div
       role="group"
-      aria-label={gt("Clip timeline")}
+      aria-label={gt`Clip timeline`}
       className="relative h-9 w-full max-w-3xl cursor-pointer touch-none select-none"
       onPointerDown={(event) => begin(event, "new", event.currentTarget)}
       onPointerMove={(event) => update(event.clientX, false)}
@@ -733,10 +728,7 @@ function RangeStrip({
         <button
           key={segment.id}
           type="button"
-          aria-label={gt("Comment {number} at {range}", {
-            number: segment.number,
-            range: formatClipRange(segment.range),
-          })}
+          aria-label={gt`Comment ${{ number: segment.number }} at ${{ range: formatClipRange(segment.range) }}`}
           aria-pressed={selectedId === segment.id}
           className={cn(
             "absolute top-0.5 h-2.5 min-w-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-inset",
@@ -762,7 +754,7 @@ function RangeStrip({
                   key={end}
                   role="slider"
                   tabIndex={0}
-                  aria-label={end === "start" ? gt("Range start") : gt("Range end")}
+                  aria-label={end === "start" ? gt`Range start` : gt`Range end`}
                   aria-valuemin={0}
                   aria-valuemax={lengthMs}
                   aria-valuenow={end === "start" ? range.startMs : range.endMs}

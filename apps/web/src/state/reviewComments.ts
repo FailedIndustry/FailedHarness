@@ -6,14 +6,14 @@ import {
   type ChangeCommentsView,
 } from "@t3tools/client-runtime/state/review-comments";
 import { indexReviewPackets, type ReviewPacketIndex } from "@t3tools/shared/reviewQueue";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ReviewRegion } from "@t3tools/contracts/reviewComment";
 import {
   REVIEW_PACKET_LIST_MAX_LIMIT,
-  type EnvironmentId,
   type ReviewPacketChangeRef,
   type ReviewPacketChangeSummary,
-  type ReviewRegion,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/reviewPacket";
+import * as Atom from "effect/reactivity/Atom";
 import { create } from "zustand";
 
 import { connectionAtomRuntime } from "../connection/runtime";

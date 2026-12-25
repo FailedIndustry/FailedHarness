@@ -1,4 +1,5 @@
-import type { EnvironmentId, PullRequestRef, PullRequestStackMembership } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestRef, PullRequestStackMembership } from "@t3tools/contracts/pullRequest";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 import { usePullRequestStack } from "~/state/usePullRequestStack";
@@ -44,9 +45,7 @@ function StackBody({
       <PullRequestStackHeader number={stackNumber} />
       <MenuGroupLabel>
         {query.error ??
-          (query.isPending
-            ? gt("Loading stack…")
-            : gt("This pull request is no longer in a stack."))}
+          (query.isPending ? gt`Loading stack…` : gt`This pull request is no longer in a stack.`)}
       </MenuGroupLabel>
     </>
   );
@@ -78,11 +77,7 @@ export function PullRequestStackPopover({
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs font-normal text-muted-foreground"
               />
             }
-            aria-label={gt("Stack {number}, layer {position} of {size}", {
-              number: membership.number,
-              position: membership.position,
-              size: membership.size,
-            })}
+            aria-label={gt`Stack ${{ number: membership.number }}, layer ${{ position: membership.position }} of ${{ size: membership.size }}`}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >

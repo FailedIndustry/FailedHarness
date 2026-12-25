@@ -1,9 +1,6 @@
-import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
-  EnvironmentHttpApi,
-  ReviewPacketRejectedError,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { ReviewPacketRejectedError } from "@t3tools/contracts/reviewPacket";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 

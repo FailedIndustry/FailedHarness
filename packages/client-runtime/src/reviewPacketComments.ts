@@ -1,16 +1,13 @@
-import {
-  isUnknownUnionMember,
-  type PullRequestReviewPosition,
-  type ReviewCommentAnchorInput,
-  type ReviewCommentCounts,
-  type ReviewCommentThread,
-  type ReviewCommentThreadCandidate,
-  type ReviewPacket,
-  type ReviewRegion,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { isUnknownUnionMember, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestReviewPosition } from "@t3tools/contracts/pullRequest";
+import type {
+  ReviewCommentAnchorInput,
+  ReviewCommentThread,
+  ReviewCommentThreadCandidate,
+  ReviewRegion,
+} from "@t3tools/contracts/reviewComment";
+import type { ReviewCommentCounts, ReviewPacket } from "@t3tools/contracts/reviewPacket";
+import { type M, mSource, msg, select } from "gt-i18n";
 
 import { indexReviewComments } from "./state/reviewComments.ts";
 
@@ -352,10 +349,7 @@ export function chooseSendTarget(
 const shortSha = (sha: string) => sha.slice(0, 7);
 
 /** Where a comment points, in words, for a comment whose anchor left the latest packet. */
-export function describeAnchor(
-  thread: ReviewCommentThread,
-  resolve: MFunctionType = mFallback,
-): string {
+export function describeAnchor(thread: ReviewCommentThread, resolve: M = mSource): string {
   const anchor = thread.anchor;
   if (isUnknownUnionMember(anchor)) {
     return resolve(msg("A kind of comment this app cannot show yet"));
@@ -368,31 +362,14 @@ export function describeAnchor(
         ? resolve(msg("A screenshot"))
         : resolve(msg("An area of a screenshot"));
     case "video-range":
-      return resolve(msg("{range} of a clip", { range: formatClipRange(anchor) }));
+      return resolve(msg`${{ range: formatClipRange(anchor) }} of a clip`);
     case "code-range":
       return anchor.startLine === anchor.endLine
         ? resolve(
-            msg(
-              "{path}, line {line} of the {side, select, old {old} other {new}} file at {commit}",
-              {
-                path: anchor.path,
-                line: anchor.startLine,
-                side: anchor.side,
-                commit: shortSha(anchor.commit),
-              },
-            ),
+            msg`${{ path: anchor.path }}, line ${{ line: anchor.startLine }} of the ${select({ side: anchor.side }, { old: "old", other: "new" })} file at ${{ commit: shortSha(anchor.commit) }}`,
           )
         : resolve(
-            msg(
-              "{path}, lines {start}-{end} of the {side, select, old {old} other {new}} file at {commit}",
-              {
-                path: anchor.path,
-                start: anchor.startLine,
-                end: anchor.endLine,
-                side: anchor.side,
-                commit: shortSha(anchor.commit),
-              },
-            ),
+            msg`${{ path: anchor.path }}, lines ${{ start: anchor.startLine }}-${{ end: anchor.endLine }} of the ${select({ side: anchor.side }, { old: "old", other: "new" })} file at ${{ commit: shortSha(anchor.commit) }}`,
           );
   }
 }

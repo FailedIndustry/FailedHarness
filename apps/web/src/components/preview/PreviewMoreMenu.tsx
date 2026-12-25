@@ -1,6 +1,7 @@
-import type { DesktopPreviewColorScheme } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import type { DesktopPreviewColorScheme } from "@t3tools/contracts/ipc";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import { Minus, MoreVertical, Plus as PlusIcon, RotateCcw } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -22,11 +23,11 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   value: DesktopPreviewColorScheme;
-  label: string;
+  label: string | Msg;
 }> = [
-  { value: "system", label: msg("System", { $context: "color scheme" }) },
-  { value: "light", label: msg("Light", { $context: "color scheme" }) },
-  { value: "dark", label: msg("Dark", { $context: "color scheme" }) },
+  { value: "system", label: msg({ context: "color scheme" })`System` },
+  { value: "light", label: msg({ context: "color scheme" })`Light` },
+  { value: "dark", label: msg({ context: "color scheme" })`Dark` },
 ];
 
 export interface PreviewMoreMenuActions {
@@ -50,7 +51,7 @@ interface Props {
   deviceToolbarVisible: boolean;
   onToggleDeviceToolbar: () => void;
   nativePictureInPicture: boolean;
-  profileName: string | undefined;
+  profileLabel: ReactNode;
   findShortcutLabel?: string | null;
   move?: { readonly label: string; readonly onMove: () => void };
 }
@@ -62,7 +63,7 @@ const MenuTriggerButton = () => {
       render={
         <MenuTrigger
           render={
-            <Button variant="ghost" size="icon-xs" type="button" aria-label={gt("Preview menu")} />
+            <Button variant="ghost" size="icon-xs" type="button" aria-label={gt`Preview menu`} />
           }
         />
       }
@@ -85,7 +86,7 @@ export function PreviewMoreMenu({
   deviceToolbarVisible,
   onToggleDeviceToolbar,
   nativePictureInPicture,
-  profileName,
+  profileLabel,
   findShortcutLabel,
   move,
 }: Props) {
@@ -108,19 +109,19 @@ export function PreviewMoreMenu({
         </MenuItem>
         {actions.openDevTools ? (
           <MenuItem onClick={actions.openDevTools} disabled={disabled}>
-            <T>Open DevTools</T>
+            <T>Toggle DevTools</T>
           </MenuItem>
         ) : null}
         {actions.toggleNativePictureInPicture ? (
           <MenuItem onClick={actions.toggleNativePictureInPicture} disabled={disabled}>
             {nativePictureInPicture
-              ? gt("Close separate preview window")
-              : gt("Open separate preview window")}
+              ? gt`Close separate preview window`
+              : gt`Open separate preview window`}
           </MenuItem>
         ) : null}
         {move ? <MenuItem onClick={move.onMove}>{move.label}</MenuItem> : null}
         <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
-          {deviceToolbarVisible ? gt("Hide device toolbar") : gt("Show device toolbar")}
+          {deviceToolbarVisible ? gt`Hide device toolbar` : gt`Show device toolbar`}
         </MenuItem>
         <MenuSub>
           <MenuSubTrigger disabled={disabled}>
@@ -155,7 +156,7 @@ export function PreviewMoreMenu({
               size="icon-xs"
               type="button"
               onClick={actions.zoomOut}
-              aria-label={gt("Zoom out")}
+              aria-label={gt`Zoom out`}
               disabled={disabled}
             >
               <Minus />
@@ -168,7 +169,7 @@ export function PreviewMoreMenu({
               size="icon-xs"
               type="button"
               onClick={actions.zoomIn}
-              aria-label={gt("Zoom in")}
+              aria-label={gt`Zoom in`}
               disabled={disabled}
             >
               <PlusIcon />
@@ -178,7 +179,7 @@ export function PreviewMoreMenu({
               size="icon-xs"
               type="button"
               onClick={actions.resetZoom}
-              aria-label={gt("Reset zoom")}
+              aria-label={gt`Reset zoom`}
               disabled={disabled}
             >
               <RotateCcw />
@@ -187,11 +188,11 @@ export function PreviewMoreMenu({
         </MenuItem>
         <MenuSeparator />
         <MenuGroup>
-          {profileName ? (
+          {profileLabel ? (
             <MenuGroupLabel className="max-w-64">
-              <span className="block truncate">
+              <span className="block wrap-anywhere">
                 <T>
-                  Profile: <Var>{profileName}</Var>
+                  Profile: <Var>{profileLabel}</Var>
                 </T>
               </span>
             </MenuGroupLabel>

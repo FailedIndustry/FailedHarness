@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -33,9 +33,11 @@ export function AttachmentDocumentBody(props: {
     | "needsText"
     | "retry"
     | "revision"
-  >;
+  > &
+    Partial<Pick<ReturnType<typeof useAttachmentDocument>, "loadEvents">>;
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly htmlRender: boolean;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
@@ -48,28 +50,28 @@ export function AttachmentDocumentBody(props: {
     return (
       <View className="flex-1 items-center justify-center bg-sheet px-6">
         <EmptyState
-          title={gt("File unavailable")}
+          title={gt`File unavailable`}
           detail={document.error}
-          actionLabel={gt("Try again")}
+          actionLabel={gt`Try again`}
           onAction={document.retry}
         />
       </View>
     );
   }
   if (props.nativeViewer !== null && props.nativeViewer !== "unavailable") {
-    return <FilePreviewLoading message={gt("Opening in file viewer...")} />;
+    return <FilePreviewLoading message={gt`Opening in file viewer...`} />;
   }
   // ZIP text entries are read into memory and have no file URI.
   if (document.needsText ? !document.content : !document.uri) {
-    return <FilePreviewLoading message={gt("Loading file...")} />;
+    return <FilePreviewLoading message={gt`Loading file...`} />;
   }
   if (document.needsText && document.content) {
     const { content, table } = document;
     return (
       <View className="flex-1 bg-sheet" style={{ paddingTop: content.truncated ? headerInset : 0 }}>
         {content.truncated ? (
-          <FilePreviewNotice title={gt("Partial file")}>
-            {gt("Preview limited to the first 1 MB. Save or share the file to read it in full.")}
+          <FilePreviewNotice title={gt`Partial file`}>
+            {gt`Preview limited to the first 1 MB. Save or share the file to read it in full.`}
           </FilePreviewNotice>
         ) : null}
         {table && document.activeMode === "table" ? (
@@ -91,26 +93,47 @@ export function AttachmentDocumentBody(props: {
   }
   if (!document.uri) return null;
   if (document.kind === "epub")
-    return <EpubFilePreview key={document.uri} uri={document.uri} name={props.name} />;
+    return (
+      <EpubFilePreview
+        key={document.uri}
+        uri={document.uri}
+        name={props.name}
+        {...document.loadEvents}
+      />
+    );
   if (document.kind === "audio") {
-    return <AudioFilePreview key={document.revision} uri={document.uri} onRetry={document.retry} />;
+    return (
+      <AudioFilePreview
+        key={document.revision}
+        uri={document.uri}
+        environmentId={props.environmentId}
+        onRetry={document.retry}
+      />
+    );
   }
   if (document.kind === "html") {
     return props.htmlRender ? (
-      <HtmlRenderWebView key={document.uri} uri={document.uri} title={props.name} nested={false} />
+      <HtmlRenderWebView
+        onCite={props.onCite}
+        key={document.uri}
+        uri={document.uri}
+        title={props.name}
+        nested={false}
+        {...document.loadEvents}
+      />
     ) : (
-      <WorkspaceFileWebPreview uri={document.uri} />
+      <WorkspaceFileWebPreview uri={document.uri} {...document.loadEvents} />
     );
   }
   return (
     <View className="flex-1 items-center justify-center bg-sheet px-6">
       <EmptyState
-        title={gt("No preview for this file")}
+        title={gt`No preview for this file`}
         detail={
           props.nativeError ??
-          gt("No app on this device can show this format. Save or share it to open it elsewhere.")
+          gt`No app on this device can show this format. Save or share it to open it elsewhere.`
         }
-        actionLabel={gt("Try again")}
+        actionLabel={gt`Try again`}
         onAction={props.onOpenNative}
       />
     </View>

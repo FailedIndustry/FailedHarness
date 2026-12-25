@@ -1,4 +1,6 @@
-import type { EnvironmentId, ProviderInstanceId, RuntimeMode } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { useAtomValue } from "@effect/atom-react";
 import { use } from "react";
 import { T, useGT, useMessages } from "gt-react";
@@ -64,7 +66,7 @@ export function ComposerContextPermissions(props: {
               <ComposerControl
                 size="xs"
                 className="ms-auto min-w-0 shrink-0"
-                aria-label={gt("Permissions: {label}", { label })}
+                aria-label={gt`Permissions: ${{ label }}`}
                 data-composer-context-control
               />
             }

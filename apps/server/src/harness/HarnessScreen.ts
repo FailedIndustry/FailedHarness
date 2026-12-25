@@ -1,6 +1,6 @@
 // A harness session's screen: a private headless desktop in a sandbox with no network, with its
 // stream server and its recorder. The harness's run reaches it only through two socket files.
-import { HarnessError, type HarnessDoctorRow } from "@t3tools/contracts";
+import { HarnessError, type HarnessDoctorRow } from "@t3tools/contracts/harness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -12,7 +12,8 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";

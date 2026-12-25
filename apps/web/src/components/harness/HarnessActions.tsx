@@ -5,19 +5,13 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  ProjectId,
-  ProviderInteractionMode,
-  RuntimeMode,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { BotIcon, Gamepad2Icon } from "lucide-react";
 import { useState } from "react";
 
-import { m } from "../../i18n/messages";
 import { cn, newMessageId } from "../../lib/utils";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useFilesystemReadAccess } from "../../state/filesystem";
@@ -105,7 +99,7 @@ function HarnessActions(props: {
       if (approval.status === "blocked") {
         toastManager.add({
           type: "error",
-          title: m(msg("Could not run the playtest")),
+          title: resolve(msg("Could not run the playtest")),
           description: approval.message,
         });
       }
@@ -132,17 +126,19 @@ function HarnessActions(props: {
       if (isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: m(msg("Could not run the playtest")),
+        title: resolve(msg("Could not run the playtest")),
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          m(msg("The thread did not take the message.")),
+          thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
+          resolve(msg("The thread did not take the message.")),
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: m(msg("Playtest sent to the thread's agent")),
-      description: m(msg("It starts after any turn already running and stores a review packet.")),
+      title: resolve(msg("Playtest sent to the thread's agent")),
+      description: resolve(
+        msg("It starts after any turn already running and stores a review packet."),
+      ),
     });
   };
 
@@ -177,7 +173,7 @@ function HarnessActions(props: {
   return (
     <div
       role="group"
-      aria-label={gt("Harness")}
+      aria-label={gt`Harness`}
       className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1", props.className)}
     >
       <Button
@@ -273,6 +269,7 @@ export function usePlayClaimAction({
   readonly pullRequestUrl: string;
   readonly head: string;
 }) {
+  const resolve = useMessages();
   const project = useProject(scopeProjectRef(environmentId, projectId));
   const prepare = usePreparePullRequestThreadAction({
     environmentId,
@@ -293,10 +290,10 @@ export function usePlayClaimAction({
     setPendingClaim(null);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        const description = thrownErrorMessage(squashAtomCommandFailure(result), m);
+        const description = thrownErrorMessage(squashAtomCommandFailure(result), resolve);
         toastManager.add({
           type: "error",
-          title: m(msg("Could not prepare the checkout")),
+          title: resolve(msg("Could not prepare the checkout")),
           ...(description === null ? {} : { description }),
         });
       }
@@ -306,7 +303,7 @@ export function usePlayClaimAction({
     if (worktreePath === null || !isOnPullRequestHead) {
       toastManager.add({
         type: "error",
-        title: m(msg("The checkout is on a different revision.")),
+        title: resolve(msg("The checkout is on a different revision.")),
       });
       return;
     }

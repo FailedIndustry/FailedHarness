@@ -1,5 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { type M, mSource, msg } from "gt-i18n";
 
 import type { ReviewStanding } from "./reviewQueue.ts";
 
@@ -11,7 +10,7 @@ export interface ReviewStandingNote {
 /** One line on where a change stands in review, in words the reviewer can act on. */
 export function reviewStandingNote(
   review: ReviewStanding,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mSource,
 ): ReviewStandingNote | null {
   const { standing, unsent, open, answered, behind, verdict } = review;
   switch (standing) {
@@ -23,10 +22,10 @@ export function reviewStandingNote(
         standing,
         text:
           answered > 0 && unsent > 0
-            ? resolve(msg("{answered} answered · {unsent} not sent", { answered, unsent }))
+            ? resolve(msg`${{ answered }} answered · ${{ unsent }} not sent`)
             : answered > 0
-              ? resolve(msg("{count} answered", { count: answered }))
-              : resolve(msg("{count} not sent", { count: unsent })),
+              ? resolve(msg`${{ count: answered }} answered`)
+              : resolve(msg`${{ count: unsent }} not sent`),
       };
     case "ready":
       return { standing, text: resolve(msg("Ready to review")) };
@@ -35,16 +34,16 @@ export function reviewStandingNote(
         standing,
         text: behind
           ? open > 0
-            ? resolve(msg("Packet behind · {count} open", { count: open }))
+            ? resolve(msg`Packet behind · ${{ count: open }} open`)
             : resolve(msg("Packet behind"))
-          : resolve(msg("With the agent · {count} open", { count: open })),
+          : resolve(msg`With the agent · ${{ count: open }} open`),
       };
     case "not-passing":
       return {
         standing,
         text:
           verdict === "blocked"
-            ? resolve(msg("Blocked", { $context: "review packet verdict" }))
+            ? resolve(msg({ context: "review packet verdict" })`Blocked`)
             : resolve(msg("Packet failed")),
       };
   }

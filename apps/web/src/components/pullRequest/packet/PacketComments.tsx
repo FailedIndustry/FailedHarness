@@ -6,17 +6,21 @@ import {
 import {
   isUnknownUnionMember,
   type EnvironmentId,
-  type ReviewCommentAnchorInput,
-  type ReviewCommentCounts,
-  type ReviewCommentEntry,
-  type ReviewCommentMutationResult,
-  type ReviewCommentState,
-  type ReviewCommentThread,
-  type ReviewPacket,
-  type ReviewPacketChangeRef,
   type ThreadId,
-} from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ReviewCommentAnchorInput,
+  ReviewCommentEntry,
+  ReviewCommentMutationResult,
+  ReviewCommentState,
+  ReviewCommentThread,
+} from "@t3tools/contracts/reviewComment";
+import type {
+  ReviewCommentCounts,
+  ReviewPacket,
+  ReviewPacketChangeRef,
+} from "@t3tools/contracts/reviewPacket";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   BotIcon,
   ChevronRightIcon,
@@ -32,7 +36,6 @@ import {
 import { createContext, use, useState, type ReactNode } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { formatEnvironmentQueryError } from "~/state/query";
 import {
@@ -143,7 +146,7 @@ export function PacketCommentsProvider({
         toastManager.add({
           type: "error",
           title: failure,
-          description: formatEnvironmentQueryError(result.cause),
+          description: formatEnvironmentQueryError(result.cause, resolve),
         });
       }
       return false;
@@ -170,31 +173,33 @@ export function PacketCommentsProvider({
       settle(
         runCreate({ environmentId, input: { ...change, anchor, text } }),
         null,
-        m(msg("Could not save the comment")),
+        resolve(msg("Could not save the comment")),
       ),
     edit: (thread, entryId, text) =>
       settle(
         runEdit({ environmentId, input: { commentId: thread.id, entryId, text } }),
         thread.id,
-        m(msg("Could not save the comment")),
+        resolve(msg("Could not save the comment")),
       ),
     remove: (thread, entryId) =>
       settle(
         runRemove({ environmentId, input: { commentId: thread.id, entryId } }),
         thread.id,
-        m(msg("Could not delete the comment")),
+        resolve(msg("Could not delete the comment")),
       ),
     reply: (thread, text) =>
       settle(
         runReply({ environmentId, input: { commentId: thread.id, text } }),
         thread.id,
-        m(msg("Could not save the reply")),
+        resolve(msg("Could not save the reply")),
       ),
     setResolved: (thread, resolved) =>
       settle(
         runSetResolved({ environmentId, input: { commentId: thread.id, resolved } }),
         thread.id,
-        resolved ? m(msg("Could not resolve the comment")) : m(msg("Could not reopen the comment")),
+        resolved
+          ? resolve(msg("Could not resolve the comment"))
+          : resolve(msg("Could not reopen the comment")),
       ),
     markSent: (threadId) => {
       const now = Date.now();
@@ -217,25 +222,25 @@ function CommentStateChip({ state }: { state: ReviewCommentState }) {
     case "pending":
       return (
         <Badge variant="outline" size="sm">
-          {gt("Not sent", { $context: "a review comment not yet sent to the agent" })}
+          {gt({ context: "a review comment not yet sent to the agent" })`Not sent`}
         </Badge>
       );
     case "open":
       return (
         <Badge variant="info" size="sm">
-          {gt("Waiting on agent", { $context: "a review comment sent to the agent" })}
+          {gt({ context: "a review comment sent to the agent" })`Waiting on agent`}
         </Badge>
       );
     case "answered":
       return (
         <Badge variant="success" size="sm">
-          {gt("Answered", { $context: "a review comment the agent answered" })}
+          {gt({ context: "a review comment the agent answered" })`Answered`}
         </Badge>
       );
     case "resolved":
       return (
         <Badge variant="secondary" size="sm">
-          {gt("Resolved", { $context: "a review comment the reviewer resolved" })}
+          {gt({ context: "a review comment the reviewer resolved" })`Resolved`}
         </Badge>
       );
   }
@@ -259,13 +264,13 @@ function AnchorLabel({
     anchor.kind === "image-region" ? (
       <>
         <ImageIcon aria-hidden />
-        {anchor.region === undefined ? gt("Screenshot") : gt("Area of a screenshot")}
+        {anchor.region === undefined ? gt`Screenshot` : gt`Area of a screenshot`}
       </>
     ) : anchor.kind === "video-range" && range !== null ? (
       <>
         <VideoIcon aria-hidden />
         <span className="font-mono tabular-nums">{formatClipRange(range)}</span>
-        {anchor.region === undefined ? null : <span>{gt("with an area")}</span>}
+        {anchor.region === undefined ? null : <span>{gt`with an area`}</span>}
       </>
     ) : anchor.kind === "code-range" ? (
       <>
@@ -371,7 +376,7 @@ export function CommentComposer({
           <T>⌘/Ctrl Enter to save</T>
         </span>
         <Button size="xs" variant="ghost-muted" onClick={cancel}>
-          {gt("Cancel")}
+          {gt`Cancel`}
         </Button>
         <Button size="xs" disabled={saving || text.trim() === ""} onClick={() => void submit()}>
           {submitLabel}
@@ -386,7 +391,7 @@ function AgentKind({ entry }: { entry: Extract<ReviewCommentEntry, { author: "ag
   switch (entry.kind) {
     case "fixed":
       return entry.fixedIn === undefined ? (
-        <span>{gt("Fixed", { $context: "the agent's answer to a review comment" })}</span>
+        <span>{gt({ context: "the agent's answer to a review comment" })`Fixed`}</span>
       ) : (
         <T context="the agent's answer to a review comment, then a commit">
           Fixed in{" "}
@@ -396,9 +401,9 @@ function AgentKind({ entry }: { entry: Extract<ReviewCommentEntry, { author: "ag
         </T>
       );
     case "answered":
-      return <span>{gt("Answered", { $context: "the agent's answer to a review comment" })}</span>;
+      return <span>{gt({ context: "the agent's answer to a review comment" })`Answered`}</span>;
     case "disagrees":
-      return <span>{gt("Disagrees", { $context: "the agent's answer to a review comment" })}</span>;
+      return <span>{gt({ context: "the agent's answer to a review comment" })`Disagrees`}</span>;
   }
 }
 
@@ -421,9 +426,9 @@ function PersonEntry({
       <CommentComposer
         draftKey={editKey}
         initialText={entry.text}
-        label={gt("Edit your comment")}
-        placeholder={gt("Your comment")}
-        submitLabel={gt("Save")}
+        label={gt`Edit your comment`}
+        placeholder={gt`Your comment`}
+        submitLabel={gt`Save`}
         onSubmit={(text) => model.edit(thread, entry.id, text)}
         onCancel={() => setEditing(false)}
       />
@@ -440,16 +445,14 @@ function PersonEntry({
       <div className="flex min-h-5 items-center gap-1 text-3xs text-muted-foreground">
         <RelativeTime timestamp={entry.createdAt} />
         {unsent && thread.entries[0]?.id !== entry.id ? (
-          <span>
-            · {gt("Not sent", { $context: "a review comment not yet sent to the agent" })}
-          </span>
+          <span>· {gt({ context: "a review comment not yet sent to the agent" })`Not sent`}</span>
         ) : null}
         {unsent && model.canWrite ? (
           <span className="ml-auto flex items-center gap-0.5">
             <Button
               size="icon-micro"
               variant="ghost-muted"
-              aria-label={gt("Edit comment")}
+              aria-label={gt`Edit comment`}
               onClick={() => setEditing(true)}
             >
               <PencilIcon aria-hidden />
@@ -457,7 +460,7 @@ function PersonEntry({
             <Button
               size="icon-micro"
               variant="ghost-destructive"
-              aria-label={gt("Delete comment")}
+              aria-label={gt`Delete comment`}
               onClick={() => void model.remove(thread, entry.id)}
             >
               <Trash2Icon aria-hidden />
@@ -523,12 +526,12 @@ export function CommentThread({
             {thread.state === "resolved" ? (
               <>
                 <RotateCcwIcon aria-hidden />
-                {gt("Reopen", { $context: "button, reopens a resolved review comment" })}
+                {gt({ context: "button, reopens a resolved review comment" })`Reopen`}
               </>
             ) : (
               <>
                 <CheckIcon aria-hidden />
-                {gt("Resolve", { $context: "button, resolves a review comment" })}
+                {gt({ context: "button, resolves a review comment" })`Resolve`}
               </>
             )}
           </Button>
@@ -562,9 +565,9 @@ export function CommentThread({
       {canReply && (replying || hasReplyDraft) ? (
         <CommentComposer
           draftKey={replyKey}
-          label={gt("Reply to this comment")}
-          placeholder={gt("Follow up…")}
-          submitLabel={gt("Reply", { $context: "button, saves a follow-up to a review comment" })}
+          label={gt`Reply to this comment`}
+          placeholder={gt`Follow up…`}
+          submitLabel={gt({ context: "button, saves a follow-up to a review comment" })`Reply`}
           onSubmit={(text) => model.reply(thread, text)}
           onCancel={() => setReplying(false)}
         />
@@ -578,7 +581,7 @@ export function CommentThread({
             setReplying(true);
           }}
         >
-          {gt("Reply", { $context: "button, opens a follow-up box under a review comment" })}
+          {gt({ context: "button, opens a follow-up box under a review comment" })`Reply`}
         </Button>
       ) : null}
     </article>
@@ -629,12 +632,7 @@ export function CommentThreadList({
             render={<Button size="micro" variant="ghost-muted" className="group -ml-1.5" />}
           >
             <ChevronRightIcon aria-hidden className="group-data-panel-open:rotate-90" />
-            {gt(
-              "{count, plural, one {{count} resolved comment} other {{count} resolved comments}}",
-              {
-                count: resolved.length,
-              },
-            )}
+            {gt`${plural({ count: resolved.length }, { one: part`${{ count: resolved.length }} resolved comment`, other: part`${{ count: resolved.length }} resolved comments` })}`}
           </CollapsibleTrigger>
           <CollapsiblePanel animate={false}>
             <ul className="flex min-w-0 flex-col gap-2 pt-2">{resolved.map(render)}</ul>
@@ -657,9 +655,9 @@ export function ClaimCommentAction({ claimId }: { claimId: string }) {
     return (
       <CommentComposer
         draftKey={draftKey}
-        label={gt("Comment on this claim")}
-        placeholder={gt("What should the agent know or change about this claim?")}
-        submitLabel={gt("Comment", { $context: "verb, saves a review comment" })}
+        label={gt`Comment on this claim`}
+        placeholder={gt`What should the agent know or change about this claim?`}
+        submitLabel={gt({ context: "verb, saves a review comment" })`Comment`}
         onSubmit={(text) =>
           model.create({ kind: "claim", packetHead: model.packet.revision.head, claimId }, text)
         }
@@ -675,7 +673,7 @@ export function ClaimCommentAction({ claimId }: { claimId: string }) {
       onClick={() => setOpen(true)}
     >
       <MessageSquarePlusIcon aria-hidden />
-      {gt("Comment", { $context: "button, starts a review comment on a claim" })}
+      {gt({ context: "button, starts a review comment on a claim" })`Comment`}
     </Button>
   );
 }

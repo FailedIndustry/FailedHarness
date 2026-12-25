@@ -1,16 +1,12 @@
 import { environmentEndpointUrl } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  HarnessDescription,
-  ProjectId,
-  ResolvedKeybindingsConfig,
-  RuntimeMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HarnessDescription } from "@t3tools/contracts/harness";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { HarnessStreamShortcut } from "@t3tools/shared/harnessStreamKeys";
 import { msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { effectiveShortcutsForCommand } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
 
@@ -73,7 +69,7 @@ export function playDisabledReason(
     readonly hasCheckout: boolean;
     readonly canOperate: boolean;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver,
 ): string | null {
   if (!input.hasCheckout) return resolve(msg("Start a thread on this branch to play it."));
   if (!input.canOperate) return resolve(msg("This connection cannot start harness sessions."));
@@ -88,7 +84,7 @@ export function playtestDisabledReason(
     readonly canOperate: boolean;
     readonly runtimeMode: RuntimeMode | null;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver,
 ): string | null {
   const play = playDisabledReason(input, resolve);
   if (play !== null) return play;
@@ -102,7 +98,7 @@ export function playtestDisabledReason(
 
 export function harnessBlockReason(
   description: HarnessDescription,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver,
 ): string | null {
   switch (description.blocked) {
     case "not-found":
@@ -111,9 +107,7 @@ export function harnessBlockReason(
       return description.policyBy === null
         ? resolve(msg("Your organization's policy turns project commands off."))
         : resolve(
-            msg("{organization}'s policy turns project commands off.", {
-              organization: description.policyBy,
-            }),
+            msg`${{ organization: description.policyBy }}'s policy turns project commands off.`,
           );
     case "not-permitted":
       return resolve(msg("This connection may not run project commands."));

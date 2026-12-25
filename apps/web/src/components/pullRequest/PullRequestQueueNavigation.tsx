@@ -42,8 +42,8 @@ export function PullRequestQueueNavigation({
         side="bottom"
         label={tooltip(
           previousShortcut
-            ? gt("Previous in queue ({shortcut})", { shortcut: previousShortcut })
-            : gt("Previous in queue"),
+            ? gt`Previous in queue (${{ shortcut: previousShortcut }})`
+            : gt`Previous in queue`,
           previous,
         )}
         render={
@@ -51,7 +51,7 @@ export function PullRequestQueueNavigation({
             size="icon-sm"
             variant="ghost"
             disabled={previous === null}
-            aria-label={gt("Previous in queue")}
+            aria-label={gt`Previous in queue`}
             onClick={onPrevious}
           >
             <ChevronUpIcon aria-hidden className="size-4" />
@@ -61,9 +61,7 @@ export function PullRequestQueueNavigation({
       <SharedTooltipTrigger
         side="bottom"
         label={tooltip(
-          nextShortcut
-            ? gt("Next in queue ({shortcut})", { shortcut: nextShortcut })
-            : gt("Next in queue"),
+          nextShortcut ? gt`Next in queue (${{ shortcut: nextShortcut }})` : gt`Next in queue`,
           next,
         )}
         render={
@@ -71,7 +69,7 @@ export function PullRequestQueueNavigation({
             size="icon-sm"
             variant="ghost"
             disabled={next === null}
-            aria-label={gt("Next in queue")}
+            aria-label={gt`Next in queue`}
             onClick={onNext}
           >
             <ChevronDownIcon aria-hidden className="size-4" />

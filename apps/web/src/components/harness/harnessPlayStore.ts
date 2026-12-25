@@ -7,20 +7,19 @@ import {
   type AtomCommand,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   HarnessPacketOutcome,
   HarnessSession,
   HarnessSessionId,
   HarnessSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harness";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { AtomRegistry } from "effect/reactivity";
-import { msg } from "gt-react";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { getMessages, msg } from "gt-react";
 import { create } from "zustand";
 
-import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { harnessEnvironment, harnessSnapshotAtom } from "../../state/harness";
 import { ensureHarnessApproved } from "../../worktreeLayoutApproval";
@@ -42,13 +41,15 @@ export const useHarnessPlayStore = create<{
 /** Bumped on every open and close, so a launch the person has since left lets go. */
 let generation = 0;
 
-const failureMessage = (
+const failureMessage = async (
   result: Extract<AtomCommandResult<unknown, unknown>, { _tag: "Failure" }>,
-) =>
-  isAtomCommandInterrupted(result)
-    ? null
-    : (thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-      m(msg("The harness request failed.")));
+) => {
+  if (isAtomCommandInterrupted(result)) return null;
+  const m = await getMessages();
+  return (
+    thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("The harness request failed."))
+  );
+};
 
 const command = <W, A, E>(run: AtomCommand<W, A, E>, value: W) =>
   runAtomCommand(appAtomRegistry, run, value, { reportFailure: false });
@@ -121,6 +122,7 @@ async function launchSession(checkout: HarnessCheckout, launch: number) {
       return;
     }
     if (live.by === "agent") {
+      const m = await getMessages();
       return fail(
         m(msg("An agent playtest is running in this checkout. Play this claim once it finishes.")),
       );
@@ -130,7 +132,7 @@ async function launchSession(checkout: HarnessCheckout, launch: number) {
       environmentId,
       input: { sessionId: live.id },
     });
-    if (stopped._tag === "Failure") return fail(failureMessage(stopped));
+    if (stopped._tag === "Failure") return fail(await failureMessage(stopped));
   }
 
   const approval = await ensureHarnessApproved(checkout);
@@ -152,7 +154,7 @@ async function launchSession(checkout: HarnessCheckout, launch: number) {
       ...(checkout.threadId === null ? {} : { threadId: checkout.threadId }),
     },
   });
-  if (result._tag === "Failure") return fail(failureMessage(result));
+  if (result._tag === "Failure") return fail(await failureMessage(result));
   if (left()) {
     // Closed while it started: nobody is watching it.
     void stopPersonSession(environmentId, result.value.id, result.value);
@@ -174,8 +176,9 @@ async function stopPersonSession(
     input: { sessionId },
   });
   if (stopped._tag === "Failure") {
-    const description = failureMessage(stopped);
+    const description = await failureMessage(stopped);
     if (description === null) return;
+    const m = await getMessages();
     toastManager.add({
       type: "error",
       title: m(msg("The harness session did not stop")),
@@ -198,6 +201,7 @@ async function stopPersonSession(
   );
   const outcome = packet === null ? null : packet._tag === "Some" ? packet.value : null;
   if (outcome === null) return;
+  const m = await getMessages();
   if (outcome.status === "stored") {
     toastManager.add({ type: "success", title: m(msg("Review packet stored")) });
     return;
@@ -212,9 +216,9 @@ async function stopPersonSession(
         void command(harnessEnvironment.packet, {
           environmentId,
           input: { projectId: stopped.value.projectId, worktreePath: stopped.value.worktreePath },
-        }).then((again) => {
+        }).then(async (again) => {
           if (again._tag === "Failure") {
-            const description = failureMessage(again);
+            const description = await failureMessage(again);
             if (description !== null) {
               toastManager.add({
                 type: "error",

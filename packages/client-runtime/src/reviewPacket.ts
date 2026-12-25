@@ -1,4 +1,4 @@
-import type { ReviewEvidence, ReviewPacket } from "@t3tools/contracts";
+import type { ReviewEvidence, ReviewPacket } from "@t3tools/contracts/reviewPacket";
 
 export type PacketMediaEntry = ReviewPacket["media"][number];
 export type PacketClaim = ReviewPacket["claims"][number];

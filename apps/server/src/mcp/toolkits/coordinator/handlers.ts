@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as ProjectCoordinator from "../../../project/ProjectCoordinator.ts";
@@ -42,6 +42,6 @@ export const layer = McpToolAccess.toLayer(CoordinatorToolkit, {
         });
         return { threadId: sent.threadId, project: sent.project, delivery: sent.delivery };
       }).pipe(Effect.mapError(toFailure)),
-    { what: "message a coordinator", deepThread: "allowed" },
+    { linkedCallers: { refused: "message a coordinator" }, deepThread: "allowed" },
   ),
 });

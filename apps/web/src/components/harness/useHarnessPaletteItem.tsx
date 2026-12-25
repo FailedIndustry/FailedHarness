@@ -1,6 +1,6 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react";
 import { Gamepad2Icon } from "lucide-react";
 
@@ -45,7 +45,7 @@ export function useHarnessPaletteItem(
     kind: "action",
     value: "action:harness-play",
     searchTerms: ["play", "harness", "game", "playtest", "stream"],
-    title: gt("Play this branch"),
+    title: gt`Play this branch`,
     icon: <Gamepad2Icon className={ITEM_ICON_CLASS} />,
     ...(reason === null ? {} : { description: reason, disabled: true }),
     run: async () =>

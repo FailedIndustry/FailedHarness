@@ -1,24 +1,22 @@
-// @effect-diagnostics nodeBuiltinImport:off - constant-time PIN comparison needs node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- constant-time PIN comparison needs node:crypto.
 import * as NodeCrypto from "node:crypto";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceCallSettings } from "@t3tools/contracts/settings";
 import {
-  CommandId,
-  MessageId,
   type OwnerNotifyChannel,
   type OwnerNotifyUrgency,
-  type RunId,
-  type ThreadId,
   VoiceCallError,
   type VoiceCallRequirement,
-  type VoiceCallSettings,
   type VoiceCallStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceCall";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";

@@ -1,4 +1,6 @@
-import type { ReviewCommentThread, ReviewPacket, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentThread } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket } from "@t3tools/contracts/reviewPacket";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

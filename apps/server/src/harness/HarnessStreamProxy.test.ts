@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the stand-in stream server listens on a real Unix socket.
+// oxlint-disable effecttsgo/node-builtin-import -- the stand-in stream server listens on a real Unix socket.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { HttpRouter } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import { HARNESS_STREAM_COMMAND } from "@t3tools/shared/harnessStreamKeys";
 

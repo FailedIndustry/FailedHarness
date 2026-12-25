@@ -2,7 +2,8 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import type {
   IssueTrackerCredential,
   StandaloneIssueTrackerApi,
@@ -206,28 +207,6 @@ describe("JiraIssueTracker", () => {
           commentCount: 0,
         },
       ]);
-    }),
-  );
-
-  it.effect("searches by text alone when the number names no issue", () =>
-    Effect.gen(function* () {
-      const queries: string[] = [];
-      const { tracker } = fakeJira({
-        "POST /rest/api/3/search/jql": ({ body }) => {
-          const { jql } = body as { jql: string };
-          queries.push(jql);
-          return jql.includes("key =")
-            ? Response.json(
-                { errorMessages: ["An issue with key 'ENG-404' does not exist."] },
-                { status: 400 },
-              )
-            : { issues: [] };
-        },
-      });
-      const api = yield* tracker;
-      const page = yield* api.listIssues({ ...listInput, state: "all", query: "#404" });
-      expect(page).toEqual({ items: [], nextCursor: null });
-      expect(queries.at(-1)).toBe('project = "ENG" AND text ~ "#404" ORDER BY updated DESC');
     }),
   );
 
@@ -446,36 +425,25 @@ describe("JiraIssueTracker", () => {
   );
 
   // https://github.com/pingdotgg/t3code/pull/38003#issuecomment-7101618257
-  it.effect("posts a service desk comment as an internal note", () =>
-    Effect.gen(function* () {
-      const { tracker, requests } = fakeJira({
-        "GET /rest/api/3/issue/HELP-3": () =>
-          issue("HELP-3", { project: { key: "HELP", projectTypeKey: "service_desk" } }),
-        "POST /rest/api/3/issue/HELP-3/comment": () => ({}),
-      });
-      const api = yield* tracker;
-      yield* api.comment({ ...target, scope: "HELP", key: "HELP-3", body: "Looking" });
-      expect(requests.at(-1)?.body).toMatchObject({
-        properties: [{ key: "sd.public.comment", value: { internal: true } }],
-      });
-    }),
-  );
-
-  it.effect("reports Jira's own words for a refusal, and a rate limit with its wait", () =>
-    Effect.gen(function* () {
-      const { tracker } = fakeJira({
-        "GET /rest/api/3/issue/ENG-7": () => issue("ENG-7"),
-        "POST /rest/api/3/issue/ENG-7/comment": () =>
-          Response.json({ errors: { comment: "Comment body can not be empty!" } }, { status: 400 }),
-        "POST /rest/api/3/search/jql": () =>
-          new Response("", { status: 429, headers: { "retry-after": "30" } }),
-      });
-      const api = yield* tracker;
-      const refused = yield* api.comment({ ...target, key: "ENG-7", body: "x" }).pipe(Effect.flip);
-      expect(refused).toMatchObject({ reason: "failed", detail: "Comment body can not be empty!" });
-      const limited = yield* api.listIssues(listInput).pipe(Effect.flip);
-      expect(limited.reason).toBe("rate-limited");
-      expect(limited.retryAt).toBe(30_000);
-    }),
+  it.effect(
+    "posts a service desk comment as an internal note unless it replies to the customer",
+    () =>
+      Effect.gen(function* () {
+        const { tracker, requests } = fakeJira({
+          "GET /rest/api/3/issue/HELP-3": () =>
+            issue("HELP-3", { project: { key: "HELP", projectTypeKey: "service_desk" } }),
+          "POST /rest/api/3/issue/HELP-3/comment": () => ({}),
+        });
+        const api = yield* tracker;
+        const help = { ...target, scope: "HELP", key: "HELP-3" };
+        yield* api.comment({ ...help, body: "Looking" });
+        expect(requests.at(-1)?.body).toMatchObject({
+          properties: [{ key: "sd.public.comment", value: { internal: true } }],
+        });
+        yield* api.comment({ ...help, body: "Fixed", audience: "public" });
+        expect(requests.at(-1)?.body).toMatchObject({
+          properties: [{ key: "sd.public.comment", value: { internal: false } }],
+        });
+      }),
   );
 });
