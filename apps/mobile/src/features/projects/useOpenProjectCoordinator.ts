@@ -4,7 +4,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -43,10 +44,10 @@ export function useOpenProjectCoordinator(): (projectRef: ScopedProjectRef) => P
     if (isAtomCommandInterrupted(result)) return;
     const cause = squashAtomCommandFailure(result);
     Dialog.alert(
-      gt("Could not open the coordinator"),
+      gt`Could not open the coordinator`,
       cause instanceof Error
         ? (errorDisplayMessage(cause, m) ?? cause.message)
-        : gt("An error occurred."),
+        : gt`An error occurred.`,
     );
   };
 }

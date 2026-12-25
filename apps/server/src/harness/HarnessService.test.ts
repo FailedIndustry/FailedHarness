@@ -1,18 +1,15 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the test drives a real git checkout synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- the test drives a real git checkout synchronously.
 import * as NodeChildProcess from "node:child_process";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  type HarnessSession,
-  type HarnessSessionId,
-  type ManagedPolicyDocument,
-  type TaskFolderError,
-  ProjectId,
-  ReviewClaimId,
-  T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { HarnessSession, HarnessSessionId } from "@t3tools/contracts/harness";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import { ReviewClaimId } from "@t3tools/contracts/reviewPacket";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

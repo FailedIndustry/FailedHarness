@@ -3,8 +3,10 @@ import {
   createHarnessEnvironmentAtoms,
   liveHarnessSessionForThread,
 } from "@t3tools/client-runtime/state/harness";
-import type { EnvironmentId, HarnessSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HarnessSnapshot } from "@t3tools/contracts/harness";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

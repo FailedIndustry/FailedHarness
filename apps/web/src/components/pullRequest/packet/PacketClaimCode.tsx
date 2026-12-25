@@ -1,6 +1,7 @@
 import type { FileDiffMetadata, SelectedLineRange } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { isUnknownUnionMember, type ReviewCommentThread } from "@t3tools/contracts";
+import { isUnknownUnionMember } from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentThread } from "@t3tools/contracts/reviewComment";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
@@ -104,27 +105,23 @@ export function PacketClaimCode({
             </T>
           </span>
           <Button size="xs" variant="outline" onClick={query.refresh}>
-            {gt("Retry")}
+            {gt`Retry`}
           </Button>
           {openCode}
         </p>
       ) : result === null ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner />
-          {gt("Loading the diff...")}
+          {gt`Loading the diff...`}
         </p>
       ) : result._tag === "unavailable" ? (
         <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>
             {result.reason === "no-checkout"
-              ? gt(
-                  "No project here has a checkout of this repository, so the recorded code cannot be shown.",
-                )
+              ? gt`No project here has a checkout of this repository, so the recorded code cannot be shown.`
               : result.reason === "commits-missing"
-                ? gt(
-                    "The checkout here does not have the packet's commits and could not fetch them.",
-                  )
-                : gt("This packet revision is no longer stored.")}
+                ? gt`The checkout here does not have the packet's commits and could not fetch them.`
+                : gt`This packet revision is no longer stored.`}
           </span>
           {openCode}
         </p>
@@ -269,8 +266,8 @@ function PacketFileDiff({
                 rangeLabel={`${path}:${draft.anchor.startLine === draft.anchor.endLine ? draft.anchor.startLine : `${draft.anchor.startLine}-${draft.anchor.endLine}`}`}
                 text={draftText}
                 onTextChange={(text) => setDraftText(draftKey, text)}
-                placeholder={gt("What should change in these lines?")}
-                submitLabel={gt("Comment", { $context: "verb, saves a review comment" })}
+                placeholder={gt`What should change in these lines?`}
+                submitLabel={gt({ context: "verb, saves a review comment" })`Comment`}
                 onCancel={close}
                 onComment={(text) => {
                   void model.create(draft.anchor, text).then((saved) => {

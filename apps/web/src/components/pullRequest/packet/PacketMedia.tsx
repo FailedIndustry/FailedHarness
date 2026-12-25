@@ -1,6 +1,6 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ImageOffIcon, MessageSquareIcon } from "lucide-react";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, Var, plural, part } from "gt-react";
 import { useState } from "react";
 
 import { useAssetUrlState } from "~/assets/assetUrls";
@@ -81,10 +81,7 @@ export function PacketMediaRow({
           <button
             type="button"
             onClick={() => open(lead.length)}
-            aria-label={gt(
-              "{count, plural, one {Show {count} more item} other {Show {count} more items}}",
-              { count: more },
-            )}
+            aria-label={gt`${plural({ count: more }, { one: part`Show ${{ count: more }} more item`, other: part`Show ${{ count: more }} more items` })}`}
             className="flex size-full flex-col items-center justify-center gap-0.5 text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="text-lg font-medium tabular-nums">+{more}</span>
@@ -105,9 +102,7 @@ function CommentCountBadge({ count }: { count: number }) {
   return (
     <span
       role="img"
-      aria-label={gt("{count, plural, one {{count} open comment} other {{count} open comments}}", {
-        count,
-      })}
+      aria-label={gt`${plural({ count }, { one: part`${{ count }} open comment`, other: part`${{ count }} open comments` })}`}
       className="pointer-events-none absolute top-1 left-1 flex items-center gap-0.5 rounded-sm bg-black/70 px-1 text-3xs font-medium text-white tabular-nums"
     >
       <MessageSquareIcon aria-hidden className="size-2.5" />
@@ -169,7 +164,7 @@ function PacketImageTile({
     <button
       type="button"
       onClick={onOpen}
-      aria-label={gt("Open {name}", { name })}
+      aria-label={gt`Open ${{ name }}`}
       className="block size-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
       {failed ? (

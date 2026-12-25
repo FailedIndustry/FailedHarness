@@ -1,12 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ReviewCommentThread,
-  type ReviewPacket,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentThread } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket } from "@t3tools/contracts/reviewPacket";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

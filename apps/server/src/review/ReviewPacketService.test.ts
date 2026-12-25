@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - fixtures name their media by its SHA-256.
+// oxlint-disable effecttsgo/node-builtin-import -- fixtures name their media by its SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

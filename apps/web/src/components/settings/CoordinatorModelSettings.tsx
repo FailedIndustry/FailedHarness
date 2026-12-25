@@ -1,4 +1,4 @@
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { T, useGT } from "gt-react";
 
@@ -44,13 +44,17 @@ export function CoordinatorModelSettings() {
     selection?.instanceId,
     selection?.model,
   );
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "coordinatorModelSelection",
+    settings,
+    entries,
+  );
   const setModel = (next: ModelSelection | null) => {
     const reason = next ? modelDisabledReason(next.instanceId, next.model) : null;
     if (reason) {
       toastManager.add({
         type: "error",
-        title: gt("Coordinator model not saved"),
+        title: gt`Coordinator model not saved`,
         description: reason,
       });
       return;
@@ -70,7 +74,7 @@ export function CoordinatorModelSettings() {
     if (reason) {
       toastManager.add({
         type: "error",
-        title: gt("Deep thread model not saved"),
+        title: gt`Deep thread model not saved`,
         description: reason,
       });
       return;
@@ -79,14 +83,12 @@ export function CoordinatorModelSettings() {
   };
 
   return (
-    <SettingsSection title={gt("Coordinators")}>
+    <SettingsSection title={gt`Coordinators`}>
       <SettingsRow
         serverScoped
         settingKeys={["coordinatorModelSelection"]}
         {...setting("coordinator-model")}
-        description={gt(
-          "The model each project's coordinator starts on. When off, they use the default model for new threads, else the last one used.",
-        )}
+        description={gt`The model each project's coordinator starts on. When off, they use the default model for new threads, else the last one used.`}
         control={
           connectedEnvironments.length === 0 ? (
             <span className="text-sm text-muted-foreground">
@@ -104,7 +106,7 @@ export function CoordinatorModelSettings() {
                     instanceEntries={entries}
                     modelOptionsByInstance={modelOptions}
                     triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    triggerAriaLabel={gt("Coordinator model")}
+                    triggerAriaLabel={gt`Coordinator model`}
                     getModelDisabledReason={modelDisabledReason}
                     onInstanceModelChange={(instanceId, model) =>
                       setModel(pickModelSelection(selection, instanceId, model))
@@ -137,7 +139,7 @@ export function CoordinatorModelSettings() {
                       : null,
                   )
                 }
-                aria-label={gt("Choose a coordinator model")}
+                aria-label={gt`Choose a coordinator model`}
               />
             </div>
           )
@@ -146,9 +148,7 @@ export function CoordinatorModelSettings() {
       <SettingsRow
         serverScoped
         {...setting("quick-answers-model")}
-        description={gt(
-          "The fast model that answers questions you ask on a phone call, from one read-only thread. When it can't run, the default model answers and the call says so.",
-        )}
+        description={gt`The fast model that answers questions you ask on a phone call, from one read-only thread. When it can't run, the default model answers and the call says so.`}
         control={
           connectedEnvironments.length === 0 ? (
             <span className="text-sm text-muted-foreground">
@@ -164,7 +164,7 @@ export function CoordinatorModelSettings() {
                 instanceEntries={entries}
                 modelOptionsByInstance={quickModelOptions}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                triggerAriaLabel={gt("Deep thread model")}
+                triggerAriaLabel={gt`Deep thread model`}
                 getModelDisabledReason={modelDisabledReason}
                 onInstanceModelChange={(instanceId, model) =>
                   setQuickModel(pickModelSelection(quick, instanceId, model))

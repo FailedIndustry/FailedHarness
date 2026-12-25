@@ -1,5 +1,7 @@
-import { ProjectId, type HarnessDescription } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { HarnessDescription } from "@t3tools/contracts/harness";
 import { compileResolvedKeybindingsConfig, DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -35,33 +37,45 @@ describe("offersHarness", () => {
 describe("playDisabledReason", () => {
   it("lets an unapproved harness start, since starting asks for the approval", () => {
     expect(
-      playDisabledReason({
-        description: description({ approved: false, blocked: "not-approved" }),
-        hasCheckout: true,
-        canOperate: true,
-      }),
+      playDisabledReason(
+        {
+          description: description({ approved: false, blocked: "not-approved" }),
+          hasCheckout: true,
+          canOperate: true,
+        },
+        mSource,
+      ),
     ).toBeNull();
   });
 
   it("waits for a thread on the branch before a pull request can be played", () => {
     expect(
-      playDisabledReason({ description: description(), hasCheckout: false, canOperate: true }),
+      playDisabledReason(
+        { description: description(), hasCheckout: false, canOperate: true },
+        mSource,
+      ),
     ).toBe("Start a thread on this branch to play it.");
   });
 
   it("names the organization whose policy turns project commands off", () => {
     expect(
-      playDisabledReason({
-        description: description({ blocked: "policy", policyBy: "Acme" }),
-        hasCheckout: true,
-        canOperate: true,
-      }),
+      playDisabledReason(
+        {
+          description: description({ blocked: "policy", policyBy: "Acme" }),
+          hasCheckout: true,
+          canOperate: true,
+        },
+        mSource,
+      ),
     ).toBe("Acme's policy turns project commands off.");
   });
 
   it("explains a connection that may not operate", () => {
     expect(
-      playDisabledReason({ description: description(), hasCheckout: true, canOperate: false }),
+      playDisabledReason(
+        { description: description(), hasCheckout: true, canOperate: false },
+        mSource,
+      ),
     ).toBe("This connection cannot start harness sessions.");
   });
 });
@@ -69,8 +83,8 @@ describe("playDisabledReason", () => {
 describe("playtestDisabledReason", () => {
   it("needs the thread in Full access, where the agent's harness tools run", () => {
     const base = { description: description(), hasCheckout: true, canOperate: true };
-    expect(playtestDisabledReason({ ...base, runtimeMode: "full-access" })).toBeNull();
-    expect(playtestDisabledReason({ ...base, runtimeMode: "approval-required" })).toBe(
+    expect(playtestDisabledReason({ ...base, runtimeMode: "full-access" }, mSource)).toBeNull();
+    expect(playtestDisabledReason({ ...base, runtimeMode: "approval-required" }, mSource)).toBe(
       "The agent can run the harness only from a thread in Full access. Switch it first.",
     );
   });

@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as VoiceCalls from "../../../voiceCall/VoiceCalls.ts";
@@ -19,6 +19,6 @@ export const layer = McpToolAccess.toLayer(OwnerToolkit, {
             new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
         ),
       ),
-    { what: "reach this environment's owner", deepThread: "allowed" },
+    { linkedCallers: { refused: "reach this environment's owner" }, deepThread: "allowed" },
   ),
 });

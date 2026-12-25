@@ -1,7 +1,7 @@
 // The tunnel carries raw bytes, so a request it brings to this server's own port cannot carry the
 // tunnel's credential. The connection is the credential instead: this server dialled it, so it
 // knows which loopback source port belongs to which authenticated session.
-import type { AuthEnvironmentScope } from "@t3tools/contracts";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import type * as NodeNet from "node:net";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";

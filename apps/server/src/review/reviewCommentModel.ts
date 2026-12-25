@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ReviewCommentAnchor,
   ReviewCommentAnswerKind,
   ReviewCommentEntry,
   ReviewCommentState,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
 
 /** A comment as stored: its change key ('' host when the forge is unknown) and every entry. */
 export interface StoredReviewComment {

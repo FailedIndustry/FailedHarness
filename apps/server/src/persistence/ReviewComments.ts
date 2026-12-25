@@ -6,14 +6,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ReviewCommentAnchor,
   ReviewCommentAnchorInput,
   ReviewCommentAnswerKind,
   ReviewCommentState,
-  ThreadId,
-  type ReviewCommentCounts,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
+import type { ReviewCommentCounts } from "@t3tools/contracts/reviewPacket";
 
 import {
   deriveReviewCommentState,

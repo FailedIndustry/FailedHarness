@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 
 import {
   REVIEW_PACKET_JSON_SCHEMAS,

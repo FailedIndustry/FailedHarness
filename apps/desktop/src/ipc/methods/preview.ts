@@ -1,4 +1,13 @@
 import {
+  BrowserImportResult,
+  BrowserImportSource,
+  DesktopPreviewImportCookiesInputSchema,
+} from "@t3tools/contracts/browserImport";
+import {
+  DEFAULT_BROWSER_PROFILE_ID,
+  INCOGNITO_BROWSER_PROFILE_ID,
+} from "@t3tools/contracts/browserProfile";
+import {
   DesktopPreviewAnnotationSendEnabledInputSchema,
   DesktopPreviewAnnotationThemeInputSchema,
   DesktopPreviewAnnotationVoiceStateSchema,
@@ -8,6 +17,7 @@ import {
   DesktopPreviewFindInPageInputSchema,
   DesktopPreviewNavigateInputSchema,
   DesktopPreviewRecordingArtifactSchema,
+  DesktopPreviewReadArtifactInputSchema,
   DesktopPreviewRecordingSaveInputSchema,
   DesktopPreviewRegisterWebviewInputSchema,
   DesktopPreviewScreenshotArtifactSchema,
@@ -16,10 +26,7 @@ import {
   DesktopPreviewSetCaptureDrawnInputSchema,
   DesktopPreviewSetColorSchemeInputSchema,
   DesktopPreviewSetZoomFactorInputSchema,
-  BrowserImportResult,
-  BrowserImportSource,
   DesktopPreviewClearDataInputSchema,
-  DesktopPreviewImportCookiesInputSchema,
   DesktopPreviewCreateTabInputSchema,
   DesktopPreviewTabInputSchema,
   DesktopPreviewTunnelAccessResolutionInputSchema,
@@ -28,12 +35,9 @@ import {
   DesktopSharesLoopbackInputSchema,
   DesktopPreviewWebviewConfigSchema,
   PreviewAnnotationSubmissionResultSchema,
-  PreviewCaptureFailure,
-  DEFAULT_BROWSER_PROFILE_ID,
-  INCOGNITO_BROWSER_PROFILE_ID,
-  PreviewForwardedShortcut,
-  MAX_KEYBINDINGS_COUNT,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import { PreviewForwardedShortcut, MAX_KEYBINDINGS_COUNT } from "@t3tools/contracts/keybindings";
+import { PreviewCaptureFailure } from "@t3tools/contracts/previewCapture";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -258,6 +262,11 @@ const openDevTools = tabMethod(
   IpcChannels.PREVIEW_OPEN_DEVTOOLS_CHANNEL,
   "desktop.ipc.preview.openDevTools",
   (manager, tabId) => manager.openDevTools(tabId),
+);
+const closeDevTools = tabMethod(
+  IpcChannels.PREVIEW_CLOSE_DEVTOOLS_CHANNEL,
+  "desktop.ipc.preview.closeDevTools",
+  (manager, tabId) => manager.closeDevTools(tabId),
 );
 const cancelPickElement = tabMethod(
   IpcChannels.PREVIEW_CANCEL_PICK_ELEMENT_CHANNEL,
@@ -535,6 +544,16 @@ const copyArtifactToClipboard = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const readArtifact = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_READ_ARTIFACT_CHANNEL,
+  payload: DesktopPreviewReadArtifactInputSchema,
+  result: Schema.Uint8Array,
+  handler: Effect.fn("desktop.ipc.preview.readArtifact")(function* ({ artifactId, maxBytes }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.readArtifact(artifactId, maxBytes);
+  }),
+});
+
 const saveRecording = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_RECORDING_SAVE_CHANNEL,
   payload: DesktopPreviewRecordingSaveInputSchema,
@@ -568,6 +587,7 @@ export const methods = [
   setShown,
   setCaptureDrawn,
   openDevTools,
+  closeDevTools,
   clearCookies,
   clearCache,
   getPreviewConfig,
@@ -583,6 +603,7 @@ export const methods = [
   captureScreenshot,
   revealArtifact,
   copyArtifactToClipboard,
+  readArtifact,
   openPictureInPicture,
   closePictureInPicture,
   startRecording,

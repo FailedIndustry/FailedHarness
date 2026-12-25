@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-react";
 import {
   formatComposerContextReference,
@@ -20,7 +20,7 @@ export interface TerminalContextDraft extends TerminalContextSelection {
   createdAt: string;
 }
 
-export const INLINE_TERMINAL_CONTEXT_PLACEHOLDER = "\uFFFC";
+const INLINE_TERMINAL_CONTEXT_PLACEHOLDER = "\uFFFC";
 
 export interface TerminalContextReferenceSource {
   id: string;
@@ -78,10 +78,8 @@ export function terminalContextDisplayLabel(
   resolve: MessageResolver,
 ): string {
   return lineStart === lineEnd
-    ? resolve(msg("{terminalLabel} line {lineStart}", { terminalLabel, lineStart }))
-    : resolve(
-        msg("{terminalLabel} lines {lineStart}-{lineEnd}", { terminalLabel, lineStart, lineEnd }),
-      );
+    ? resolve(msg`${{ terminalLabel }} line ${{ lineStart }}`)
+    : resolve(msg`${{ terminalLabel }} lines ${{ lineStart }}-${{ lineEnd }}`);
 }
 
 export function terminalContextDisplayLabels(

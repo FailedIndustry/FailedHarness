@@ -14,19 +14,17 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
-  type ReviewCommentAnchorInput,
-  type ReviewCommentMutationResult,
-  type ReviewPacket,
-  type ReviewPacketChangeRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ReviewCommentAnchorInput,
+  ReviewCommentMutationResult,
+} from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket, ReviewPacketChangeRef } from "@t3tools/contracts/reviewPacket";
 import { msg, useMessages } from "gt-react-native";
 import { use } from "react";
 
 import * as Dialog from "../../../components/ui/Dialog";
-import { m } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 import { composerPullRequests } from "../../../state/pull-requests";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../../state/query";
 import {
@@ -95,6 +93,7 @@ export function usePullRequestPacket(params: PullRequestParams) {
  * until the comments query catches up, so a sheet that saved one returns to it shown.
  */
 export function useReviewCommentActions(change: PacketChangeParams) {
+  const m = useMessages();
   const registry = use(RegistryContext);
   const environmentId = EnvironmentId.make(change.environmentId);
   const ref = packetChangeRef(change);
@@ -113,7 +112,7 @@ export function useReviewCommentActions(change: PacketChangeParams) {
   ) => {
     const result = await run;
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) Dialog.alert(failure, failureMessage(result));
+      if (!isAtomCommandInterrupted(result)) Dialog.alert(failure, failureMessage(result, m));
       return false;
     }
     const comment = result.value.comment;
@@ -165,7 +164,10 @@ export function useReviewCommentActions(change: PacketChangeParams) {
   };
 }
 
-export function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0]) {
+export function failureMessage(
+  result: Parameters<typeof squashAtomCommandFailure>[0],
+  m: MessageResolver,
+) {
   const cause = squashAtomCommandFailure(result);
   return cause instanceof Error
     ? (errorDisplayMessage(cause, m) ?? cause.message)

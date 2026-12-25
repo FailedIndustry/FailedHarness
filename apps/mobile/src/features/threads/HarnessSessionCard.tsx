@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { liveHarnessSessionForThread } from "@t3tools/client-runtime/state/harness";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import { useGT } from "gt-react-native";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { useGT, plural, part } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -12,7 +12,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { harnessEnvironment } from "../../state/harness";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentScope } from "../../state/session";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { HARNESS_MARK_WINDOWS, harnessSessionControls } from "./harness-session-controls";
 
 type Thread = Parameters<typeof liveHarnessSessionForThread>[1];
@@ -48,30 +48,30 @@ export function HarnessSessionCard(props: {
 
   const controls = harnessSessionControls(session, canOperate);
   const phaseLabel = {
-    starting: gt("Starting"),
-    running: gt("Running"),
-    stopping: gt("Stopping"),
-    stopped: gt("Stopped"),
-    failed: gt("Failed"),
+    starting: gt`Starting`,
+    running: gt`Running`,
+    stopping: gt`Stopping`,
+    stopped: gt`Stopped`,
+    failed: gt`Failed`,
   }[session.phase];
   const markReason = {
-    "not-recorded": gt("This session is not recorded, so marks are off."),
-    "not-running": gt("Marks are available once the session is running."),
-    "no-permission": gt("You do not have permission to mark this session."),
+    "not-recorded": gt`This session is not recorded, so marks are off.`,
+    "not-running": gt`Marks are available once the session is running.`,
+    "no-permission": gt`You do not have permission to mark this session.`,
   };
 
   const confirmStop = () =>
     Dialog.confirm({
-      title: gt("Stop this session?"),
-      confirmText: gt("Stop"),
-      cancelText: gt("Cancel"),
+      title: gt`Stop this session?`,
+      confirmText: gt`Stop`,
+      cancelText: gt`Cancel`,
       destructive: true,
       onConfirm: () => {
         void stop({
           environmentId: props.environmentId,
           input: { sessionId: session.id },
         }).then((result) => {
-          if (result._tag === "Failure") Dialog.alert(gt("Could not stop the session"));
+          if (result._tag === "Failure") Dialog.alert(gt`Could not stop the session`);
         });
       },
     });
@@ -89,7 +89,7 @@ export function HarnessSessionCard(props: {
       },
     }).then((result) => {
       setBusy(false);
-      if (result._tag === "Failure") Dialog.alert(gt("Could not add the mark"));
+      if (result._tag === "Failure") Dialog.alert(gt`Could not add the mark`);
       else setNote("");
     });
   };
@@ -98,16 +98,14 @@ export function HarnessSessionCard(props: {
     <View className="mx-4 mb-3 gap-3 rounded-2xl bg-grouped-card px-4 py-3">
       <View className="gap-1">
         <Text className="font-t3-medium text-foreground">
-          {gt("Harness session: {phase}", { phase: phaseLabel })}
+          {gt`Harness session: ${{ phase: phaseLabel }}`}
         </Text>
         <Text textRole="footnote" className="text-foreground-muted">
           {[
-            session.by === "agent" ? gt("Started by an agent") : gt("Started by a person"),
-            session.net === "isolated" ? gt("Isolated network") : gt("Direct network"),
-            session.recorded ? gt("Recorded") : gt("Not recorded"),
-            gt("{count, plural, one {{count} mark} other {{count} marks}}", {
-              count: session.markCount,
-            }),
+            session.by === "agent" ? gt`Started by an agent` : gt`Started by a person`,
+            session.net === "isolated" ? gt`Isolated network` : gt`Direct network`,
+            session.recorded ? gt`Recorded` : gt`Not recorded`,
+            gt`${plural({ count: session.markCount }, { one: part`${{ count: session.markCount }} mark`, other: part`${{ count: session.markCount }} marks` })}`,
           ].join(" · ")}
         </Text>
         {session.phase === "starting" && session.progress !== undefined ? (
@@ -117,7 +115,7 @@ export function HarnessSessionCard(props: {
         ) : null}
         {session.outbound ? (
           <Text textRole="footnote" className="text-danger-foreground">
-            {gt("Outbound connections are possible from this session.")}
+            {gt`Outbound connections are possible from this session.`}
           </Text>
         ) : null}
         {session.error !== null ? (
@@ -135,13 +133,13 @@ export function HarnessSessionCard(props: {
             }
           >
             {session.packet.status === "stored"
-              ? gt("Packet stored: {detail}", { detail: session.packet.detail })
-              : gt("Packet failed: {detail}", { detail: session.packet.detail })}
+              ? gt`Packet stored: ${{ detail: session.packet.detail }}`
+              : gt`Packet failed: ${{ detail: session.packet.detail }}`}
           </Text>
         ) : null}
         {session.streamed && controls.live ? (
           <Text textRole="footnote" className="text-foreground-muted">
-            {gt("Open this thread in the desktop or web app to play the stream.")}
+            {gt`Open this thread in the desktop or web app to play the stream.`}
           </Text>
         ) : null}
       </View>
@@ -150,8 +148,8 @@ export function HarnessSessionCard(props: {
         <>
           <View className="gap-2">
             <TextInput
-              accessibilityLabel={gt("Mark note")}
-              placeholder={gt("Note for a mark")}
+              accessibilityLabel={gt`Mark note`}
+              placeholder={gt`Note for a mark`}
               value={note}
               maxLength={500}
               editable={controls.markBlock === null}
@@ -165,7 +163,7 @@ export function HarnessSessionCard(props: {
                   size="compact"
                   tone={lastSeconds === seconds ? "primary" : "secondary"}
                   disabled={controls.markBlock !== null}
-                  label={seconds === null ? gt("Just now") : gt("Last {seconds}s", { seconds })}
+                  label={seconds === null ? gt`Just now` : gt`Last ${{ seconds }}s`}
                   onPress={() => setLastSeconds(seconds)}
                 />
               ))}
@@ -178,13 +176,13 @@ export function HarnessSessionCard(props: {
           </View>
           <View className="flex-row gap-2">
             <Button
-              label={gt("Add mark")}
+              label={gt`Add mark`}
               loading={busy}
               disabled={controls.markBlock !== null || note.trim().length === 0}
               onPress={sendMark}
             />
             <Button
-              label={gt("Stop")}
+              label={gt`Stop`}
               tone="danger"
               disabled={!controls.canStop}
               onPress={confirmStop}
@@ -192,7 +190,7 @@ export function HarnessSessionCard(props: {
           </View>
         </>
       ) : (
-        <Button label={gt("Dismiss")} tone="text" onPress={() => setTrackedId(null)} />
+        <Button label={gt`Dismiss`} tone="text" onPress={() => setTrackedId(null)} />
       )}
     </View>
   );

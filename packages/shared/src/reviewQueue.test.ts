@@ -1,4 +1,7 @@
-import type { ReviewCommentCounts, ReviewPacketChangeSummary } from "@t3tools/contracts";
+import type {
+  ReviewCommentCounts,
+  ReviewPacketChangeSummary,
+} from "@t3tools/contracts/reviewPacket";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

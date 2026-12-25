@@ -1,10 +1,10 @@
 import { useAtom } from "@effect/atom-react";
 import { formatClipRange, markRange } from "@t3tools/client-runtime/review-packet-comments";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   REVIEW_COMMENT_LIMITS,
   type ReviewCommentAnchorInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { T, useGT } from "gt-react-native";
@@ -101,16 +101,16 @@ export function PullRequestPacketCommentScreen({ route }: StaticScreenProps<Pack
   };
   const title =
     intent.kind === "reply"
-      ? gt("Reply to this comment")
+      ? gt`Reply to this comment`
       : intent.kind === "edit"
-        ? gt("Edit your comment")
+        ? gt`Edit your comment`
         : intent.anchor.kind === "claim"
-          ? gt("Comment on this claim")
+          ? gt`Comment on this claim`
           : intent.anchor.kind === "code-range"
-            ? gt("Comment on these lines")
+            ? gt`Comment on these lines`
             : intent.anchor.kind === "image-region"
-              ? gt("Comment on this screenshot")
-              : gt("Comment on this clip");
+              ? gt`Comment on this screenshot`
+              : gt`Comment on this clip`;
   return (
     <PullRequestSheetContent
       busy={busy}
@@ -122,12 +122,12 @@ export function PullRequestPacketCommentScreen({ route }: StaticScreenProps<Pack
           tone="contrast"
           label={
             busy
-              ? gt("Saving…")
+              ? gt`Saving…`
               : intent.kind === "reply"
-                ? gt("Reply", { $context: "button, saves a follow-up to a review comment" })
+                ? gt({ context: "button, saves a follow-up to a review comment" })`Reply`
                 : intent.kind === "edit"
-                  ? gt("Save")
-                  : gt("Comment", { $context: "verb, saves a review comment" })
+                  ? gt`Save`
+                  : gt({ context: "verb, saves a review comment" })`Comment`
           }
           loading={busy}
           disabled={text.trim() === ""}
@@ -151,10 +151,10 @@ export function PullRequestPacketCommentScreen({ route }: StaticScreenProps<Pack
         accessibilityLabel={title}
         placeholder={
           intent.kind === "reply"
-            ? gt("Follow up…")
+            ? gt`Follow up…`
             : intent.kind === "create" && intent.anchor.kind === "claim"
-              ? gt("What should the agent know or change about this claim?")
-              : gt("Your comment")
+              ? gt`What should the agent know or change about this claim?`
+              : gt`Your comment`
         }
         placeholderTextColorClassName="accent-foreground-muted"
         maxLength={REVIEW_COMMENT_LIMITS.textChars}
@@ -198,7 +198,7 @@ function ClipMarker(props: {
         style={{ aspectRatio: 16 / 9 }}
       >
         <Text className="text-sm text-white/80">
-          {url._tag === "Failure" ? gt("Video unavailable") : gt("Loading…")}
+          {url._tag === "Failure" ? gt`Video unavailable` : gt`Loading…`}
         </Text>
       </View>
       <ClipRangeLabel range={props.range} lengthMs={props.lengthMs} />
@@ -211,8 +211,8 @@ function ClipRangeLabel(props: { readonly range: ClipRange; readonly lengthMs: n
   return (
     <Text className="text-sm text-foreground" accessibilityLiveRegion="polite">
       {props.range.startMs === 0 && props.range.endMs === props.lengthMs
-        ? gt("The whole clip ({range})", { range: formatClipRange(props.range) })
-        : gt("From {range} of the clip", { range: formatClipRange(props.range) })}
+        ? gt`The whole clip (${{ range: formatClipRange(props.range) }})`
+        : gt`From ${{ range: formatClipRange(props.range) }} of the clip`}
     </Text>
   );
 }
@@ -247,12 +247,12 @@ function ClipPlayer(props: {
       </View>
       <ClipRangeLabel range={props.range} lengthMs={props.lengthMs} />
       <View className="flex-row flex-wrap gap-2">
-        <Button size="compact" label={gt("Mark start")} onPress={() => mark("start")} />
-        <Button size="compact" label={gt("Mark end")} onPress={() => mark("end")} />
+        <Button size="compact" label={gt`Mark start`} onPress={() => mark("start")} />
+        <Button size="compact" label={gt`Mark end`} onPress={() => mark("end")} />
         <Button
           size="compact"
           tone="text"
-          label={gt("Whole clip")}
+          label={gt`Whole clip`}
           onPress={() => props.onRangeChange({ startMs: 0, endMs: props.lengthMs })}
         />
       </View>

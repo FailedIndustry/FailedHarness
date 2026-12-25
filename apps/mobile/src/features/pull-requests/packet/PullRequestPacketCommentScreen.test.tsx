@@ -50,7 +50,7 @@ vi.mock("../PullRequestSheetContent", () => ({
   ),
 }));
 
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { PullRequestPacketCommentScreen } from "./PullRequestPacketCommentScreen";
 
 it("keeps a reply's words after a failed save, and starts the next reply empty once one saves", async () => {

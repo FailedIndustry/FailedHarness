@@ -12,12 +12,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import {
   CommandId,
   MessageId,
+  isUnknownUnionMember,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   REVIEW_COMMENT_LIMITS,
   ReviewCommentRefusedError,
   ReviewCommentSendError,
   ReviewCommentStoreError,
   findClipEvidence,
-  isUnknownUnionMember,
   locateVideoRange,
   type ReviewCommentAnchorInput,
   type ReviewCommentAnswerKind,
@@ -35,13 +39,10 @@ import {
   type ReviewCommentSetResolvedInput,
   type ReviewCommentThread,
   type ReviewCommentThreadCandidate,
-  type ReviewPacket,
-  type ReviewPacketChangeRef,
   type ReviewPacketRecordedDiffInput,
   type ReviewPacketRecordedDiffResult,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket, ReviewPacketChangeRef } from "@t3tools/contracts/reviewPacket";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -233,7 +234,9 @@ const make = Effect.gen(function* () {
     const shells = yield* projects.listShells().pipe(Effect.mapError(storeError("projects")));
     const roots: Array<{ readonly projectId: ProjectId; readonly workspaceRoot: string }> = [];
     for (const shell of shells) {
-      const identity = yield* identities.resolve(shell.workspaceRoot);
+      const identity = yield* identities
+        .resolve(shell.workspaceRoot)
+        .pipe(Effect.orElseSucceed(() => null));
       const owns = ownPullRequestRepositories(identity).some(
         (candidate) =>
           candidate.key.repository === key.repository &&
@@ -710,7 +713,7 @@ const make = Effect.gen(function* () {
         return { id, title: claim?.title ?? null, statement: claim?.statement ?? null };
       };
       const claim = anchor.claimId === undefined ? undefined : claimOf(anchor.claimId);
-      const where: ReviewCommentForAgent["where"] = yield* Effect.gen(function* () {
+      const describeWhere = Effect.gen(function* () {
         switch (anchor.kind) {
           case "claim":
             return { kind: "claim" as const, statement: claim?.statement ?? null };
@@ -750,6 +753,7 @@ const make = Effect.gen(function* () {
           }
         }
       });
+      const where: ReviewCommentForAgent["where"] = yield* describeWhere;
       rendered.push({
         id: comment.id,
         ...(claim === undefined ? {} : { claim: { id: claim.id, title: claim.title } }),
@@ -878,7 +882,11 @@ const make = Effect.gen(function* () {
         yield* projects.getShell(thread.projectId).pipe(Effect.mapError(storeError("project"))),
       );
       const identity =
-        project === undefined ? null : yield* identities.resolve(project.workspaceRoot);
+        project === undefined
+          ? null
+          : yield* identities
+              .resolve(project.workspaceRoot)
+              .pipe(Effect.mapError(storeError("repositoryIdentity")));
       for (const { key } of ownPullRequestRepositories(identity)) {
         keys.push({ host: key.host, repository: key.repository, branch: thread.branch });
         keys.push({ host: "", repository: key.repository, branch: thread.branch });

@@ -1,7 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect has no Ed25519 verification.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect has no Ed25519 verification.
 import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 
 const TELNYX_API = "https://api.telnyx.com/v2";

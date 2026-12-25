@@ -1,15 +1,14 @@
+import { NonNegativeInt, PositiveInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  NonNegativeInt,
-  PositiveInt,
-  ProjectId,
   PullRequestChecksState,
   PullRequestMergeability,
   PullRequestReviewDecision,
-  ReviewPacketRevisionSummary,
-  ThreadId,
   type PullRequestListEntry,
+} from "@t3tools/contracts/pullRequest";
+import {
+  ReviewPacketRevisionSummary,
   type ReviewPacketChangeSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewPacket";
 import {
   indexReviewPackets,
   rankByMergeReadiness,
@@ -184,7 +183,9 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
-      const identity = yield* identities.resolve(project.workspaceRoot);
+      const identity = yield* identities
+        .resolve(project.workspaceRoot)
+        .pipe(Effect.mapError(readError("repositoryIdentity")));
       const repositories = ownPullRequestRepositories(identity).map((candidate) => candidate.key);
       const stored = yield* Effect.forEach(repositories, (key) =>
         packets

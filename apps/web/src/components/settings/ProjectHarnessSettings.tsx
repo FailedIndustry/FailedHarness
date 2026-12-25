@@ -1,17 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthTerminalOperateScope,
-  isHarnessDoctorRowReady,
-  type HarnessDoctorResult,
-} from "@t3tools/contracts";
+import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import { isHarnessDoctorRowReady, type HarnessDoctorResult } from "@t3tools/contracts/harness";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 
-import { m } from "../../i18n/messages";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/filesystem";
@@ -84,8 +80,8 @@ function CheckoutHarness({
     setChecking(false);
     if (result._tag === "Failure") {
       setDoctorError(
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          m(msg("The harness check failed.")),
+        thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
+          resolve(msg("The harness check failed.")),
       );
       return;
     }
@@ -123,7 +119,7 @@ function CheckoutHarness({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: approved ? gt("Could not approve the harness") : gt("Could not revoke the approval"),
+        title: approved ? gt`Could not approve the harness` : gt`Could not revoke the approval`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -135,14 +131,14 @@ function CheckoutHarness({
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: gt("Could not start the harness setup"),
-        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+        title: gt`Could not start the harness setup`,
+        description: thrownErrorMessage(squashAtomCommandFailure(result), resolve) ?? undefined,
       });
     }
   };
 
   return (
-    <SettingsSection title={gt("Harness")}>
+    <SettingsSection title={gt`Harness`}>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
           This project's <code>t3.json</code> names a harness: an executable that builds and runs
@@ -152,7 +148,7 @@ function CheckoutHarness({
         </T>
         {showCheckout ? (
           <span className="mt-1 block truncate">
-            {member.environmentLabel ?? gt("Environment")} · {member.workspaceRoot}
+            {member.environmentLabel ?? gt`Environment`} · {member.workspaceRoot}
           </span>
         ) : null}
       </p>
@@ -190,9 +186,7 @@ function CheckoutHarness({
               (!description.approved && policyOff)
             }
             aria-label={
-              description.approved
-                ? gt("Revoke approval of the harness")
-                : gt("Approve the harness")
+              description.approved ? gt`Revoke approval of the harness` : gt`Approve the harness`
             }
             onClick={() => void save(!description.approved)}
           >
@@ -213,15 +207,15 @@ function CheckoutHarness({
         onSaved={describe.refresh}
       />
       <SettingsRow
-        title={gt("Dependencies")}
+        title={gt`Dependencies`}
         description={
           setupRunning
-            ? gt("Setup is running on the environment's machine.")
+            ? gt`Setup is running on the environment's machine.`
             : setup?.phase === "failed"
-              ? (setup.error ?? gt("The last setup failed."))
+              ? (setup.error ?? gt`The last setup failed.`)
               : setup?.phase === "succeeded"
-                ? gt("The last setup finished.")
-                : gt("Check runs the harness's doctor; Run setup installs what it reports missing.")
+                ? gt`The last setup finished.`
+                : gt`Check runs the harness's doctor; Run setup installs what it reports missing.`
         }
         control={
           <span className="flex items-center gap-1.5">
@@ -305,6 +299,7 @@ function HarnessCacheFolder(props: {
   onSaved: () => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const canSave = useAtomValue(harnessEnvironment.setCachePath.permissionAtom(props.environmentId));
   const save = useAtomCommand(harnessEnvironment.setCachePath, { reportFailure: false });
   const [draft, setDraft] = useState<string | null>(null);
@@ -321,8 +316,8 @@ function HarnessCacheFolder(props: {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: gt("Could not save the harness cache folder"),
-        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+        title: gt`Could not save the harness cache folder`,
+        description: thrownErrorMessage(squashAtomCommandFailure(result), resolve) ?? undefined,
       });
       return;
     }
@@ -334,15 +329,11 @@ function HarnessCacheFolder(props: {
   const unchanged = trimmed === (props.cachePath ?? "");
   return (
     <SettingsRow
-      title={gt("Harness cache folder")}
+      title={gt`Harness cache folder`}
       description={
         props.cachePath === null
-          ? gt("Installed tools and downloads go to T3 Code's own folder: {path}", {
-              path: props.defaultCachePath,
-            })
-          : gt(
-              "Installed tools and downloads go to this folder, shared by the project's checkouts.",
-            )
+          ? gt`Installed tools and downloads go to T3 Code's own folder: ${{ path: props.defaultCachePath }}`
+          : gt`Installed tools and downloads go to this folder, shared by the project's checkouts.`
       }
       control={
         <span className="flex items-center gap-1.5">
@@ -372,7 +363,7 @@ function HarnessCacheFolder(props: {
         value={value}
         placeholder={props.defaultCachePath}
         disabled={!canSave || props.disabled || saving}
-        aria-label={gt("Harness cache folder")}
+        aria-label={gt`Harness cache folder`}
         onChange={(event) => setDraft(event.target.value)}
       />
     </SettingsRow>

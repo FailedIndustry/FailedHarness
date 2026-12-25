@@ -2,12 +2,10 @@ import {
   isUnknownUnionMember,
   type EnvironmentId,
   type ProjectId,
-  type ReviewCommentState,
-  type ReviewCommentThread,
-  type ReviewPacket,
-  type ReviewPacketChangeRef,
-} from "@t3tools/contracts";
-import { T, useGT, useMessages, Var } from "gt-react";
+} from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentState, ReviewCommentThread } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket, ReviewPacketChangeRef } from "@t3tools/contracts/reviewPacket";
+import { T, useGT, useMessages, Var, plural, part, select } from "gt-react";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -183,19 +181,19 @@ function CommentOverview() {
     const count = counts[state];
     switch (state) {
       case "pending":
-        return gt("{count} not sent", { count });
+        return gt`${{ count }} not sent`;
       case "open":
-        return gt("{count} waiting on agent", { count });
+        return gt`${{ count }} waiting on agent`;
       case "answered":
-        return gt("{count} answered", { count });
+        return gt`${{ count }} answered`;
       case "resolved":
-        return gt("{count} resolved", { count });
+        return gt`${{ count }} resolved`;
     }
   };
   return (
     <ToggleGroup
       variant="segmented"
-      aria-label={gt("Show comments by state")}
+      aria-label={gt`Show comments by state`}
       value={model.filter === null ? [] : [model.filter]}
       onValueChange={(next) => {
         const state = OVERVIEW_STATES.find((candidate) => candidate === next[0]);
@@ -250,7 +248,7 @@ function OtherComments() {
     <>
       {rest.length > 0 ? (
         <section className="flex flex-col gap-2">
-          <h3 className="text-xs font-medium text-muted-foreground">{gt("Other comments")}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{gt`Other comments`}</h3>
           <ul className="flex flex-col gap-2">
             {rest.map((thread) => (
               <li key={thread.id} className="flex min-w-0 flex-col gap-1">
@@ -263,9 +261,7 @@ function OtherComments() {
       ) : null}
       {outdated.length > 0 ? (
         <section className="flex flex-col gap-2">
-          <h3 className="text-xs font-medium text-muted-foreground">
-            {gt("On earlier revisions")}
-          </h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{gt`On earlier revisions`}</h3>
           <p className="text-xs text-muted-foreground">
             <T>
               The latest packet no longer has what these point at. They can still be answered,
@@ -313,10 +309,7 @@ function PacketHeader({
       </span>
       <SharedTooltipTrigger
         render={<span className="font-mono tabular-nums" />}
-        label={gt("Recorded against {base}..{head}", {
-          base: packet.revision.base,
-          head: packet.revision.head,
-        })}
+        label={gt`Recorded against ${{ base: packet.revision.base }}..${{ head: packet.revision.head }}`}
       >
         {shortSha(packet.revision.base)}..{shortSha(packet.revision.head)}
       </SharedTooltipTrigger>
@@ -332,24 +325,16 @@ function PacketHeader({
         <Badge variant={checks.newFailures > 0 ? "error" : "success"}>
           {checks.newFailures > 0 ? <XIcon aria-hidden /> : <CheckIcon aria-hidden />}
           {checks.newFailures > 0
-            ? gt(
-                "{failures, plural, one {{failures} new failure} other {{failures} new failures}}, {passed} passed",
-                { failures: checks.newFailures, passed: checks.passed },
-              )
-            : gt("{passed, plural, one {{passed} check passed} other {{passed} checks passed}}", {
-                passed: checks.passed,
-              })}
+            ? gt`${plural({ failures: checks.newFailures }, { one: part`${{ failures: checks.newFailures }} new failure`, other: part`${{ failures: checks.newFailures }} new failures` })}, ${{ passed: checks.passed }} passed`
+            : gt`${plural({ passed: checks.passed }, { one: part`${{ passed: checks.passed }} check passed`, other: part`${{ passed: checks.passed }} checks passed` })}`}
         </Badge>
       )}
       <Badge variant={verdict === "pass" ? "success" : verdict === "fail" ? "error" : "warning"}>
-        {gt(
-          "{verdict, select, pass {Passed} fail {Failed} other {Blocked}} · {by, select, model {played by {model}} agent {played by an agent} person {played by a person} other {not playtested}}",
-          { verdict, by: playedBy, model: playtest?.model ?? "" },
-        )}
+        {gt`${select({ verdict }, { pass: "Passed", fail: "Failed", other: "Blocked" })} · ${select({ by: playedBy }, { model: part`played by ${{ model: playtest?.model ?? "" }}`, agent: "played by an agent", person: "played by a person", other: "not playtested" })}`}
       </Badge>
       {behind && pullRequestHeadSha !== undefined ? (
         <Badge variant="warning">
-          {gt("Behind the latest push ({head})", { head: shortSha(pullRequestHeadSha) })}
+          {gt`Behind the latest push (${{ head: shortSha(pullRequestHeadSha) }})`}
         </Badge>
       ) : null}
     </header>
@@ -362,7 +347,7 @@ function ClaimResult({ result }: { result: PacketClaim["result"] }) {
     return (
       <CheckIcon
         role="img"
-        aria-label={gt("Seen", { $context: "a claim the playtest saw happen" })}
+        aria-label={gt({ context: "a claim the playtest saw happen" })`Seen`}
         className="size-3.5 shrink-0 self-center text-muted-foreground"
       />
     );
@@ -370,8 +355,8 @@ function ClaimResult({ result }: { result: PacketClaim["result"] }) {
   return (
     <Badge variant={result === "not-seen" ? "error" : "warning"} className="self-center">
       {result === "not-seen"
-        ? gt("Not seen", { $context: "a claim the playtest did not see happen" })
-        : gt("Untested", { $context: "a claim the playtest did not try" })}
+        ? gt({ context: "a claim the playtest did not see happen" })`Not seen`
+        : gt({ context: "a claim the playtest did not try" })`Untested`}
     </Badge>
   );
 }
@@ -436,12 +421,8 @@ function PacketClaimItem({
             aria-expanded={threadsShown}
             aria-label={
               threadsShown
-                ? gt("{count, plural, one {Hide {count} comment} other {Hide {count} comments}}", {
-                    count: threads.length,
-                  })
-                : gt("{count, plural, one {Show {count} comment} other {Show {count} comments}}", {
-                    count: threads.length,
-                  })
+                ? gt`${plural({ count: threads.length }, { one: part`Hide ${{ count: threads.length }} comment`, other: part`Hide ${{ count: threads.length }} comments` })}`
+                : gt`${plural({ count: threads.length }, { one: part`Show ${{ count: threads.length }} comment`, other: part`Show ${{ count: threads.length }} comments` })}`
             }
             onClick={() => setThreadsShown((shown) => !shown)}
           >
@@ -468,8 +449,8 @@ function PacketClaimItem({
                 <span className="font-mono">{check.name}</span>
                 <span className="sr-only">
                   {check.passed
-                    ? gt("passed", { $context: "a check" })
-                    : gt("failed", { $context: "a check" })}
+                    ? gt({ context: "a check" })`passed`
+                    : gt({ context: "a check" })`failed`}
                 </span>
               </Badge>
             </li>
@@ -489,7 +470,7 @@ function PacketClaimItem({
                 size="sm-multiline"
                 variant="ghost-muted"
                 className="group -ml-2.5 max-w-full"
-                aria-label={gt("Code for {paths}", { paths: claim.paths.join(", ") })}
+                aria-label={gt`Code for ${{ paths: claim.paths.join(", ") }}`}
               />
             }
           >
@@ -539,8 +520,8 @@ function PacketFindings({
       >
         {blockers ? <OctagonAlertIcon aria-hidden className="size-3.5" /> : null}
         {blockers
-          ? gt("{count, plural, one {Blocker} other {Blockers}}", { count: findings.length })
-          : gt("{count, plural, one {Note} other {Notes}}", { count: findings.length })}
+          ? gt`${plural({ count: findings.length }, { one: "Blocker", other: "Blockers" })}`
+          : gt`${plural({ count: findings.length }, { one: "Note", other: "Notes" })}`}
       </h3>
       <ul className="flex flex-col gap-2">
         {findings.map((finding, index) => {
@@ -552,7 +533,7 @@ function PacketFindings({
                 <PacketMediaRow
                   environmentId={environmentId}
                   visuals={visuals}
-                  name={blockers ? gt("Blocker") : gt("Note")}
+                  name={blockers ? gt`Blocker` : gt`Note`}
                   claimId={null}
                 />
               ) : null}

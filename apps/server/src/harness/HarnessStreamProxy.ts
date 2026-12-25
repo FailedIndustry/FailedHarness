@@ -1,7 +1,7 @@
 // A person's view of a harness session: its stream server listens only on a Unix socket in
 // T3 Code's own folder, and this serves its page and its websocket same-origin, so the stream
 // works wherever T3 Code itself is reachable.
-// @effect-diagnostics nodeBuiltinImport:off -- the upstream is a Unix socket, which only Node's own clients reach.
+// oxlint-disable effecttsgo/node-builtin-import -- the upstream is a Unix socket, which only Node's own clients reach.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
@@ -11,7 +11,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { withHarnessStreamKeys } from "@t3tools/shared/harnessStreamKeys";
 

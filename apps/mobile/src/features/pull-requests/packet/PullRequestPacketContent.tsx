@@ -13,16 +13,12 @@ import {
   describeAnchor,
   threadsUnder,
 } from "@t3tools/client-runtime/review-packet-comments";
-import {
-  EnvironmentId,
-  isUnknownUnionMember,
-  type ReviewCommentState,
-  type ReviewCommentThread,
-  type ReviewPacket,
-} from "@t3tools/contracts";
+import { EnvironmentId, isUnknownUnionMember } from "@t3tools/contracts/baseSchemas";
+import type { ReviewCommentState, ReviewCommentThread } from "@t3tools/contracts/reviewComment";
+import type { ReviewPacket } from "@t3tools/contracts/reviewPacket";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { Image } from "expo-image";
-import { T, useGT, useMessages, Var } from "gt-react-native";
+import { T, useGT, useMessages, Var, plural, part, select } from "gt-react-native";
 import { useContext, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -42,7 +38,7 @@ import {
   VideoPreviewModal,
   type VideoPreviewSource,
 } from "../../../components/ui/VideoPreviewModal";
-import { assetImageCacheKey } from "../../../lib/assetImageSource";
+import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { cn } from "../../../lib/cn";
 import { useAssetUrlState } from "../../../state/assets";
 import { PullRequestMediaVisibleContext } from "../PullRequestMedia";
@@ -214,10 +210,7 @@ function PacketHeader(props: {
         </Text>
         <Text
           className="font-mono text-xs text-foreground-muted"
-          accessibilityLabel={gt("Recorded against {base}..{head}", {
-            base: packet.revision.base,
-            head: packet.revision.head,
-          })}
+          accessibilityLabel={gt`Recorded against ${{ base: packet.revision.base }}..${{ head: packet.revision.head }}`}
         >
           {shortSha(packet.revision.base)}..{shortSha(packet.revision.head)}
         </Text>
@@ -237,30 +230,19 @@ function PacketHeader(props: {
             icon={checks.newFailures > 0 ? "xmark" : "checkmark"}
             label={
               checks.newFailures > 0
-                ? gt(
-                    "{failures, plural, one {{failures} new failure} other {{failures} new failures}}, {passed} passed",
-                    { failures: checks.newFailures, passed: checks.passed },
-                  )
-                : gt(
-                    "{passed, plural, one {{passed} check passed} other {{passed} checks passed}}",
-                    {
-                      passed: checks.passed,
-                    },
-                  )
+                ? gt`${plural({ failures: checks.newFailures }, { one: part`${{ failures: checks.newFailures }} new failure`, other: part`${{ failures: checks.newFailures }} new failures` })}, ${{ passed: checks.passed }} passed`
+                : gt`${plural({ passed: checks.passed }, { one: part`${{ passed: checks.passed }} check passed`, other: part`${{ passed: checks.passed }} checks passed` })}`
             }
           />
         )}
         <Badge
           tone={verdict === "pass" ? "success" : verdict === "fail" ? "danger" : "warning"}
-          label={gt(
-            "{verdict, select, pass {Passed} fail {Failed} other {Blocked}} · {by, select, model {played by {model}} agent {played by an agent} person {played by a person} other {not playtested}}",
-            { verdict, by: playedBy, model: playtest?.model ?? "" },
-          )}
+          label={gt`${select({ verdict }, { pass: "Passed", fail: "Failed", other: "Blocked" })} · ${select({ by: playedBy }, { model: part`played by ${{ model: playtest?.model ?? "" }}`, agent: "played by an agent", person: "played by a person", other: "not playtested" })}`}
         />
         {props.behind && props.headSha !== undefined ? (
           <Badge
             tone="warning"
-            label={gt("Behind the latest push ({head})", { head: shortSha(props.headSha) })}
+            label={gt`Behind the latest push (${{ head: shortSha(props.headSha) }})`}
           />
         ) : null}
       </View>
@@ -299,13 +281,13 @@ function CommentOverview(props: {
     const count = comments.counts[state];
     switch (state) {
       case "pending":
-        return gt("{count} not sent", { count });
+        return gt`${{ count }} not sent`;
       case "open":
-        return gt("{count} waiting on agent", { count });
+        return gt`${{ count }} waiting on agent`;
       case "answered":
-        return gt("{count} answered", { count });
+        return gt`${{ count }} answered`;
       case "resolved":
-        return gt("{count} resolved", { count });
+        return gt`${{ count }} resolved`;
     }
   };
   return (
@@ -320,7 +302,7 @@ function CommentOverview(props: {
           size="small"
           label={label(state)}
           selected={props.filter === state}
-          accessibilityLabel={gt("Show comments: {state}", { state: label(state) })}
+          accessibilityLabel={gt`Show comments: ${{ state: label(state) }}`}
           onPress={() => props.onFilterChange(props.filter === state ? null : state)}
         />
       ))}
@@ -335,7 +317,7 @@ function ClaimResult(props: { readonly result: PacketClaim["result"] }) {
       <SymbolView
         name="checkmark"
         size={13}
-        accessibilityLabel={gt("Seen", { $context: "a claim the playtest saw happen" })}
+        accessibilityLabel={gt({ context: "a claim the playtest saw happen" })`Seen`}
         tintColorClassName="accent-icon-muted"
       />
     );
@@ -343,13 +325,10 @@ function ClaimResult(props: { readonly result: PacketClaim["result"] }) {
   return props.result === "not-seen" ? (
     <Badge
       tone="danger"
-      label={gt("Not seen", { $context: "a claim the playtest did not see happen" })}
+      label={gt({ context: "a claim the playtest did not see happen" })`Not seen`}
     />
   ) : (
-    <Badge
-      tone="warning"
-      label={gt("Untested", { $context: "a claim the playtest did not try" })}
-    />
+    <Badge tone="warning" label={gt({ context: "a claim the playtest did not try" })`Untested`} />
   );
 }
 
@@ -419,7 +398,7 @@ function PacketClaimItem(props: {
       {claim.paths.length > 0 ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Code for {paths}", { paths: claim.paths.join(", ") })}
+          accessibilityLabel={gt`Code for ${{ paths: claim.paths.join(", ") }}`}
           onPress={openCode}
           className="min-h-9 flex-row items-center gap-2 active:opacity-60"
         >
@@ -444,7 +423,7 @@ function PacketClaimItem(props: {
             size="compact"
             tone="text"
             icon="plus.bubble"
-            label={gt("Comment", { $context: "button, starts a review comment on a claim" })}
+            label={gt({ context: "button, starts a review comment on a claim" })`Comment`}
             onPress={() =>
               model.openComposer(
                 {
@@ -535,10 +514,7 @@ function PacketMediaRow(props: {
       {more > 0 ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt(
-            "{count, plural, one {Show {count} more item} other {Show {count} more items}}",
-            { count: more },
-          )}
+          accessibilityLabel={gt`${plural({ count: more }, { one: part`Show ${{ count: more }} more item`, other: part`Show ${{ count: more }} more items` })}`}
           onPress={() => setExpanded(true)}
           className="items-center justify-center rounded-2xl border border-border-subtle bg-grouped-card active:opacity-70"
           style={{ width: 96, height: 112 }}
@@ -579,8 +555,8 @@ function PacketMediaTile(props: {
     ) : (
       <Pressable
         accessibilityRole="imagebutton"
-        accessibilityLabel={gt("Open {name}", { name: props.name })}
-        accessibilityHint={props.onComment ? gt("Touch and hold to comment on it.") : undefined}
+        accessibilityLabel={gt`Open ${{ name: props.name }}`}
+        accessibilityHint={props.onComment ? gt`Touch and hold to comment on it.` : undefined}
         onPress={props.onOpen}
         className="overflow-hidden rounded-2xl border border-border-subtle bg-grouped-card active:opacity-70"
         style={{ width: 176, height: 112 }}
@@ -615,8 +591,8 @@ function PacketMediaTile(props: {
               id: "comment",
               title:
                 props.visual.kind === "clip"
-                  ? gt("Comment on a moment of this clip")
-                  : gt("Comment on this screenshot"),
+                  ? gt`Comment on a moment of this clip`
+                  : gt`Comment on this screenshot`,
               image: "plus.bubble",
             },
           ]}
@@ -632,10 +608,7 @@ function PacketMediaTile(props: {
       {props.openCount > 0 ? (
         <View
           pointerEvents="none"
-          accessibilityLabel={gt(
-            "{count, plural, one {{count} open comment} other {{count} open comments}}",
-            { count: props.openCount },
-          )}
+          accessibilityLabel={gt`${plural({ count: props.openCount }, { one: part`${{ count: props.openCount }} open comment`, other: part`${{ count: props.openCount }} open comments` })}`}
           className="absolute left-1.5 top-1.5 flex-row items-center gap-0.5 rounded-md bg-black/70 px-1 py-0.5"
         >
           <SymbolView name="bubble.left" size={9} tintColor="white" />
@@ -671,10 +644,8 @@ function PacketFindings(props: {
           )}
         >
           {blockers
-            ? gt("{count, plural, one {Blocker} other {Blockers}}", {
-                count: props.findings.length,
-              })
-            : gt("{count, plural, one {Note} other {Notes}}", { count: props.findings.length })}
+            ? gt`${plural({ count: props.findings.length }, { one: "Blocker", other: "Blockers" })}`
+            : gt`${plural({ count: props.findings.length }, { one: "Note", other: "Notes" })}`}
         </Text>
       </View>
       {props.findings.map((finding) => {
@@ -694,7 +665,7 @@ function PacketFindings(props: {
             {visuals.length > 0 ? (
               <PacketMediaRow
                 visuals={visuals}
-                name={blockers ? gt("Blocker") : gt("Note")}
+                name={blockers ? gt`Blocker` : gt`Note`}
                 claimId={null}
               />
             ) : null}
@@ -778,7 +749,7 @@ function OtherComments() {
       {rest.length > 0 ? (
         <View className="gap-2">
           <Text className="text-xs font-t3-semibold text-foreground-muted">
-            {gt("Other comments")}
+            {gt`Other comments`}
           </Text>
           {rest.map(item)}
         </View>
@@ -786,7 +757,7 @@ function OtherComments() {
       {outdated.length > 0 ? (
         <View className="gap-2">
           <Text className="text-xs font-t3-semibold text-foreground-muted">
-            {gt("On earlier revisions")}
+            {gt`On earlier revisions`}
           </Text>
           <Text className="text-xs text-foreground-muted">
             <T>

@@ -1,6 +1,6 @@
 import { codeRangeAnchor } from "@t3tools/client-runtime/review-packet-comments";
 import { shortSha } from "@t3tools/client-runtime/review-packet";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -116,17 +116,15 @@ export function PullRequestPacketCodeScreen({ route }: StaticScreenProps<PacketC
 
   const notice =
     query.error !== null
-      ? gt("The recorded diff could not be loaded: {error}", { error: query.error })
+      ? gt`The recorded diff could not be loaded: ${{ error: query.error }}`
       : result?._tag === "unavailable"
         ? result.reason === "no-checkout"
-          ? gt(
-              "No project here has a checkout of this repository, so the recorded code cannot be shown.",
-            )
+          ? gt`No project here has a checkout of this repository, so the recorded code cannot be shown.`
           : result.reason === "commits-missing"
-            ? gt("The checkout here does not have the packet's commits and could not fetch them.")
-            : gt("This packet revision is no longer stored.")
+            ? gt`The checkout here does not have the packet's commits and could not fetch them.`
+            : gt`This packet revision is no longer stored.`
         : result?._tag === "available" && data.rows.length === 0
-          ? gt("The packet's commits change no file these paths name.")
+          ? gt`The packet's commits change no file these paths name.`
           : null;
 
   return (
@@ -150,8 +148,8 @@ export function PullRequestPacketCodeScreen({ route }: StaticScreenProps<PacketC
             {params.canComment && data.rows.length > 0 ? (
               <Text className="text-xs text-foreground-muted">
                 {startRowId
-                  ? gt("Tap the last line to comment on the lines between.")
-                  : gt("Tap a line to comment on it. Touch and hold one first to mark a range.")}
+                  ? gt`Tap the last line to comment on the lines between.`
+                  : gt`Tap a line to comment on it. Touch and hold one first to mark a range.`}
               </Text>
             ) : null}
             {result?._tag === "available" && result.truncated ? (
@@ -162,15 +160,15 @@ export function PullRequestPacketCodeScreen({ route }: StaticScreenProps<PacketC
           </View>
           {result === null && query.error === null ? (
             <View className="flex-1 items-center justify-center">
-              <AppActivityIndicator accessibilityLabel={gt("Loading the diff...")} />
+              <AppActivityIndicator accessibilityLabel={gt`Loading the diff...`} />
             </View>
           ) : notice !== null ? (
             <EmptyState
-              title={gt("Diff unavailable")}
+              title={gt`Diff unavailable`}
               detail={notice}
               action={
                 query.error !== null ? (
-                  <Button label={gt("Retry")} onPress={query.refresh} />
+                  <Button label={gt`Retry`} onPress={query.refresh} />
                 ) : undefined
               }
               variant="plain"

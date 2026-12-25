@@ -3,8 +3,8 @@ import type {
   PullRequestMergeability,
   PullRequestReviewDecision,
   PullRequestState,
-  ReviewPacketChangeSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import type { ReviewPacketChangeSummary } from "@t3tools/contracts/reviewPacket";
 
 /** What the queue reads of a pull request. A list row carries all of it. */
 export interface ReviewQueuePullRequest {
@@ -212,7 +212,7 @@ const sortableTime = (iso: string) => {
 };
 
 /** Most recently updated first; unparseable times last. */
-export function compareByRecency(left: ReviewQueueListEntry, right: ReviewQueueListEntry): number {
+function compareByRecency(left: ReviewQueueListEntry, right: ReviewQueueListEntry): number {
   const leftUpdated = sortableTime(left.updatedAt);
   const rightUpdated = sortableTime(right.updatedAt);
   const measured = Number(leftUpdated === null) - Number(rightUpdated === null);

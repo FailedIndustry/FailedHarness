@@ -19,9 +19,9 @@ export class CheckoutRemovalHooks extends Context.Service<
 export const layer = Layer.sync(CheckoutRemovalHooks, () => {
   const hooks: Array<(checkout: string) => Effect.Effect<void>> = [];
   return CheckoutRemovalHooks.of({
-    register: Effect.fn("CheckoutRemovalHooks.register")(function* (hook) {
-      hooks.push(hook);
-    }),
+    register: Effect.fn("CheckoutRemovalHooks.register")((hook) =>
+      Effect.sync(() => void hooks.push(hook)),
+    ),
     beforeRemove: Effect.fn("CheckoutRemovalHooks.beforeRemove")(function* (checkout) {
       for (const hook of hooks) yield* hook(checkout).pipe(Effect.ignoreCause);
     }),

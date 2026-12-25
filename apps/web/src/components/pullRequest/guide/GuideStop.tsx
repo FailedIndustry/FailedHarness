@@ -2,7 +2,7 @@ import type { FileDiffContentsLoader, FileDiffMetadata } from "@pierre/diffs";
 import type {
   PullRequestReviewGuideAttention,
   PullRequestReviewGuideStop,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequestReviewGuide";
 import {
   ArrowRightIcon,
   ChevronDownIcon,
@@ -15,6 +15,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 
 import { DiffWorkerPoolProvider } from "../../DiffWorkerPoolProvider";
 import { Alert, AlertDescription, AlertTitle } from "../../ui/alert";
@@ -104,7 +105,7 @@ export function GuideStop({
               <Button
                 size="icon-xs"
                 variant="outline"
-                aria-label={gt("Previous stop")}
+                aria-label={gt`Previous stop`}
                 disabled={index === 0}
                 onClick={() => onStep(-1)}
               >
@@ -113,7 +114,7 @@ export function GuideStop({
               <Button
                 size="icon-xs"
                 variant="outline"
-                aria-label={gt("Next stop")}
+                aria-label={gt`Next stop`}
                 disabled={index === stopCount - 1}
                 onClick={() => onStep(1)}
               >
@@ -177,13 +178,16 @@ export function GuideStop({
         {otherFiles.length > 0 ? (
           <section className="flex flex-col gap-1.5">
             <h3 className="text-xs font-medium text-muted-foreground">
-              {stop.excerpts.length > 0 ? gt("Also in this stop") : gt("Files in this stop")}
+              {stop.excerpts.length > 0 ? gt`Also in this stop` : gt`Files in this stop`}
             </h3>
             <GuideFileList
               files={otherFiles.map((file) => ({
                 path: file.path,
                 ...(file.note !== undefined && file.note.trim() !== ""
-                  ? { note: <GuideProse text={file.note} plain /> }
+                  ? {
+                      note: <GuideProse text={file.note} plain />,
+                      noteDir: textDirection(file.note),
+                    }
                   : {}),
               }))}
               diffs={files}
@@ -218,7 +222,7 @@ export function GuideStop({
                       aria-hidden
                       className="size-3.5 h-lh shrink-0 text-muted-foreground"
                     />
-                    <span className="sr-only">{gt("Ask an agent: ")}</span>
+                    <span className="sr-only">{gt`Ask an agent: `}</span>
                     <span>
                       <GuideProse text={question} plain />
                     </span>

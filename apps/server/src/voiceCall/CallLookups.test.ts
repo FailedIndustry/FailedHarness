@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -82,6 +82,7 @@ const harness = (reads: Array<string>) =>
             }),
         }),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           servesProject: (projectId) => Effect.succeed(projectId === GLUT),
           list: () =>
             Effect.succeed({

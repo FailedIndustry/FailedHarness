@@ -1,4 +1,4 @@
-import type { HarnessSession } from "@t3tools/contracts";
+import type { HarnessSession } from "@t3tools/contracts/harness";
 import { isLiveHarnessSession } from "@t3tools/client-runtime/state/harness";
 
 export type HarnessMarkBlock = "not-recorded" | "not-running" | "no-permission";

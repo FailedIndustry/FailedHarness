@@ -1,15 +1,14 @@
+import { isUnknownUnionMember, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   REVIEW_COMMENT_LIMITS,
-  WS_METHODS,
-  isUnknownUnionMember,
-  type EnvironmentId,
-  type ReviewCommentCounts,
   type ReviewCommentListResult,
   type ReviewCommentThread,
-  type ReviewPacketChangeRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
+import type { ReviewCommentCounts, ReviewPacketChangeRef } from "@t3tools/contracts/reviewPacket";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {

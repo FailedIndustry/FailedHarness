@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the committed schema files synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the committed schema files synchronously.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";

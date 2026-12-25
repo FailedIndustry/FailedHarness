@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - hashing and copying stream from the descriptor
+// oxlint-disable effecttsgo/node-builtin-import -- hashing and copying stream from the descriptor
 // openMediaFile validated, which FileSystem cannot read from.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

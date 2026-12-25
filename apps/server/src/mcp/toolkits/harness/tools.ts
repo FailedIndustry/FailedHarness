@@ -1,15 +1,16 @@
+import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   HARNESS_MARK_LAST_MAX_SECONDS,
   HARNESS_MARK_NOTE_MAX_CHARS,
   HarnessDoctorRow,
   HarnessNetwork,
   HarnessPacketOutcome,
-  NonNegativeInt,
-  OrchestratorMcpFailure,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harness";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as HarnessService from "../../../harness/HarnessService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";

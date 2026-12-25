@@ -11,7 +11,7 @@ import {
   ReviewPacketRevisionSummary,
   ReviewPacketStrict,
   type ReviewPacketChangeSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewPacket";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "./Errors.ts";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalDate:off globalConsole:off globalTimers:off -- A scripted phone call is paced by wall-clock timers against a real WebSocket, as a phone paces one.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- A scripted phone call is paced by wall-clock timers against a real WebSocket, as a phone paces one.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

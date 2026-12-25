@@ -1,9 +1,9 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   HarnessError,
   type HarnessPacketOutcome,
   type HarnessSession,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harness";
 import * as Effect from "effect/Effect";
 
 import * as ReviewPacketService from "../review/ReviewPacketService.ts";

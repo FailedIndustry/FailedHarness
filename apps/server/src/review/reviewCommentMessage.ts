@@ -2,7 +2,7 @@ import type {
   ReviewCommentAnswerKind,
   ReviewRegion,
   ReviewVideoRangeLocation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reviewComment";
 
 /** One comment as the agent reads it, with everything the server looked up for it. */
 export interface ReviewCommentForAgent {

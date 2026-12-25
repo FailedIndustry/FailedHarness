@@ -1,3 +1,4 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HarnessDoctorOutput,
   HarnessError,
@@ -7,7 +8,6 @@ import {
   HarnessRunLine,
   HarnessSessionId,
   isHarnessDoctorRowReady,
-  T3_PROJECT_FILE_NAME,
   type HarnessDescribeInput,
   type HarnessDescription,
   type HarnessDoctorResult,
@@ -20,9 +20,8 @@ import {
   type HarnessSetupState,
   type HarnessSnapshot,
   type HarnessStartInput,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/harness";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -42,7 +41,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -797,25 +797,24 @@ const make = Effect.gen(function* () {
       }),
       Effect.raceFirst(interrupted),
     );
-    const ended =
-      early ??
-      (yield* Effect.gen(function* () {
-        const recordingStartedAt = record ? yield* screen.record : null;
-        entry.file = { ...entry.file, readyAt: yield* nowIso, recordingStartedAt };
-        yield* writeSessionFile(entry);
-        entry.streamSocket = screen.streamSocket;
-        entry.usedAt = yield* Clock.currentTimeMillis;
-        const { progress: _progress, ...session } = entry.session;
-        entry.session = {
-          ...session,
-          phase: "running",
-          viewable: streamed,
-          recorded: record,
-          recording: record ? path.join(sessionPath, RECORDING_FILE) : null,
-        };
-        yield* publish;
-        return yield* Effect.raceFirst(interrupted, untilIdle(entry, screen));
-      }));
+    const play = Effect.gen(function* () {
+      const recordingStartedAt = record ? yield* screen.record : null;
+      entry.file = { ...entry.file, readyAt: yield* nowIso, recordingStartedAt };
+      yield* writeSessionFile(entry);
+      entry.streamSocket = screen.streamSocket;
+      entry.usedAt = yield* Clock.currentTimeMillis;
+      const { progress: _progress, ...session } = entry.session;
+      entry.session = {
+        ...session,
+        phase: "running",
+        viewable: streamed,
+        recorded: record,
+        recording: record ? path.join(sessionPath, RECORDING_FILE) : null,
+      };
+      yield* publish;
+      return yield* Effect.raceFirst(interrupted, untilIdle(entry, screen));
+    });
+    const ended = early ?? (yield* play);
 
     entry.streamSocket = null;
     yield* endViewers(entry);
