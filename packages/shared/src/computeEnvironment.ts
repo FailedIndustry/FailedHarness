@@ -30,13 +30,14 @@ export function withComputeEnvironment(
     env.FARM_SHIM_DIR || NodePath.join(homeDirectory, ".local", "share", "farm", "shims");
   // The trailing "/." matches only a directory, and existsSync never throws.
   const hasShims = NodeFS.existsSync(`${shimDir}/.`);
+  const hasUserBinary = NodeFS.existsSync(NodePath.join(homeDirectory, ".local", "bin", "farm"));
   const defaultSocket =
     env.XDG_RUNTIME_DIR && NodePath.join(env.XDG_RUNTIME_DIR, "farm", "node.sock");
   const socket =
     env.T3_COMPUTE_SOCKET ||
     env.FARM_SOCKET ||
     (defaultSocket && NodeFS.existsSync(defaultSocket) ? defaultSocket : undefined);
-  const installed = hasShims || socket !== undefined;
+  const installed = hasShims || socket !== undefined || hasUserBinary;
   if (!installed && env[WORKTREE_ID_ENV] === undefined) return env;
 
   const next = { ...env };

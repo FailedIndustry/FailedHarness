@@ -33,6 +33,7 @@ describe("parseT3ProjectFile", () => {
   it("reads compute hints and rejects unknown modes and unbounded patterns", () => {
     const parse = (compute: unknown) => parseT3ProjectFile(JSON.stringify({ compute }));
     const compute = {
+      tools: ["rust-1.86", "uv-0.6"],
       ignore: ["target/**"],
       artifacts: ["dist/**"],
       gpu: { train: "exclusive", test: "shared" },
@@ -40,6 +41,8 @@ describe("parseT3ProjectFile", () => {
     };
     expect(parse(compute)).toEqual({ compute });
     expect(parse({})).toEqual({ compute: {} });
+    expect(parse({ tools: [""] })).toBeNull();
+    expect(parse({ tools: Array.from({ length: 101 }, () => "rust") })).toBeNull();
     expect(parse({ gpu: { train: "half" } })).toBeNull();
     expect(parse({ gpu: { "": "shared" } })).toBeNull();
     expect(parse({ isolation: "none" })).toBeNull();

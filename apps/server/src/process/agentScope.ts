@@ -36,14 +36,12 @@ export function ownedAgentSlice(stateDir: string): string {
 const GiB = 1024 ** 3;
 
 /**
- * Agents leave about 6 GB free before throttling and 4 GB before an OOM kill (at
- * least half and three quarters of RAM go to agents) so the server and sshd keep
- * working. Without swap, MemoryHigh stalls every agent and never reaches the kill.
- * The swap cap keeps a runaway agent from filling the host's swap (often zram, so RAM).
+ * Leave ~4 GB free before OOM-kill (at least 75% to agents) and cap swap at 2 GiB.
+ * MemoryHigh stays infinity: with capped or absent swap it stalls the slice instead of killing.
  */
 function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
   return {
-    high: hasSwap ? Math.max(totalBytes - 6 * GiB, Math.floor(totalBytes / 2)) : "infinity",
+    high: "infinity" as const,
     max: Math.max(totalBytes - 4 * GiB, Math.floor(totalBytes * 0.75)),
     swapMax: hasSwap ? 2 * GiB : undefined,
   };

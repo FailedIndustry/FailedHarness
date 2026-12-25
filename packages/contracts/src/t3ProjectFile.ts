@@ -88,6 +88,19 @@ const computePatterns = (description: string) =>
     .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES));
 
 export const T3ProjectFileCompute = Schema.Struct({
+  tools: Schema.optionalKey(
+    Schema.Array(
+      trimmedNonEmpty(
+        { description: 'Immutable tool volume identifier (e.g. "rust-1.86", "uv-0.6").' },
+        T3_PROJECT_FILE_PATH_MAX_LENGTH,
+      ),
+    )
+      .annotate({
+        description:
+          "Immutable read-only tool volumes mounted into the job sandbox when a machine lacks them locally.",
+      })
+      .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES)),
+  ),
   ignore: Schema.optionalKey(
     computePatterns("Files left out of the snapshots sent to a compute runner."),
   ),

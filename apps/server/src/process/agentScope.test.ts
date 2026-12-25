@@ -387,7 +387,7 @@ describe("AgentScope service", () => {
             "set-property",
             "--runtime",
             "app-t3code-agents.slice",
-            expect.stringMatching(/^MemoryHigh=\d+$/),
+            "MemoryHigh=infinity",
             expect.stringMatching(/^MemoryMax=\d+$/),
             "MemorySwapMax=2147483648",
           ],
@@ -420,7 +420,7 @@ describe("AgentScope service", () => {
         yield* launch;
         yield* launch;
         const swapMax = `MemorySwapMax=${2 * GiB}`;
-        const initial = [`MemoryHigh=${10 * GiB}`, `MemoryMax=${12 * GiB}`, swapMax];
+        const initial = ["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`, swapMax];
         expect(memoryLimits()).toEqual([initial]);
 
         // A VM balloon or `pct set --memory` grows RAM while the server keeps running.
@@ -431,10 +431,10 @@ describe("AgentScope service", () => {
         failingVerbs.delete("set-property");
         yield* launch;
         yield* launch;
-        const grown = [`MemoryHigh=${16 * GiB}`, `MemoryMax=${18 * GiB}`, swapMax];
+        const grown = ["MemoryHigh=infinity", `MemoryMax=${18 * GiB}`, swapMax];
         expect(memoryLimits()).toEqual([initial, grown, grown, grown]);
 
-        // Without swap, MemoryHigh only throttles; MemoryMax must OOM-kill the runaway.
+        // Without swap, swapMax is omitted and MemoryMax still OOM-kills the runaway cleanly.
         memory.swapKb = 0;
         yield* launch;
         expect(memoryLimits().at(-1)).toEqual(["MemoryHigh=infinity", `MemoryMax=${18 * GiB}`]);

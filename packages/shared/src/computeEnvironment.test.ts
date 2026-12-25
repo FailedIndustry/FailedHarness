@@ -75,4 +75,15 @@ describe("withComputeEnvironment", () => {
     NodeFS.writeFileSync(socket, "");
     expect(socketOf({})).toBe(socket);
   });
+
+  it("exports T3_WORKTREE_ID when ~/.local/bin/farm exists even without shims or a socket", () => {
+    using host = makeHost();
+    const bin = host.makeDir("home", ".local", "bin");
+    NodeFS.writeFileSync(NodePath.join(bin, "farm"), "");
+    const env = withComputeEnvironment(host.env, host.home, "/worktrees/a");
+    expect(env).toEqual({
+      ...host.env,
+      T3_WORKTREE_ID: worktreeComputeId("/worktrees/a"),
+    });
+  });
 });
