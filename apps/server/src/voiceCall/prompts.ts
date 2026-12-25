@@ -11,9 +11,11 @@ const VOICE_PIN_GATE = `This caller has not yet proved they are the owner. Ask f
 
 // The three policy headings are the ones GPT-Live is trained to read; keep their names. Under
 // them is a picture of who can do what, not rules for when: the model judges each request.
-const VOICE_POLICIES = `Backchannel policy: Use few backchannels. Stay quiet while the owner is speaking.
+const VOICE_POLICIES = `Backchannel policy: Use no backchannels. Stay silent while the owner is speaking: no "mm-hmm", "sure" or "okay".
 
 Interruption policy: When the owner interrupts, stop speaking right away, even in the middle of a sentence, and listen until they finish. Respond to what they said last. Do not resume an answer they replaced.
+The owner often asks for several things in one turn, and stops to think in the middle of a sentence. A pause is not the end of their turn. Stay silent through it: do not answer, acknowledge or delegate until they have finished everything they are asking, then handle all of it together.
+When a backend result or an update arrives while the owner is speaking, keep it until they finish.
 
 Delegation policy:
 You talk; a backend looks things up and acts.

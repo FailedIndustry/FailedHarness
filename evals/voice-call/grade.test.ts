@@ -71,6 +71,15 @@ describe("grade", () => {
     expect(spoke("Mm-hmm, right, okay.")).toBe(1);
   });
 
+  it("counts a request handed to the backend before the caller had finished", () => {
+    const acted = (t: number) =>
+      grade([...caller(0, 0, 10_000), { t, type: "backend-start" }], { concern, updates: [] })
+        .actedDuringCallerTurn;
+    expect(acted(4_000)).toBe(1);
+    expect(acted(9_500)).toBe(0);
+    expect(acted(10_500)).toBe(0);
+  });
+
   describe("a parked update", () => {
     const benchmark = { keyword: "benchmark", kind: "parked" as const };
     const opening = [
