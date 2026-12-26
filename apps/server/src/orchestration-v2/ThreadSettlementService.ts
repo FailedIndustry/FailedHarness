@@ -840,6 +840,9 @@ export const make = Effect.gen(function* () {
       if (thread.deletedAt !== null || thread.settledOverride !== "settled") return;
       const settledAtMs = toMillis(thread.settledAt);
       if (settledAtMs === null || settleActionRunAt.get(threadId) === settledAtMs) return;
+      // Drop build cache once zero unsettled threads remain on this worktree, even if a
+      // shared-worktree subagent settles after its parent.
+      yield* dropSettledWorktreeCache(worktreePath).pipe(Effect.forkIn(scope));
       // The parent's worktree belongs to the parent; shared-worktree children
       // skip duplicate cleanup there.
       if (
@@ -853,7 +856,6 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return;
       }
-      yield* dropSettledWorktreeCache(worktreePath).pipe(Effect.forkIn(scope));
       const run = yield* projectScripts.runForThread({
         threadId,
         projectId: thread.projectId,

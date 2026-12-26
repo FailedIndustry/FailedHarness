@@ -42,6 +42,10 @@ describe("parseT3ProjectFile", () => {
     expect(parse(compute)).toEqual({ compute });
     expect(parse({})).toEqual({ compute: {} });
     expect(parse({ tools: [""] })).toBeNull();
+    expect(parse({ tools: ["../escape"] })).toBeNull();
+    expect(parse({ tools: ["a..b"] })).toBeNull();
+    expect(parse({ tools: ["bad/name"] })).toBeNull();
+    expect(parse({ tools: ["rust-1.86@2"] })).toEqual({ compute: { tools: ["rust-1.86@2"] } });
     expect(parse({ tools: Array.from({ length: 101 }, () => "rust") })).toBeNull();
     expect(parse({ gpu: { train: "half" } })).toBeNull();
     expect(parse({ gpu: { "": "shared" } })).toBeNull();

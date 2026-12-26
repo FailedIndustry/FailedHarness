@@ -2594,6 +2594,15 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     Effect.gen(function* () {
       const shared = appThread("shared-worktree-thread", "settled", "/worktrees/shared");
       const own = appThread("own-worktree-thread", "settled", "/worktrees/own");
+      const childParent = appThread("child-parent", "settled", "/worktrees/child-last");
+      const sharedChild = {
+        ...appThread("shared-child", "settled", "/worktrees/child-last"),
+        lineage: {
+          parentThreadId: childParent.id,
+          relationshipToParent: "subagent" as const,
+          rootThreadId: childParent.id,
+        },
+      };
       const removalHooks = yield* CheckoutRemovalHooks.CheckoutRemovalHooks.pipe(
         Effect.provide(CheckoutRemovalHooks.layer),
       );
@@ -2605,8 +2614,8 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       const fixture = yield* makeHarness({
         farmBin,
         snapshot: makeSnapshot([shell({ worktreePath: "/worktrees/shared" })]),
-        currentThreads: [shared, own],
-        existingWorktreePaths: ["/worktrees/shared", "/worktrees/own"],
+        currentThreads: [shared, own, childParent, sharedChild],
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/own", "/worktrees/child-last"],
         removalHooks,
       });
 
@@ -2615,6 +2624,7 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         yield* startHarness(service, fixture.activation, fixture.snapshotReads);
         yield* fixture.publishEvent(settledEvent(shared));
         yield* fixture.publishEvent(settledEvent(own));
+        yield* fixture.publishEvent(settledEvent(sharedChild));
         // The fake farm never exits: neither the settle scripts nor a removal wait for it.
         assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, shared.id);
         assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
@@ -2624,6 +2634,10 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           worktreeComputeId(worktreePath),
         ];
         assert.deepStrictEqual(yield* Queue.take(fixture.farmRuns), dropped("/worktrees/own"));
+        assert.deepStrictEqual(
+          yield* Queue.take(fixture.farmRuns),
+          dropped("/worktrees/child-last"),
+        );
         yield* removalHooks.beforeRemove("/worktrees/shared");
         assert.deepStrictEqual(yield* Queue.take(fixture.farmRuns), dropped("/worktrees/shared"));
       }).pipe(Effect.provide(fixture.layer));

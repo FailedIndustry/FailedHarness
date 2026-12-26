@@ -13,6 +13,9 @@ const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const T3_PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
 const T3_PROJECT_FILE_MAX_SCRIPTS = 50;
 const T3_PROJECT_FILE_MAX_COMPUTE_ENTRIES = 100;
+const T3_PROJECT_FILE_TOOL_MAX_LENGTH = 120;
+const T3_PROJECT_FILE_TOOL_PATTERN =
+  /^(?:vol:)?[A-Za-z0-9_-](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])*\.?(?:@[0-9]+)?$/;
 
 // Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
@@ -91,9 +94,9 @@ export const T3ProjectFileCompute = Schema.Struct({
   tools: Schema.optionalKey(
     Schema.Array(
       trimmedNonEmpty(
-        { description: 'Immutable tool volume identifier (e.g. "rust-1.86", "uv-0.6").' },
-        T3_PROJECT_FILE_PATH_MAX_LENGTH,
-      ),
+        { description: 'Immutable tool volume name (e.g. "rust-1.86", "uv-0.6@2").' },
+        T3_PROJECT_FILE_TOOL_MAX_LENGTH,
+      ).check(Schema.isPattern(T3_PROJECT_FILE_TOOL_PATTERN)),
     )
       .annotate({
         description:
@@ -105,7 +108,7 @@ export const T3ProjectFileCompute = Schema.Struct({
     computePatterns("Files left out of the snapshots sent to a compute runner."),
   ),
   artifacts: Schema.optionalKey(
-    computePatterns("Files a sealed job returns to the worktree when it finishes."),
+    computePatterns("Files copied back into the worktree when a compute job finishes."),
   ),
   gpu: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Literals(["shared", "exclusive"]))
