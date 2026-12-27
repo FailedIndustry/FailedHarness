@@ -95,7 +95,9 @@ const RECAP_STATES = [
 ] as const;
 const RECAP_THREADS = 4;
 
-const SEND_MODES = { queue: "queue", steer: "steer", interrupt: "restart" } as const;
+const SEND_MODES = { auto: "auto", queue: "queue", steer: "steer", interrupt: "restart" } as const;
+const isSendMode = (mode: string): mode is keyof typeof SEND_MODES =>
+  Object.hasOwn(SEND_MODES, mode);
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
 const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
 
@@ -1179,7 +1181,7 @@ const make = Effect.gen(function* () {
             return yield* sendMessage({
               to: paired.to,
               text: paired.text,
-              mode: mode === "steer" || mode === "interrupt" ? mode : "queue",
+              mode: isSendMode(mode) ? mode : "auto",
               via: session,
             });
           }

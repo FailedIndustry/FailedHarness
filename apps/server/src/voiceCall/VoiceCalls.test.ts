@@ -194,7 +194,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     readonly messageId: MessageId;
   }) =>
     Effect.gen(function* () {
-      if (input.mode !== "queue" && !world.steerable)
+      if ((input.mode === "steer" || input.mode === "restart") && !world.steerable)
         return yield* new ThreadManagementService.ThreadManagementNoSteerableRunError({
           threadId: input.threadId,
           mode: input.mode === "restart" ? "restart" : "steer",
@@ -203,7 +203,10 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
       yield* Queue.offer(sent, { ...input, runId });
       return {
         run: { id: runId },
-        delivery: input.mode === "queue" ? ("queued" as const) : ("steered" as const),
+        delivery:
+          input.mode === "queue" || (input.mode === "auto" && !world.steerable)
+            ? ("queued" as const)
+            : ("steered" as const),
       };
     });
 
@@ -1002,6 +1005,17 @@ describe("VoiceCalls", () => {
       const h = yield* harness();
       yield* verifiedCall(h);
 
+      // With no mode the words join the running turn, as a send from the app does.
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", text: "Add a header." }));
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
+      assert.deepInclude(yield* Queue.take(h.sent), { threadId: WORKER, mode: "auto" });
+
+      yield* h.speakAsModel(
+        toolCall("send_message", { to: "invoice", text: "Then a footer.", mode: "queue" }),
+      );
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
+      assert.strictEqual((yield* Queue.take(h.sent)).mode, "queue");
+
       yield* h.speakAsModel(
         toolCall("send_message", { to: "invoice", text: "Use semicolons.", mode: "steer" }),
       );
@@ -1027,6 +1041,10 @@ describe("VoiceCalls", () => {
         String((yield* toolResult(h.toModel)).output.error),
         "no running turn that can be steered",
       );
+      // Nothing to steer is no error for a plain send: it waits its turn.
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", text: "And ODS." }));
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
+      yield* Queue.take(h.sent);
       yield* h.speakAsModel(toolCall("send_message", { to: "billing", text: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "No active thread");
       yield* h.speakAsModel(toolCall("send_message", { to: "export", text: "Hello" }));
@@ -1380,9 +1398,13 @@ describe("VoiceCalls", () => {
       yield* h.speakAsModel(
         toolCall("send_message", { project: "GlutWorks", text: "Ship the CSV export." }),
       );
-      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
+      assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
       const told = yield* Queue.take(h.sent);
-      assert.deepInclude(told, { threadId: GLUT_COORDINATOR, text: "Ship the CSV export." });
+      assert.deepInclude(told, {
+        threadId: GLUT_COORDINATOR,
+        text: "Ship the CSV export.",
+        mode: "auto",
+      });
       yield* h.runEnded(GLUT_COORDINATOR, told.runId, "completed");
       assert.include(
         (yield* passedOn(h.toModel)).said,
