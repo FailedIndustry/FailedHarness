@@ -596,6 +596,7 @@ const cleanupFixture = (
           storageCleanup: {
             ...settings.storageCleanup,
             worktreeAfterDays: null,
+            worktreeSettledAfterDays: null,
             worktreeOnDelete: false,
           },
         };
@@ -2851,6 +2852,21 @@ describe("orphan worktree reports", () => {
 });
 
 describe("storage cleanup reports and local file policies", () => {
+  it.effect("defaults to removing a clean worktree one day after settlement", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup);
+      const thread = shell({ branch: "feature", worktreePath: fixture.worktree });
+      fixture.setThreads([thread]);
+      expect((yield* fixture.service.runNow).entries[0]?.outcome).toBe("kept");
+      fixture.setThreads([{ ...thread, settledAt: at(-DAY_MS + 1) }]);
+      expect((yield* fixture.service.runNow).entries[0]?.outcome).toBe("kept");
+      yield* TestClock.setTime(NOW_MS + 1);
+      expect((yield* fixture.service.runNow).entries[0]?.outcome).toBe("removed");
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect.each([true, false])(
     "sweeps on runtime retirement rather than live error metadata, worktreeOnDelete=%s",
     (worktreeOnDelete) =>
@@ -3350,6 +3366,7 @@ describe("storage cleanup reports and local file policies", () => {
         const fixture = yield* cleanupFixture({
           ...DEFAULT_SERVER_SETTINGS.storageCleanup,
           worktreeAfterDays: days,
+          worktreeSettledAfterDays: null,
           worktreeOnDelete: true,
         });
         fixture.setThreads([
@@ -3854,6 +3871,7 @@ describe("storage cleanup reports and local file policies", () => {
         Effect.gen(function* () {
           const { service, fs, repo, worktree, command, setThreads } = yield* cleanupFixture({
             ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeSettledAfterDays: null,
             worktreeUnchanged: true,
           });
           setThreads([

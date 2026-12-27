@@ -41,7 +41,7 @@ On a pull request's **Packet** tab, **Play this** opens the claim from the commi
 
 ## Free up space after playing
 
-Idle checkouts use no harness slots. To reclaim disk space too, open **Settings → Worktrees → Cleanup**. For a project, choose **Custom** under **Automatic worktree cleanup** and set the number of days after settlement. Choose **0** for the next cleanup. An active session or harness command keeps its checkout until a later cleanup.
+Idle checkouts use no harness slots. By default, T3 Code removes eligible worktrees one day after settlement. To change the delay, go to **Settings → Worktrees → Cleanup → Delete settled worktrees**. Choose **0** for the next cleanup. An active session or harness command keeps its checkout until a later cleanup.
 
 With the default [file protection](./project-settings.md#storage-cleanup), cleanup keeps worktrees with uncommitted changes. Removing a worktree discards ignored files such as builds and saved worlds, along with raw session recordings. The branch, thread history and stored review packets remain. If the project folder declares the harness, **Play this branch** on the thread restores the checkout from its branch. The first build may take longer.
 
