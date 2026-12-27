@@ -77,7 +77,7 @@ Every verb gets these:
 - `T3CODE_PROJECT_ROOT` and `T3CODE_WORKTREE_PATH`: the project folder and the checkout to play.
 - `T3CODE_CACHE_PATH`: one folder per project on this machine, shared by its checkouts, for installed tools and downloads: the project's **Harness cache folder** when one is set. Checkouts share it, so key anything built there by what it was built from.
 - `T3CODE_OUTPUT_PATH`: one folder per checkout, outside the checkout, where results go. T3 Code deletes it when the worktree is removed.
-- `T3CODE_SLOT`: a number from 0 to 99, unique among the project's live checkouts, for the app's own ports.
+- `T3CODE_SLOT` is a number from 0 to 99 for the app's ports. Each checkout gets its own number while a harness session or command is active in that project. Overlapping commands in the same checkout share it. Once they all finish, the number is available again and can change on the next run.
 
 `session run`, `mark`, and an agent's own commands during a session also get:
 
