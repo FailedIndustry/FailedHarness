@@ -29,6 +29,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as HarnessService from "./harness/HarnessService.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -365,6 +366,7 @@ const cleanupFixture = (
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval = false;
+    let harnessCheckouts: string[] = [];
     let openSessionCwd: string | null = null;
     let sessionLive = true;
     let sessionLiveChecks = 0;
@@ -384,6 +386,11 @@ const cleanupFixture = (
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
+      Effect.provide(
+        Layer.mock(HarnessService.HarnessService)({
+          activeCheckouts: Effect.sync(() => harnessCheckouts),
+        }),
+      ),
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
         execute: (input) =>
@@ -551,6 +558,9 @@ const cleanupFixture = (
       repo,
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
+      },
+      setHarnessCheckouts: (paths: string[]) => {
+        harnessCheckouts = paths;
       },
       setTerminals: (terminals: TerminalSummary[]) =>
         terminalListener?.({ type: "snapshot", terminals }) ?? Effect.void,
@@ -3361,6 +3371,31 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+
+  it.live("keeps a worktree that starts playing during cleanup, then removes it when idle", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* pausedMeasurementFixture();
+        const { command, fs, repo, worktree } = fixture;
+        yield* command(worktree, ["commit", "--allow-empty", "-m", "game change"]);
+        const head = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout;
+        yield* fs.makeDirectory(`${worktree}/dist`);
+        const world = `${worktree}/dist/world.save`;
+        yield* fs.writeFileString(world, "old world");
+        const cleanup = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        fixture.setHarnessCheckouts([fixture.worktree]);
+        yield* Deferred.succeed(fixture.resume, undefined);
+        expect((yield* Fiber.join(cleanup)).entries[0]?.outcome).toBe("kept");
+        expect(yield* fs.exists(world)).toBe(true);
+        fixture.setHarnessCheckouts([]);
+        expect((yield* fixture.service.runNow).entries[0]?.outcome).toBe("removed");
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect((yield* command(repo, ["rev-parse", "feature"])).stdout).toBe(head);
+      }),
+    ),
+  );
+
   it.live("lets a turn acquire the checkout during accounting and protects its new activity", () =>
     runCleanupTest(
       Effect.gen(function* () {

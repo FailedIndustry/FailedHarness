@@ -8,10 +8,13 @@ import {
   type HarnessSession,
   type HarnessSessionId,
   type ManagedPolicyDocument,
+  type OrchestrationV2ThreadShell,
+  type Project,
   type TaskFolderError,
   ProjectId,
   ReviewClaimId,
   T3_PROJECT_FILE_NAME,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Arr from "effect/Array";
@@ -30,16 +33,37 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import {
+  layerNoTaskFolders,
+  layerRealGit,
+} from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as CheckoutRemovalHooks from "../workspace/CheckoutRemovalHooks.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "../workspace/LayoutCommandApprovalWrites.ts";
+import {
+  layerThreadWorktreeRestore,
+  ThreadWorktreeRestore,
+} from "../workspace/restoreMissingWorktree.ts";
 import * as HarnessScreen from "./HarnessScreen.ts";
 import * as HarnessService from "./HarnessService.ts";
 
 const projectId = ProjectId.make("project-harness");
+
+const gitIn =
+  (cwd: string) =>
+  (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+      { encoding: "utf8" },
+    ).trim();
 
 /**
  * A harness that answers every verb the way the contract says and logs each call with the
@@ -136,6 +160,7 @@ interface HarnessTestOptions {
   readonly policy?: ManagedPolicyDocument;
   readonly env?: NodeJS.ProcessEnv;
   readonly run?: ProcessRunner.ProcessRunner["Service"]["run"];
+  readonly thread?: () => OrchestrationV2ThreadShell | null;
   readonly screenSetup?: Effect.Effect<void>;
   /** Completes when the fake screen should die under a session. */
   readonly screenFailed?: Effect.Effect<string>;
@@ -174,6 +199,7 @@ const fakeScreen = (options: HarnessTestOptions) =>
 
 const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
   HarnessService.layer.pipe(
+    Layer.provideMerge(CheckoutRemovalHooks.layer),
     Layer.provideMerge(LayoutCommandApprovalWrites.layer),
     Layer.provide(LayoutCommandApprovals.layer),
     Layer.provide(ManagedPolicy.layerTest(options.policy)),
@@ -192,6 +218,12 @@ const harnessLayer = (projectRoot: string, options: HarnessTestOptions = {}) =>
         ? ProcessRunner.layer
         : Layer.succeed(ProcessRunner.ProcessRunner, { run: options.run }),
     ),
+    Layer.provide(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getThreadShell: () => Effect.sync(() => options.thread?.() ?? null),
+      }),
+    ),
+    Layer.provideMerge(Layer.mock(ThreadWorktreeRestore)({})),
     Layer.provide(fakeScreen(options)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-harness-state-" })),
@@ -218,6 +250,8 @@ const withHarness = <A, E>(
     | Scope.Scope
     | ServerConfig.ServerConfig
     | SqlClient.SqlClient
+    | ThreadWorktreeRestore
+    | CheckoutRemovalHooks.CheckoutRemovalHooks
   >,
   options?: HarnessTestOptions,
 ) =>
@@ -413,6 +447,73 @@ describe("HarnessService", () => {
       ),
   );
 
+  it.effect("restores only the thread's own cleaned checkout before playing its branch", () => {
+    let thread: OrchestrationV2ThreadShell | null = null;
+    return withHarness(
+      ({ fixture: { root, checkouts }, harness, approve }) =>
+        Effect.gen(function* () {
+          yield* approve("harness/gw");
+          const fs = yield* FileSystem.FileSystem;
+          const git = gitIn(root);
+          git("init", "-q");
+          git("commit", "-q", "--allow-empty", "-m", "base");
+          const path = yield* Path.Path;
+          const worktreePath = path.join(checkouts[0]!, "feature");
+          git("worktree", "add", "-q", "-b", "feature", worktreePath);
+          gitIn(worktreePath)("commit", "-q", "--allow-empty", "-m", "feature");
+          git("worktree", "remove", worktreePath);
+          const input = {
+            projectId,
+            threadId: ThreadId.make("restore"),
+            worktreePath,
+            by: "person",
+            projectCommands: "permitted",
+          } as const;
+          thread = {
+            id: input.threadId,
+            projectId,
+            worktreePath: checkouts[1]!,
+            branch: "feature",
+          } as OrchestrationV2ThreadShell;
+          expect(failureOf(yield* Effect.exit(harness.start(input)))?.reason).toBe("unavailable");
+          expect(yield* fs.exists(worktreePath)).toBe(false);
+          thread = { ...thread, worktreePath, branch: "deleted" };
+          const missing = failureOf(yield* Effect.exit(harness.start(input)));
+          expect(missing?.detail).toContain("Could not find branch 'deleted'");
+          expect(yield* fs.exists(worktreePath)).toBe(false);
+          expect(yield* harness.activeCheckouts).toEqual([]);
+          thread = { ...thread, branch: "feature" };
+          const verifyPlay = Effect.gen(function* () {
+            const session = yield* play(harness, input);
+            expect(session.phase).toBe("running");
+            expect(session.slot).toBe(0);
+            expect(gitIn(worktreePath)("rev-parse", "HEAD")).toBe(git("rev-parse", "feature"));
+            yield* harness.stop({ sessionId: session.id });
+          });
+          yield* verifyPlay;
+          git("worktree", "remove", worktreePath);
+          yield* fs.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
+          yield* verifyPlay;
+        }).pipe(
+          Effect.provide(
+            layerThreadWorktreeRestore.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  layerRealGit,
+                  layerNoTaskFolders,
+                  ServerSettings.layerTest({ worktreesDirectory: root + "/.." }),
+                  Layer.mock(ProjectService.ProjectService)({
+                    getById: () => Effect.succeedSome({ workspaceRoot: root } as Project),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      { thread: () => thread },
+    );
+  });
+
   it.effect("refuses a new checkout only while 100 checkouts are using the harness", () =>
     Effect.gen(function* () {
       const runner = yield* ProcessRunner.make().pipe(Effect.provide(NodeServices.layer));
@@ -429,11 +530,13 @@ describe("HarnessService", () => {
               harness.packet({ ...input, worktreePath }).pipe(Effect.forkScoped),
             );
             yield* Deferred.await(full);
+            expect(new Set(yield* harness.activeCheckouts)).toEqual(new Set(checkouts));
             expect(new Set(slots.values())).toEqual(new Set(Arr.makeBy(100, String)));
 
             const start = harness.start({ ...input, by: "person" });
             expect(failureOf(yield* Effect.exit(start))?.reason).toBe("slots-exhausted");
             yield* Fiber.interrupt(packets[0]);
+            expect(yield* harness.activeCheckouts).not.toContain(checkouts[0]);
             expect(String((yield* start).slot)).toBe(slots.get(checkouts[0]));
           }),
         {
@@ -487,6 +590,7 @@ describe("HarnessService", () => {
           const a = yield* start(first);
           const b = yield* start(second);
           expect([a.slot, b.slot]).toEqual([0, 1]);
+          expect(yield* harness.activeCheckouts).toEqual([first, second]);
           const [runA] = yield* calls(first);
           const [runB] = yield* calls(second);
           expect(runA!.cwd).toBe(first);
@@ -503,12 +607,19 @@ describe("HarnessService", () => {
           yield* harness.stop({ sessionId: a.id });
           yield* harness.packet({ projectId, worktreePath: second, projectCommands: "permitted" });
           expect((yield* calls(second)).at(-1)!.env.T3CODE_SLOT).toBe(String(b.slot));
+          expect(yield* harness.activeCheckouts).toEqual([second]);
           const c = yield* start(root);
           expect(c.slot).toBe(a.slot);
-          yield* harness.releaseCheckout(first);
-          yield* harness.releaseCheckout(second);
-          expect((yield* harness.snapshot).sessions.map((session) => session.id)).toEqual([c.id]);
           const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const recording = path.join(yield* sessionFolder(a), "recording.mkv");
+          yield* fileSystem.writeFileString(recording, "raw video");
+          const remove = yield* CheckoutRemovalHooks.beforeRemoveFrom;
+          yield* remove(first);
+          expect(yield* fileSystem.exists(recording)).toBe(false);
+          expect(yield* fileSystem.exists(runB!.env.T3CODE_OUTPUT_PATH!)).toBe(true);
+          yield* remove(second);
+          expect((yield* harness.snapshot).sessions.map((session) => session.id)).toEqual([c.id]);
           expect(yield* fileSystem.exists(runA!.env.T3CODE_OUTPUT_PATH!)).toBe(false);
           expect((yield* start(first)).slot).toBe(b.slot);
         }),
@@ -646,22 +757,9 @@ describe("HarnessService", () => {
             const fileSystem = yield* FileSystem.FileSystem;
             const path = yield* Path.Path;
             yield* approve("harness/gw");
-            const git = (...args: ReadonlyArray<string>) =>
-              NodeChildProcess.execFileSync("git", ["-C", root, ...args], {
-                encoding: "utf8",
-              }).trim();
+            const git = gitIn(root);
             git("init", "-q");
-            git(
-              "-c",
-              "user.name=t",
-              "-c",
-              "user.email=t@t",
-              "commit",
-              "-q",
-              "--allow-empty",
-              "-m",
-              "c",
-            );
+            git("commit", "-q", "--allow-empty", "-m", "c");
             const input = {
               projectId,
               worktreePath: root,

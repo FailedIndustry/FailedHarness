@@ -39,6 +39,12 @@ Closing the view ends the session, then T3 Code assembles and stores its packet 
 
 On a pull request's **Packet** tab, **Play this** opens the claim from the commit recorded in the packet, even if the pull request has moved on. T3 Code reuses a checkout of that commit when available. Otherwise it checks out the recorded commit separately so the pull request branch stays where it is. Mark a moment during the session to include new evidence when you stop.
 
+## Free up space after playing
+
+Idle checkouts use no harness slots. To reclaim disk space too, open **Settings → Worktrees → Cleanup**. For a project, choose **Custom** under **Automatic worktree cleanup** and set the number of days after settlement. Choose **0** for the next cleanup. An active session or harness command keeps its checkout until a later cleanup.
+
+With the default [file protection](./project-settings.md#storage-cleanup), cleanup keeps worktrees with uncommitted changes. Removing a worktree discards ignored files such as builds and saved worlds, along with raw session recordings. The branch, thread history and stored review packets remain. If the project folder declares the harness, **Play this branch** on the thread restores the checkout from its branch. The first build may take longer.
+
 ## Run a playtest
 
 **Run playtest** asks the thread's agent to start a hidden, recorded session, play the change's claims, mark what it sees and stop the session, which stores the packet.

@@ -50,11 +50,17 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import {
+  isLeftoverWorktreeFolder,
+  ThreadWorktreeRestore,
+} from "../workspace/restoreMissingWorktree.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as CheckoutRemovalHooks from "../workspace/CheckoutRemovalHooks.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import type { ProjectCommands, ProjectCommandsNow } from "../workspace/TaskFolders.ts";
@@ -106,6 +112,7 @@ export class HarnessService extends Context.Service<
       input: HarnessDescribeInput,
     ) => Effect.Effect<HarnessDescription, HarnessError>;
     readonly snapshot: Effect.Effect<HarnessSnapshot>;
+    readonly activeCheckouts: Effect.Effect<ReadonlyArray<string>>;
     /** The snapshot now, then again after every change. */
     readonly changes: Stream.Stream<HarnessSnapshot>;
     readonly start: (input: {
@@ -120,7 +127,7 @@ export class HarnessService extends Context.Service<
       readonly record?: boolean | undefined;
       readonly projectCommands: ProjectCommandsNow;
       /** Answers at once with a starting session; the snapshot carries it from there. */
-    }) => Effect.Effect<HarnessSession, HarnessError>;
+    }) => Effect.Effect<HarnessSession, HarnessError, ThreadWorktreeRestore>;
     readonly stop: (input: {
       readonly sessionId: HarnessSessionId;
     }) => Effect.Effect<HarnessSession, HarnessError>;
@@ -292,6 +299,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const threads = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const processes = yield* ProcessRunner.ProcessRunner;
@@ -412,39 +420,44 @@ const make = Effect.gen(function* () {
 
   // Each concurrent use holds its own reservation. Overlapping verbs on one checkout
   // share the port, even if the session ends before the last verb finishes.
+  // Cleanup makes its final check under the same lease. Only hold it to register the
+  // reservation so other verbs and the thread can still use the checkout during play.
   const reserveSlot = ({ projectId, checkout }: CheckoutContext) =>
-    Effect.acquireRelease(
-      Effect.suspend(() => {
-        const used = new Set<number>();
-        let slot = 0;
-        for (const active of reservations) {
-          if (active.projectId !== projectId) continue;
-          if (active.checkout === checkout) {
-            slot = active.slot;
-            break;
+    withWorkspaceLease(
+      checkout,
+      Effect.acquireRelease(
+        Effect.suspend(() => {
+          const used = new Set<number>();
+          let slot = 0;
+          for (const active of reservations) {
+            if (active.projectId !== projectId) continue;
+            if (active.checkout === checkout) {
+              slot = active.slot;
+              break;
+            }
+            used.add(active.slot);
           }
-          used.add(active.slot);
-        }
-        while (used.has(slot)) slot += 1;
-        if (slot >= HARNESS_SLOT_COUNT) {
-          return Effect.fail(
-            new HarnessError({
-              reason: "slots-exhausted",
-              detail: `All ${HARNESS_SLOT_COUNT} harness slots for this project are in use. Stop a session or wait for a harness command to finish.`,
-            }),
-          );
-        }
-        const reservation = { projectId, checkout, slot };
-        reservations.add(reservation);
-        return Effect.succeed(reservation);
-      }),
-      (reservation) => Effect.sync(() => reservations.delete(reservation)),
+          while (used.has(slot)) slot += 1;
+          if (slot >= HARNESS_SLOT_COUNT) {
+            return Effect.fail(
+              new HarnessError({
+                reason: "slots-exhausted",
+                detail: `All ${HARNESS_SLOT_COUNT} harness slots for this project are in use. Stop a session or wait for a harness command to finish.`,
+              }),
+            );
+          }
+          const reservation = { projectId, checkout, slot };
+          reservations.add(reservation);
+          return Effect.succeed(reservation);
+        }),
+        (reservation) => Effect.sync(() => reservations.delete(reservation)),
+      ),
     ).pipe(Effect.map(({ slot }) => slot));
 
   // Startup can fail before the background task exists. On success the task owns
   // startup's resources until it exits, even after the caller disconnects.
-  const publishAndRun = <A>(
-    start: Effect.Effect<{ result: A; run: Effect.Effect<void> }, HarnessError, Scope.Scope>,
+  const publishAndRun = <A, R>(
+    start: Effect.Effect<{ result: A; run: Effect.Effect<void> }, HarnessError, Scope.Scope | R>,
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -897,6 +910,37 @@ const make = Effect.gen(function* () {
     context: CheckoutContext,
   ) {
     const slot = yield* reserveSlot(context);
+    if (
+      input.threadId !== undefined &&
+      input.worktreePath !== undefined &&
+      (!(yield* fileSystem
+        .exists(context.checkout)
+        .pipe(Effect.mapError(() => unavailable("Could not check the branch's worktree.")))) ||
+        (yield* isLeftoverWorktreeFolder(fileSystem, path, context.checkout)))
+    ) {
+      const thread = yield* threads
+        .getThreadShell(input.threadId)
+        .pipe(Effect.mapError(() => unavailable("Could not read the thread's worktree.")));
+      if (
+        thread === null ||
+        thread.projectId !== context.projectId ||
+        thread.worktreePath !== context.checkout ||
+        thread.branch === null
+      ) {
+        return yield* unavailable("The thread no longer has this worktree.");
+      }
+      const worktrees = yield* ThreadWorktreeRestore;
+      yield* worktrees
+        .restore(thread, "fail")
+        .pipe(Effect.mapError((error) => unavailable(error.message)));
+      if (
+        !(yield* fileSystem
+          .exists(path.join(context.checkout, ".git"))
+          .pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return yield* unavailable("Could not restore the thread's worktree.");
+      }
+    }
     const id = HarnessSessionId.make(yield* random.uuidV4());
     const net = input.net ?? (input.by === "person" ? "direct" : "isolated");
     const record = input.record ?? net === "isolated";
@@ -1287,6 +1331,9 @@ const make = Effect.gen(function* () {
   return HarnessService.of({
     describe,
     snapshot: Effect.sync(currentSnapshot),
+    activeCheckouts: Effect.sync(() => [
+      ...new Set(Array.from(reservations, (entry) => entry.checkout)),
+    ]),
     changes: SubscriptionRef.changes(snapshotRef),
     start,
     stop,
@@ -1317,6 +1364,7 @@ export const layerLive = layer.pipe(
       LayoutCommandApprovals.layer,
       ManagedPolicy.layer,
       ProjectStore.layer,
+      ProjectionStore.layer,
       ProcessRunner.layer,
       HarnessScreen.layer.pipe(Layer.provide(ProcessRunner.layer)),
     ),
