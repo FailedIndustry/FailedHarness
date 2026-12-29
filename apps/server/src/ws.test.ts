@@ -49,6 +49,7 @@ import {
   type ServerConfigSubscriptionEvent,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { ClientLink } from "./clientLink.ts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -712,7 +713,7 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
     assert.lengthOf(first!, live.length);
     first!.forEach((item, index) => {
       assert.strictEqual(item, second![index]);
-      assert.strictEqual(item.kind === "event" && item.event, live[index]!.event);
+      assert.strictEqual(item.kind === "event" && item.event.payload, live[index]!.event.payload);
     });
     assert.strictEqual(deduped![0], first![0]);
     const reply = deduped![1];
@@ -726,6 +727,60 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
       live.length,
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect.each([
+  { slow: true, acceptDeferredDetails: true, previews: true },
+  { slow: false, acceptDeferredDetails: true, previews: false },
+  { slow: true, acceptDeferredDetails: false, previews: false },
+])(
+  "cuts reasoning to previews only for a client that asked, on a slow link (%j)",
+  ({ slow, acceptDeferredDetails, previews }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:previews");
+      const at = DateTime.makeUnsafe("2026-10-31T00:00:00.000Z");
+      const stored = [1, 2].map((sequence) => ({
+        sequence,
+        commandId: null,
+        event: {
+          id: EventId.make(`event:previews:${sequence}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at,
+          payload: {
+            id: TurnItemId.make(`item:previews:${sequence}`),
+            type: "reasoning",
+            text: "thinking ".repeat(100),
+          },
+        },
+      })) as unknown as ReadonlyArray<OrchestrationV2StoredEvent>;
+      const batches = yield* subscribeOrchestrationV2Thread({
+        threadId,
+        afterSequence: 0,
+        acceptDeferredDetails,
+      }).pipe(
+        Effect.flatMap((stream) => Stream.runCollect(Stream.chunks(stream))),
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          ensureLegacyTranscript: () => Effect.void,
+          streamStoredEventsFrom: () => Stream.fromIterable(stored),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Effect.provideService(ClientLink, {
+          clear: () => Effect.succeed(true),
+          departure: () => Effect.void,
+          constrained: Effect.succeed(slow),
+        }),
+      );
+      // Updates that arrived together still leave as one message.
+      assert.lengthOf(batches, 1);
+      for (const item of batches[0]!) {
+        assert.strictEqual(
+          item.kind === "event" &&
+            item.event.type === "turn-item.updated" &&
+            item.event.payload.detailOmitted === true,
+          previews,
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
 it.effect("shell snapshots omit idle children and older settled threads only on request", () =>

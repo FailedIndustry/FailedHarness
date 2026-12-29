@@ -1799,6 +1799,8 @@ const OrchestrationV2TurnItemBaseFields = {
       lastOrdinal: NonNegativeInt,
     }),
   ),
+  /** Wire-only: the input or text is a preview; fetch the rest with getTurnItem. */
+  detailOmitted: Schema.optionalKey(Schema.Literal(true)),
   toolNonExecutionKind: Schema.optional(Schema.String),
   toolSurface: Schema.optional(ToolActivitySurface),
   toolIcon: Schema.optional(ToolActivityIcon),
@@ -4364,6 +4366,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores texts sent as what they gained, see `textBaseSequence`. */
   acceptTextAppends: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  /** The client fetches what `detailOmitted` marks; the server uses it only on a slow link. */
+  acceptDeferredDetails: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

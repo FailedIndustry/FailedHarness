@@ -27,11 +27,13 @@ import * as Schema from "effect/Schema";
 
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  deferItemDetails,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
   projectStoredEventForWire,
+  threadStreamEventItem,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -421,6 +423,60 @@ describe("orchestration V2 wire projection", () => {
       },
     };
     expect(projectStoredEventForWire(detached)).toBe(detached);
+  });
+});
+
+describe("deferred details", () => {
+  const long = `first line ${"word ".repeat(400)}`;
+  const { toolName: _toolName, input: _input, ...common } = base;
+  const deferred = (payload: OrchestrationV2TurnItem) => {
+    const item = threadStreamEventItem({
+      sequence: 7,
+      commandId: null,
+      event: {
+        id: EventId.make(`event:${payload.id}:a-very-long-stored-id`),
+        type: "turn-item.updated",
+        threadId: base.threadId,
+        occurredAt: base.updatedAt,
+        payload,
+      },
+    });
+    const result = deferItemDetails(item);
+    if (result.kind !== "event" || result.event.type !== "turn-item.updated") throw new Error();
+    return { item, result, payload: result.event.payload };
+  };
+
+  it("names a streamed event by its sequence", () => {
+    expect(deferred(base).item.event.id).toBe("7");
+  });
+
+  it.each<{ name: string; item: OrchestrationV2TurnItem; preview: object }>([
+    {
+      name: "reasoning",
+      item: { ...common, type: "reasoning", text: long, streaming: false },
+      preview: { text: `${long.slice(0, 240)}…` },
+    },
+    {
+      name: "a wrapped command, which still unwraps",
+      item: { ...common, type: "command_execution", input: `bash -lc "${long}"` },
+      preview: { input: `bash -lc "${long.slice(0, 230)}…"` },
+    },
+    {
+      name: "the long parts of a tool's input",
+      item: { ...base, input: { path: "a.ts", edits: [{ from: long, to: "short" }] } },
+      preview: {
+        input: { path: "a.ts", edits: [{ from: `${long.slice(0, 240)}…`, to: "short" }] },
+      },
+    },
+  ])("cuts $name to a preview and says so", ({ item, preview }) => {
+    expect(deferred(item).payload).toEqual({ ...item, ...preview, detailOmitted: true });
+    // The full item is what an opened row fetches.
+    expect(projectTurnItemForDetail(item)).toEqual(item);
+  });
+
+  it("leaves items alone when nothing in them is long", () => {
+    const { item, result } = deferred(base);
+    expect(result).toBe(item);
   });
 });
 

@@ -35,7 +35,8 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useEffect, useMemo, useState } from "react";
 
 import { appAtomRegistry } from "./atom-registry";
@@ -490,22 +491,31 @@ export function useCheckpointDiff(target: CheckpointDiffTarget) {
   return targets.fullThread === null ? turn : fullThread;
 }
 
-export function useTurnItemDetail(
-  target: {
-    readonly environmentId: EnvironmentId;
-    readonly row: OrchestrationV2ProjectedTurnItem;
-  } | null,
-) {
-  return useEnvironmentQuery(
-    target === null
-      ? null
-      : orchestrationEnvironment.turnItem({
-          environmentId: target.environmentId,
-          input: {
-            threadId: target.row.sourceThreadId,
-            itemId: target.row.sourceItemId,
-            revision: turnItemDetailRevision(target.row.item),
-          },
-        }),
-  );
+interface TurnItemDetailTarget {
+  readonly environmentId: EnvironmentId;
+  readonly row: OrchestrationV2ProjectedTurnItem;
 }
+
+const turnItemDetailAtom = ({ environmentId, row }: TurnItemDetailTarget) =>
+  orchestrationEnvironment.turnItem({
+    environmentId,
+    input: {
+      threadId: row.sourceThreadId,
+      itemId: row.sourceItemId,
+      revision: turnItemDetailRevision(row.item),
+    },
+  });
+
+export function useTurnItemDetail(target: TurnItemDetailTarget | null) {
+  return useEnvironmentQuery(target === null ? null : turnItemDetailAtom(target));
+}
+
+/** Resolves to null when the item cannot be loaded now. */
+export const loadTurnItemDetail = (target: TurnItemDetailTarget) =>
+  Effect.runPromise(
+    AtomRegistry.getResult(appAtomRegistry, turnItemDetailAtom(target)).pipe(
+      Effect.map(({ item }) => item),
+      Effect.timeout("10 seconds"),
+      Effect.orElseSucceed(() => null),
+    ),
+  );

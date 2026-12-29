@@ -9,6 +9,7 @@ import {
   BearerConnectionTarget,
   type PreparedConnection,
 } from "@t3tools/client-runtime/connection";
+import { compactWireSerialization } from "@t3tools/client-runtime/compact-wire";
 import * as RpcSession from "@t3tools/client-runtime/rpc-session";
 import {
   EnvironmentId,
@@ -56,6 +57,7 @@ const PROFILES = {
 } satisfies Record<string, LinkProfile>;
 type ProfileName = keyof typeof PROFILES;
 type Compression = "on" | "off";
+type Format = "json" | "compact";
 
 const IN_NAMESPACE = "T3_LINK_METRICS_NAMESPACE";
 const REPLAY_AGENT = new URL("../../../apps/server/scripts/dev-replay-agent.ts", import.meta.url);
@@ -537,12 +539,16 @@ const command = Command.make(
       ),
       Flag.withDefault("on" as Compression),
     ),
+    format: Flag.Literals("format", ["json", "compact"]).pipe(
+      Flag.withDescription("Compact is what the mobile app asks for; web and desktop use JSON."),
+      Flag.withDefault("json" as Format),
+    ),
     seconds: Flag.Int("seconds").pipe(
       Flag.withDescription("Length of the idle and working windows."),
       Flag.withDefault(60),
     ),
   },
-  Effect.fn("linkMetrics.run")(function* ({ profile, seconds, answer, compression }) {
+  Effect.fn("linkMetrics.run")(function* ({ profile, seconds, answer, compression, format }) {
     const path = yield* Path.Path;
     const checkout = path.resolve(import.meta.dirname, "../../..");
     if ((yield* HostProcess.Platform) !== "linux") {
@@ -565,6 +571,8 @@ const command = Command.make(
             answer,
             "--compression",
             compression,
+            "--format",
+            format,
           ],
           {
             env: { [IN_NAMESPACE]: "true" },
@@ -585,11 +593,14 @@ const command = Command.make(
       environmentThemes: true,
       usageLimitSources: true,
       usageLimitsCommand: true,
+      ...(format === "compact"
+        ? { compactWire: compactWireSerialization, deferDetails: true }
+        : {}),
     }).pipe(Layer.provide(layerWebSocket(compression)));
     const report = yield* measure(checkout, profile, seconds, answer).pipe(
       Effect.provide(layerSession),
     );
-    yield* Console.log(encodeJson({ compression, ...report }));
+    yield* Console.log(encodeJson({ compression, format, ...report }));
   }, Effect.scoped),
 ).pipe(
   Command.withDescription(
