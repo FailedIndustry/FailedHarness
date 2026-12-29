@@ -56,6 +56,8 @@ and a reconnect, and how stale the client gets.
 - Run `--answer long` too. The default short messages repeat so much that compression hides what a
   real answer costs.
 - Run `--compression off` for a client behind a proxy that drops WebSocket compression.
+- Run `--format compact` for what the mobile app gets. Its synthetic stream is mostly text, so it
+  understates the format: real threads are mostly ids and repeated fields.
 - Packet counts repeat well. Blackout recovery does not: it depends on where TCP's retransmission
   backoff stood when the link returned.
 - Fewer packets with worse staleness is not a win. Read both.

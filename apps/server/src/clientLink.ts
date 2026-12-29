@@ -22,11 +22,16 @@ export interface ClientLinkService {
    * superseded states until then; a state handed to the socket can no longer be replaced.
    */
   readonly departure: (cargo: Cargo) => Effect.Effect<void>;
+  readonly constrained: Effect.Effect<boolean>;
 }
 
 /** The connection a WebSocket subscription streams to. Streams without one never wait. */
 export const ClientLink = Context.Reference<ClientLinkService>("t3/clientLink/ClientLink", {
-  defaultValue: () => ({ clear: () => Effect.succeed(true), departure: () => Effect.void }),
+  defaultValue: () => ({
+    clear: () => Effect.succeed(true),
+    departure: () => Effect.void,
+    constrained: Effect.succeed(false),
+  }),
 });
 
 /**
@@ -61,6 +66,7 @@ export const makeClientLink = Effect.gen(function* () {
   };
 
   const service: ClientLinkService = {
+    constrained: Effect.sync(() => isConstrained(clock.currentTimeMillisUnsafe())),
     clear: (cargo) =>
       Effect.sync(() => {
         const now = clock.currentTimeMillisUnsafe();

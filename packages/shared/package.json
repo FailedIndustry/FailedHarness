@@ -35,6 +35,10 @@
       "types": "./src/roundTrips.ts",
       "import": "./src/roundTrips.ts"
     },
+    "./compactWire": {
+      "types": "./src/compactWire.ts",
+      "import": "./src/compactWire.ts"
+    },
     "./socketWriteBatching": {
       "types": "./src/socketWriteBatching.ts",
       "import": "./src/socketWriteBatching.ts"

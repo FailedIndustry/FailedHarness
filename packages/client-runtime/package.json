@@ -175,6 +175,10 @@
       "types": "./src/errors/index.ts",
       "default": "./src/errors/index.ts"
     },
+    "./compact-wire": {
+      "types": "./src/rpc/compactWire.ts",
+      "default": "./src/rpc/compactWire.ts"
+    },
     "./rpc-session": {
       "types": "./src/rpc/session.ts",
       "default": "./src/rpc/session.ts"
@@ -719,6 +723,7 @@
     "@t3tools/source-control-definitions": "workspace:*",
     "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
+    "fflate": "0.8.3",
     "gt-i18n": "1.0.40",
     "jszip": "3.10.1",
     "three": "0.180.0",

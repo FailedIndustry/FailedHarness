@@ -43,10 +43,11 @@ active connections stay manageable without extending the credential's lifetime.
 
 A small message costs its packet, not its contents, so sending fewer packets matters more than
 shorter ones. That holds only while compression can still see the previous copy: its window is
-32 KB, and a longer text sent again costs all of it again. Do not assume compression:
-T3 Connect sockets negotiate it, but temporary Cloudflare tunnels were seen dropping the offer, and
-then every repeated byte is paid for. The `compressed` field of the
-[connection log](../operations/04_observability.md) says what a real client got. `vp run report:link` counts both; see
+32 KB, and a longer text sent again costs all of it again. Do not assume compression: T3 Connect
+sockets negotiate it, but temporary Cloudflare tunnels were seen dropping the offer, and then every
+repeated byte is paid for. The `compressed` field of the
+[connection log](../operations/04_observability.md) says what a real client got.
+`vp run report:link` counts packets and bytes; see
 [performance checks](16_performance-regressions.md#link-metrics).
 
 - **The link is judged from work already on it.** Each end times the acknowledgements and answers
@@ -68,6 +69,16 @@ then every repeated byte is paid for. The `compressed` field of the
   The server shortens them after coalescing, against what that subscription last delivered, and the
   RPC session restores them before anything reads the event or advances a cursor. A message and its
   timeline item share one base, because coalescing can deliver either of them first.
+- **The mobile app asks for a [compact format](../../packages/shared/src/compactWire.ts).** Real
+  threads send mostly ids and unchanged fields, not text. Both ends remember recent strings, layouts
+  and records, so a message carries references and changed fields. It is schema-agnostic: contracts
+  change as before, and only a change to the format itself needs a new `COMPACT_WIRE_VERSION`.
+  Encode at the socket and nowhere earlier. The RPC server can serialize a message, hold it back and
+  send a later one first, and a format with memory breaks when that happens. Clients still send JSON,
+  and an old server simply answers in JSON.
+- **On a constrained link the mobile app gets long tool inputs and reasoning as previews**, marked
+  `detailOmitted`, and loads the rest when a row is opened or copied. Code that needs the whole
+  input must fetch the item, not read the projection.
 - **A reconnect names the config sections it holds** and receives only those that changed. The RPC
   session puts the snapshot back together, so nothing above it sees a partial config.
 

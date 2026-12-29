@@ -1,15 +1,16 @@
-import type {
-  CheckpointId,
-  MessageId,
-  NodeId,
-  OrchestrationV2Checkpoint,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2ContextHandoff,
-  OrchestrationV2StoredEvent,
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-  OrchestrationV2TurnItem,
+import {
+  EventId,
+  type CheckpointId,
+  type MessageId,
+  type NodeId,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import {
   dedupeSubagentBodies,
@@ -357,13 +358,79 @@ type ThreadStreamEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kin
 
 const threadStreamEvents = new WeakMap<OrchestrationV2StoredEvent, ThreadStreamEvent>();
 
-/** For an event already projected for the wire; subscribers share the item and its cached size. */
+/**
+ * For an event already projected for the wire; subscribers share the item and its cached size.
+ * Clients tell events apart by sequence. The stored id repeats it in hundreds of random characters,
+ * which no compression removes.
+ */
 export function threadStreamEventItem(stored: OrchestrationV2StoredEvent): ThreadStreamEvent {
   const cached = threadStreamEvents.get(stored);
   if (cached !== undefined) return cached;
-  const item = { kind: "event" as const, sequence: stored.sequence, event: stored.event };
+  const item = {
+    kind: "event" as const,
+    sequence: stored.sequence,
+    event: { ...stored.event, id: EventId.make(String(stored.sequence)) },
+  };
   threadStreamEvents.set(stored, item);
   return item;
+}
+
+const DETAIL_PREVIEW_CHARS = 240;
+
+function previewText(text: string): string {
+  if (text.length <= DETAIL_PREVIEW_CHARS * 2) return text;
+  const last = text.charCodeAt(DETAIL_PREVIEW_CHARS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? DETAIL_PREVIEW_CHARS - 1 : DETAIL_PREVIEW_CHARS;
+  return `${text.slice(0, end)}…`;
+}
+
+/** Clients unwrap `sh -lc "…"` for display, which needs its closing quote. */
+function previewCommand(command: string): string {
+  const preview = previewText(command);
+  const quote = /["']\s*$/u.exec(command)?.[0].trim();
+  return preview === command || quote === undefined ? preview : `${preview}${quote}`;
+}
+
+function previewValue(value: unknown): unknown {
+  if (typeof value === "string") return previewText(value);
+  if (Array.isArray(value)) {
+    const items = value.map(previewValue);
+    return items.every((item, index) => item === value[index]) ? value : items;
+  }
+  if (typeof value !== "object" || value === null) return value;
+  const entries = Object.entries(value);
+  const previews = entries.map(([key, item]) => [key, previewValue(item)] as const);
+  return previews.every(([, item], index) => item === entries[index]![1])
+    ? value
+    : Object.fromEntries(previews);
+}
+
+function previewItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "reasoning": {
+      const text = previewText(item.text);
+      return text === item.text ? item : { ...item, text, detailOmitted: true };
+    }
+    case "command_execution": {
+      const input = previewCommand(item.input);
+      return input === item.input ? item : { ...item, input, detailOmitted: true };
+    }
+    case "dynamic_tool": {
+      const input = previewValue(item.input);
+      return input === item.input ? item : { ...item, input, detailOmitted: true };
+    }
+    default:
+      return item;
+  }
+}
+
+/** Cuts long tool inputs and reasoning to what a collapsed row shows. */
+export function deferItemDetails(
+  item: OrchestrationV2ThreadStreamItem,
+): OrchestrationV2ThreadStreamItem {
+  if (item.kind !== "event" || item.event.type !== "turn-item.updated") return item;
+  const payload = previewItem(item.event.payload);
+  return payload === item.event.payload ? item : { ...item, event: { ...item.event, payload } };
 }
 
 const LIVE_DEDUPE_MEMORY = 32;

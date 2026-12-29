@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeZlib from "node:zlib";
+
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -9,6 +12,7 @@ import {
   WS_METHODS,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
+import { makeCompactEncoder } from "@t3tools/shared/compactWire";
 import { splitSocketFrame } from "@t3tools/shared/socketFrameParts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -34,6 +38,7 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { compactWireSerialization } from "./compactWire.ts";
 import * as RpcSession from "./session.ts";
 import { toServerClock } from "../clock.ts";
 import { makeEnvironmentServerConfigState } from "../state/server.ts";
@@ -93,7 +98,7 @@ class TestWebSocket {
     this.emit("open", { type: "open" });
   }
 
-  serverMessage(data: string) {
+  serverMessage(data: string | Uint8Array) {
     this.emit("message", { data, type: "message" });
   }
 
@@ -371,6 +376,45 @@ describe("RpcSessionFactory", () => {
       yield* Fiber.join(readyFiber);
 
       expect(yield* session.initialConfig).toEqual(config);
+    }),
+  );
+
+  it.effect("reads compact and JSON messages on one socket, and drops one it cannot follow", () =>
+    Effect.gen(function* () {
+      const { factory, sockets } = yield* makeFactory({ compactWire: compactWireSerialization });
+      const session = yield* factory.connect(PREPARED);
+      const readyFiber = yield* Effect.forkChild(session.ready);
+      const socket = yield* awaitSocket(sockets);
+      expect(new URL(socket.url).searchParams.get("compactWire")).toBe("1");
+      socket.open();
+      const request = yield* awaitRequest(socket);
+      const encode = makeCompactEncoder();
+      const chunk = (event: unknown) => ({ _tag: "Chunk", requestId: request.id, values: [event] });
+      const snapshot = { version: 1, type: "snapshot", config: ENCODED_SERVER_CONFIG };
+      const compressed = NodeZlib.deflateRawSync(encode(chunk(snapshot)), {
+        finishFlush: NodeZlib.constants.Z_SYNC_FLUSH,
+      });
+      socket.serverMessage(compressed.subarray(0, 100));
+      socket.serverMessage(compressed.subarray(100));
+      yield* Fiber.join(readyFiber);
+      expect(yield* session.initialConfig).toEqual(SERVER_CONFIG);
+
+      const probe = yield* Effect.forkChild(session.probe);
+      const probeRequest = yield* awaitRequest(socket, 1);
+      socket.serverMessage(
+        encodeJson({
+          _tag: "Exit",
+          requestId: probeRequest.id,
+          exit: { _tag: "Success", value: {} },
+        }),
+      );
+      yield* Fiber.join(probe);
+
+      // An unfinished compressed block, then bytes no compressor writes.
+      socket.serverMessage(new Uint8Array([7, 255, 255, 255, 255, 255]));
+      expect(yield* Effect.flip(session.closed)).toMatchObject({
+        _tag: "ConnectionTransientError",
+      });
     }),
   );
 

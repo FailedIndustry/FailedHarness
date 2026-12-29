@@ -3,6 +3,7 @@ import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/con
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -118,6 +119,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
+import type * as Socket from "effect/socket/Socket";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -178,8 +180,9 @@ import {
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import {
   makeLiveBodyDeduper,
-  projectDomainEventForWire,
+  projectStoredEventForWire,
   projectThreadProjectionForWire,
+  deferItemDetails,
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import {
@@ -218,6 +221,7 @@ import {
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { ClientLink, makeClientLink } from "./clientLink.ts";
 import { omitHeldConfigSections } from "./serverConfigSections.ts";
+import { writeCompactFrames } from "./compactWireSocket.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -312,6 +316,7 @@ import {
   SOCKET_FRAME_PARTS_QUERY_PARAM,
   splitLargeSocketFrames,
 } from "@t3tools/shared/socketFrameParts";
+import { COMPACT_WIRE_QUERY_PARAM, COMPACT_WIRE_VERSION } from "@t3tools/shared/compactWire";
 import { batchSocketWrites } from "@t3tools/shared/socketWriteBatching";
 import { isTelemetryIdHash } from "@t3tools/shared/telemetryId";
 import {
@@ -954,13 +959,24 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptDedupedBodies?: boolean;
     readonly acceptTextAppends?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly acceptDeferredDetails?: boolean;
   }) {
+    const link = yield* ClientLink;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
     const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) =>
       Stream.suspend(() => {
-        const records = dedupeBodies ? Stream.map(stream, makeLiveBodyDeduper()) : stream;
+        // Asked as items leave, because a link can change while a thread is open. Whole arrays,
+        // because items mapped one by one would each become a message.
+        const items = input.acceptDeferredDetails
+          ? Stream.mapArrayEffect(stream, (batch) =>
+              Effect.map(link.constrained, (slow) =>
+                slow ? Arr.map(batch, deferItemDetails) : batch,
+              ),
+            )
+          : stream;
+        const records = dedupeBodies ? Stream.map(items, makeLiveBodyDeduper()) : items;
         return input.acceptTextAppends ? Stream.map(records, makeTextAppends("encode")) : records;
       });
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -1009,11 +1025,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           skipUnknownEventTypes: true,
         })
         .pipe(
-          Stream.map((stored) => ({
-            kind: "event" as const,
-            sequence: stored.sequence,
-            event: projectDomainEventForWire(stored.event),
-          })),
+          Stream.map((stored) => threadStreamEventItem(projectStoredEventForWire(stored))),
           Stream.runCollect,
           Effect.map((items) => Array.from(items)),
           Effect.mapError(
@@ -3976,6 +3988,8 @@ export const layer = Layer.unwrap(
         yield* analytics.recordOwners(readClientOwners(request), "client");
         const reportProfiles = yield* serverBrowser.profileReporter;
         const link = yield* makeClientLink;
+        const compactWire =
+          url.value.searchParams.get(COMPACT_WIRE_QUERY_PARAM) === COMPACT_WIRE_VERSION;
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -4079,6 +4093,7 @@ export const layer = Layer.unwrap(
           device: session.proofKeyThumbprint ?? session.sessionId,
           client: { ...clientAnalyticsProps, sessionId: session.sessionId },
           compressed:
+            compactWire ||
             incoming.headers["sec-websocket-extensions"]?.includes("permessage-deflate") === true,
           traffic: () => ({
             down: incoming.socket.bytesWritten,
@@ -4087,6 +4102,10 @@ export const layer = Layer.unwrap(
           roundTrips: link.roundTrips,
         });
         const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
+        const framed = (socket: Socket.Socket) => {
+          if (compactWire) return writeCompactFrames(followed(socket));
+          return splitFrames ? splitLargeSocketFrames(followed(socket)) : followed(socket);
+        };
         const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
           Effect.provideService(
             HttpServerRequest.HttpServerRequest,
@@ -4095,12 +4114,7 @@ export const layer = Layer.unwrap(
             Object.create(request, {
               upgrade: {
                 value: Effect.map(request.upgrade, (socket) =>
-                  batchSocketWrites(
-                    withSocketHeartbeat(
-                      splitFrames ? splitLargeSocketFrames(followed(socket)) : followed(socket),
-                    ),
-                    link.gather,
-                  ),
+                  batchSocketWrites(withSocketHeartbeat(framed(socket)), link.gather),
                 ),
               },
             }),

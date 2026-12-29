@@ -118,6 +118,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptCompactIds: true,
   acceptDedupedBodies: true,
   acceptTextAppends: true,
+  acceptDeferredDetails: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
 const CLIENT_SHELL_SUBSCRIPTION = {

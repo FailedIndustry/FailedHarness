@@ -83,9 +83,10 @@ import {
   isJsonToolText,
   toolCallLines,
   turnItemOutputImages,
+  turnItemOmitsOutput,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
-import { useTurnItemDetail } from "../../state/queries";
+import { loadTurnItemDetail, useTurnItemDetail } from "../../state/queries";
 import {
   resolveThreadWorkGroupInitialScroll,
   type ThreadWorkGroupScrollPosition,
@@ -914,7 +915,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     useCommandOutputStreaming(props.environmentId) &&
     row.projectedItem.item.type === "command_execution";
   const fetchedDetail = useTurnItemDetail(
-    expanded && row.fetchesDetail && !streamsOutput
+    expanded &&
+      row.fetchesDetail &&
+      (!streamsOutput || row.projectedItem.item.detailOmitted === true)
       ? { environmentId: props.environmentId, row: row.projectedItem }
       : null,
   );
@@ -1038,10 +1041,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const opensMcpSignIn = mcpSignInTarget !== null && !mcpSignedIn;
   // A sign-in notice opens its sheet instead; a nested button would be out of VoiceOver's reach.
   const canExpand = row.canExpand && notifiedSubagentThreadId === undefined && !opensMcpSignIn;
-  const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   const fetchedItem = fetchedDetail.data?.item ?? null;
+  const omitsOutput = turnItemOmitsOutput(row.projectedItem.item);
   const isRead = toolGroupAction(row.workEntry) === "read";
   const shownItem = fetchedItem ?? row.projectedItem.item;
+  const reasoning = shownItem.type === "reasoning" ? shownItem : null;
   const call =
     expanded && !isRead && shownItem.type === "command_execution"
       ? toolCallLines({ command: shownItem.input })
@@ -1071,13 +1075,17 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         ? turnItemOutputText(shownItem)
         : fetchedItem
           ? (turnItemOutputText(fetchedItem) ??
-            (outputImages.length > 0 || viewedImagePath ? null : gt("No output.")))
+            (outputImages.length > 0 || viewedImagePath || !omitsOutput ? null : gt("No output.")))
           : fetchedDetail.error
             ? gt("Couldn't load output: {error}", { error: fetchedDetail.error })
             : row.fetchesDetail
               ? fetchedDetail.data
-                ? gt("Output is no longer available.")
-                : gt("Loading output…")
+                ? omitsOutput
+                  ? gt("Output is no longer available.")
+                  : null
+                : omitsOutput
+                  ? gt("Loading output…")
+                  : gt("Loading…")
               : null;
   const exitLine =
     failedExitCode === null ? null : (
@@ -1093,6 +1101,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const accessiblePreview = [previewText, answerPreview].filter(Boolean).join(": ");
   const displayText =
     row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, messages);
+  const copyRow = () => {
+    if (row.projectedItem.item.detailOmitted !== true) {
+      props.onCopyRow(row.id, row.getCopyText());
+      return;
+    }
+    void loadTurnItemDetail({ environmentId: props.environmentId, row: row.projectedItem }).then(
+      (item) =>
+        props.onCopyRow(
+          row.id,
+          item === null
+            ? row.getCopyText()
+            : `${row.summary}\n${formatItemFullDetail(row.projectedItem, item)}`,
+        ),
+    );
+  };
   const isSystemNotice = row.projectedItem.item.type === "system_notice";
   const isUsageLimit =
     row.projectedItem.item.type === "error" &&
@@ -1155,7 +1178,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             props.onToggleRow(row.id, props.anchorKey, row.groupStandIn?.groupId);
           }
         }}
-        onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
+        onLongPress={copyRow}
       >
         {row.live && !expanded ? (
           <ShimmeringWorkContent

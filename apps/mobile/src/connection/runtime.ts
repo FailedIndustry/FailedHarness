@@ -1,3 +1,4 @@
+import { compactWireSerialization } from "@t3tools/client-runtime/compact-wire";
 import { Connection } from "@t3tools/client-runtime/connection";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
@@ -42,6 +43,8 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       providerCatalogsOnDemand: true,
       providerCatalogDigests: true,
       providerStatusDeltas: true,
+      compactWire: compactWireSerialization,
+      deferDetails: true,
       // Halves idle pings. A silent socket is pinged after this long and closed 15 s after an
       // unanswered ping: 25 s after the last frame (20 s at the 5 s default).
       pingInterval: "10 seconds",

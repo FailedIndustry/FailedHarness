@@ -2,7 +2,13 @@ import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { isJsonToolText, turnItemOutputImages, turnItemOutputText } from "./itemDetail.ts";
+import {
+  isJsonToolText,
+  turnItemNeedsDetailFetch,
+  turnItemOmitsOutput,
+  turnItemOutputImages,
+  turnItemOutputText,
+} from "./itemDetail.ts";
 
 describe("isJsonToolText", () => {
   it.each([
@@ -45,6 +51,16 @@ function toolItem(output: unknown): OrchestrationV2TurnItem {
     output,
   };
 }
+
+describe("turnItemNeedsDetailFetch", () => {
+  it("fetches an item whose input arrived as a preview, without promising output", () => {
+    const whole = toolItem(undefined);
+    const preview = { ...whole, detailOmitted: true as const };
+    expect(turnItemNeedsDetailFetch(whole)).toBe(false);
+    expect(turnItemNeedsDetailFetch(preview)).toBe(true);
+    expect(turnItemOmitsOutput(preview)).toBe(false);
+  });
+});
 
 describe("tool image output parsing", () => {
   it.each(["image-only", "summary", "json"] as const)(

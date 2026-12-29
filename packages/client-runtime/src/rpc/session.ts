@@ -11,6 +11,7 @@ import {
   joinSocketFrameParts,
   SOCKET_FRAME_PARTS_QUERY_PARAM,
 } from "@t3tools/shared/socketFrameParts";
+import { COMPACT_WIRE_QUERY_PARAM, COMPACT_WIRE_VERSION } from "@t3tools/shared/compactWire";
 import { makeTextAppends } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import { batchSocketWrites } from "@t3tools/shared/socketWriteBatching";
 import * as Cause from "effect/Cause";
@@ -80,6 +81,10 @@ export interface RpcSessionOptions {
   readonly providerCatalogDigests?: boolean;
   readonly providerStatusDeltas?: boolean;
   readonly pingInterval?: Duration.Input;
+  /** Asks servers for the compact format; pass `compactWireSerialization`. */
+  readonly compactWire?: RpcSerialization.RpcSerialization["Service"];
+  /** On a slow link, tool inputs and reasoning arrive as previews; `getTurnItem` has the rest. */
+  readonly deferDetails?: boolean;
 }
 
 export class RpcSessionFactory extends Context.Service<
@@ -253,6 +258,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     };
     const socketUrl = new URL(connection.socketUrl);
     socketUrl.searchParams.set(SOCKET_FRAME_PARTS_QUERY_PARAM, "1");
+    if (options.compactWire !== undefined) {
+      socketUrl.searchParams.set(COMPACT_WIRE_QUERY_PARAM, COMPACT_WIRE_VERSION);
+    }
     const socketLink = yield* makeSocketLink({
       pingInterval: options.pingInterval,
       // Runs before RpcClient fails the open requests.
@@ -307,7 +315,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       Layer.provide(
         Layer.mergeAll(
           layerSocket,
-          RpcSerialization.layerJson,
+          options.compactWire === undefined
+            ? RpcSerialization.layerJson
+            : Layer.succeed(RpcSerialization.RpcSerialization, options.compactWire),
           Layer.succeed(RpcClient.ConnectionHooks, hooks),
         ),
       ),
@@ -328,7 +338,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ...groupClient,
       [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
         Stream.suspend(() => {
-          const stream = groupClient[ORCHESTRATION_V2_WS_METHODS.subscribeThread](input);
+          const stream = groupClient[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            ...input,
+            ...(options.deferDetails === true ? { acceptDeferredDetails: true } : {}),
+          });
           return input.acceptTextAppends ? Stream.map(stream, makeTextAppends("decode")) : stream;
         }),
       [WS_METHODS.subscribeServerConfig]: (input) =>

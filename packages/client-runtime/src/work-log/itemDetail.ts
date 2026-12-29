@@ -188,6 +188,10 @@ export function turnItemDetailRevision(item: OrchestrationV2TurnItem): string {
 }
 
 export function turnItemNeedsDetailFetch(item: OrchestrationV2TurnItem): boolean {
+  return item.detailOmitted === true || turnItemOmitsOutput(item);
+}
+
+export function turnItemOmitsOutput(item: OrchestrationV2TurnItem): boolean {
   switch (item.type) {
     case "command_execution":
       return item.outputOmitted === true;
