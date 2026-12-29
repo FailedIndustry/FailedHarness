@@ -43,9 +43,10 @@ active connections stay manageable without extending the credential's lifetime.
 
 A small message costs its packet, not its contents, so sending fewer packets matters more than
 shorter ones. That holds only while compression can still see the previous copy: its window is
-32 KB, and a longer text sent again costs all of it again. It does not hold at all through a
-Cloudflare tunnel, which T3 Connect uses: it drops the client's compression offer, so every
-repeated byte is paid for. `vp run report:link` counts both; see
+32 KB, and a longer text sent again costs all of it again. Do not assume compression:
+T3 Connect sockets negotiate it, but temporary Cloudflare tunnels were seen dropping the offer, and
+then every repeated byte is paid for. The `compressed` field of the
+[connection log](../operations/04_observability.md) says what a real client got. `vp run report:link` counts both; see
 [performance checks](16_performance-regressions.md#link-metrics).
 
 - **The link is judged from work already on it.** Each end times the acknowledgements and answers

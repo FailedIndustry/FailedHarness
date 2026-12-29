@@ -532,7 +532,9 @@ const command = Command.make(
       Flag.withDefault("short" as AnswerName),
     ),
     compression: Flag.Literals("compression", ["on", "off"]).pipe(
-      Flag.withDescription("Off is what a client gets through a T3 Connect tunnel."),
+      Flag.withDescription(
+        "Off is what a client gets through a proxy that drops WebSocket compression.",
+      ),
       Flag.withDefault("on" as Compression),
     ),
     seconds: Flag.Int("seconds").pipe(
