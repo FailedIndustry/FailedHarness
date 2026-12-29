@@ -55,6 +55,7 @@ const PROFILES = {
   lan: { delayMs: 0.5, kbit: 1_000_000, lossPercent: 0 },
 } satisfies Record<string, LinkProfile>;
 type ProfileName = keyof typeof PROFILES;
+type Compression = "on" | "off";
 
 const IN_NAMESPACE = "T3_LINK_METRICS_NAMESPACE";
 const REPLAY_AGENT = new URL("../../../apps/server/scripts/dev-replay-agent.ts", import.meta.url);
@@ -289,13 +290,14 @@ const startServer = Effect.fn("linkMetrics.startServer")(function* (checkout: st
 type Server = Effect.Success<ReturnType<typeof startServer>>;
 
 // `ws` compresses both directions as browsers do; Node's own WebSocket only inflates.
-const layerWebSocket = Layer.succeed(
-  Socket.WebSocketConstructor,
-  (url, protocols) =>
-    new NodeWS.WebSocket(url, protocols as string | string[] | undefined, {
-      perMessageDeflate: true,
-    }) as unknown as globalThis.WebSocket,
-);
+const layerWebSocket = (compression: Compression) =>
+  Layer.succeed(
+    Socket.WebSocketConstructor,
+    (url, protocols) =>
+      new NodeWS.WebSocket(url, protocols as string | string[] | undefined, {
+        perMessageDeflate: compression === "on",
+      }) as unknown as globalThis.WebSocket,
+  );
 
 const connect = Effect.fn("linkMetrics.connect")(function* (server: Server) {
   const http = yield* HttpClient.HttpClient;
@@ -529,12 +531,16 @@ const command = Command.make(
       Flag.withDescription("Whether the working thread writes short messages or one long answer."),
       Flag.withDefault("short" as AnswerName),
     ),
+    compression: Flag.Literals("compression", ["on", "off"]).pipe(
+      Flag.withDescription("Off is what a client gets through a T3 Connect tunnel."),
+      Flag.withDefault("on" as Compression),
+    ),
     seconds: Flag.Int("seconds").pipe(
       Flag.withDescription("Length of the idle and working windows."),
       Flag.withDefault(60),
     ),
   },
-  Effect.fn("linkMetrics.run")(function* ({ profile, seconds, answer }) {
+  Effect.fn("linkMetrics.run")(function* ({ profile, seconds, answer, compression }) {
     const path = yield* Path.Path;
     const checkout = path.resolve(import.meta.dirname, "../../..");
     if ((yield* HostProcess.Platform) !== "linux") {
@@ -555,6 +561,8 @@ const command = Command.make(
             `${seconds}`,
             "--answer",
             answer,
+            "--compression",
+            compression,
           ],
           {
             env: { [IN_NAMESPACE]: "true" },
@@ -570,7 +578,16 @@ const command = Command.make(
       }
       return;
     }
-    yield* Console.log(encodeJson(yield* measure(checkout, profile, seconds, answer)));
+    // One for every connection, as in the clients: it keeps what a reconnect need not send again.
+    const layerSession = RpcSession.layer({
+      environmentThemes: true,
+      usageLimitSources: true,
+      usageLimitsCommand: true,
+    }).pipe(Layer.provide(layerWebSocket(compression)));
+    const report = yield* measure(checkout, profile, seconds, answer).pipe(
+      Effect.provide(layerSession),
+    );
+    yield* Console.log(encodeJson({ compression, ...report }));
   }, Effect.scoped),
 ).pipe(
   Command.withDescription(
@@ -580,18 +597,7 @@ const command = Command.make(
 
 if (import.meta.main) {
   Command.run(command, { version: "1" }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        FetchHttpClient.layer,
-        // One for every connection, as in the clients: it keeps what a reconnect need not send again.
-        RpcSession.layer({
-          environmentThemes: true,
-          usageLimitSources: true,
-          usageLimitsCommand: true,
-        }).pipe(Layer.provide(layerWebSocket)),
-      ),
-    ),
+    Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
     NodeRuntime.runMain,
   );
 }

@@ -89,6 +89,7 @@ export const makeClientLink = Effect.gen(function* () {
         : Effect.yieldNow,
     ),
     isConstrained: () => isConstrained(clock.currentTimeMillisUnsafe()),
+    roundTrips: roundTrips.histogram,
     /** Anything written takes waiting updates along. */
     departed: () => {
       departures += 1;

@@ -266,6 +266,7 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
+import * as ConnectionLog from "./observability/ConnectionLog.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -3967,10 +3968,9 @@ export const layer = Layer.unwrap(
           ),
         );
         // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request);
         if (session.subject === "desktop-bootstrap") {
-          delete NodeHttpServerRequest.toIncomingMessage(request).headers[
-            "sec-websocket-extensions"
-          ];
+          delete incoming.headers["sec-websocket-extensions"];
         }
         const clientAnalyticsProps = readClientAnalyticsProps(request);
         yield* analytics.recordOwners(readClientOwners(request), "client");
@@ -4074,6 +4074,18 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
+        const connectionLog = yield* ConnectionLog.ConnectionLog;
+        const followed = yield* connectionLog.follow({
+          device: session.proofKeyThumbprint ?? session.sessionId,
+          client: { ...clientAnalyticsProps, sessionId: session.sessionId },
+          compressed:
+            incoming.headers["sec-websocket-extensions"]?.includes("permessage-deflate") === true,
+          traffic: () => ({
+            down: incoming.socket.bytesWritten,
+            up: incoming.socket.bytesRead,
+          }),
+          roundTrips: link.roundTrips,
+        });
         const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
         const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
           Effect.provideService(
@@ -4084,7 +4096,9 @@ export const layer = Layer.unwrap(
               upgrade: {
                 value: Effect.map(request.upgrade, (socket) =>
                   batchSocketWrites(
-                    withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket),
+                    withSocketHeartbeat(
+                      splitFrames ? splitLargeSocketFrames(followed(socket)) : followed(socket),
+                    ),
                     link.gather,
                   ),
                 ),
