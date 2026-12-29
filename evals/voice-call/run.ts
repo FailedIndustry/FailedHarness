@@ -6,6 +6,7 @@ import * as NodeUtil from "node:util";
 
 import * as CallFloor from "../../apps/server/src/voiceCall/CallFloor.ts";
 import * as Live from "../../apps/server/src/voiceCall/live.ts";
+import * as OwnerWords from "../../apps/server/src/voiceCall/OwnerWords.ts";
 import { LINE_BACKEND, voiceInstructions } from "../../apps/server/src/voiceCall/prompts.ts";
 import { cases, type Moment, type VoiceCase } from "./cases.ts";
 import { grade, utterancesOf, type CallEvent } from "./grade.ts";
@@ -44,7 +45,7 @@ const SILENCE = Buffer.alloc(FRAME_BYTES, 0xff);
 const CALLER_PAUSE_MS = 3_500;
 /** A voice that never answers must not stall the script. */
 const CALLER_GIVES_UP_MS = 25_000;
-const CALL_LIMIT_MS = 170_000;
+const CALL_LIMIT_MS = 240_000;
 
 const muLaw = (sample: number) => {
   const sign = sample < 0 ? 0x80 : 0;
@@ -202,8 +203,6 @@ const answer = (
       return { project: String(args.project), issues: [], more: 0 };
     case "take_update":
       return floor.take(String(args.id ?? ""));
-    case "research":
-      return { started: true, next: "Tell the owner it is being looked into." };
     case "send_message":
       return { messageId: "message-1", delivery: "queued" };
     case "flag":
@@ -226,6 +225,7 @@ const answer = (
 const runCase = async (fixture: VoiceCase) => {
   const lines = await Promise.all(fixture.lines.map((line) => speak(line.say)));
   const floor = values.policy === "push" ? pushAtOnce() : CallFloor.make();
+  const words = OwnerWords.make();
   const events: Array<CallEvent> = [];
   const began = Date.now();
   const now = () => Date.now() - began;
@@ -298,8 +298,10 @@ const runCase = async (fixture: VoiceCase) => {
         events.push({ t: now(), type: "voice", text: event.delta ?? "" });
         return floor.heard({ type: "voice" }, now());
       case "session.input_transcript.delta":
+        words.heard(event.delta ?? "");
         return floor.heard({ type: "caller" }, now());
       case "session.delegation.created":
+        words.handedOver();
         working = true;
         events.push({ t: now(), type: "backend-start" });
         return floor.heard({ type: "backend", working: true }, now());
@@ -321,13 +323,18 @@ const runCase = async (fixture: VoiceCase) => {
             t: now(),
             type: "tool",
             name: call.name,
+            args,
+            ...(call.name === "send_message"
+              ? { message: words.message(String(args.context ?? "")) }
+              : {}),
             ...(call.name === "flag" ? { wanted: String(args.wanted ?? "") } : {}),
           });
           toolsRunning += 1;
           outputsOwed = true;
           setTimeout(() => {
-            const output = answer(call.name, args, floor);
-            if (call.name === "hang_up" && "ok" in output && output.ok === true) hungUp = true;
+            const output = (fixture.answers?.[call.name] ??
+              answer(call.name, args, floor)) as Readonly<Record<string, unknown>>;
+            if (call.name === "hang_up" && output.ok === true) hungUp = true;
             send(Live.toolOutput(call.call_id, output));
             toolsRunning -= 1;
             carryOn();
@@ -465,6 +472,8 @@ const graded = (recorded: Recorded) => {
     grade: grade(recorded.events, {
       concern: fixture.concern,
       updates: fixture.updates,
+      looksUp: fixture.looksUp,
+      actsOn: fixture.actsOn,
       askedAtLine: askedAtLine === -1 ? undefined : askedAtLine,
     }),
     said: utterancesOf(recorded.events).map(
@@ -505,6 +514,8 @@ const summary = results.flatMap((result) => {
         ["Longest update, in words", "about 25", "longestUpdateWords"],
         ["Longest the line was held, seconds", "", "longestHeldSeconds"],
         ["Line held in total, seconds", "", "totalHeldSeconds"],
+        ["Lookups it needed and never made", "none", "missedLookups"],
+        ["Actions nobody asked for", "none", "unaskedActions"],
         ["Hung up after the goodbye", "true", "hungUp"],
         ["Flagged, with what the caller wanted", "", "flagged"],
       ] as const
@@ -518,6 +529,15 @@ const summary = results.flatMap((result) => {
     "",
     "The voice said:",
     ...result.said.map((line) => `- ${line}`),
+    "",
+    "The backend called:",
+    ...result.events.flatMap((event) =>
+      event.type === "tool"
+        ? [
+            `- ${(event.t / 1000).toFixed(1)}s ${event.name} ${JSON.stringify(event.args ?? {})}${event.message === undefined ? "" : ` as: ${event.message}`}`,
+          ]
+        : [],
+    ),
     "",
   ];
 });

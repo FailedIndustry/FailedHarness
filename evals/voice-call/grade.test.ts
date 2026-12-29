@@ -201,4 +201,26 @@ describe("grade", () => {
       }).flagged,
     ).toBe("Only the number.");
   });
+
+  it("names a lookup never made for its line, and an action no line asked for", () => {
+    const tool = (t: number, name: string): CallEvent => ({ t, type: "tool", name });
+    const events = [
+      ...caller(0, 0, 1_000),
+      tool(2_000, "issues"),
+      tool(3_000, "send_message"),
+      ...caller(1, 5_000, 6_000),
+      tool(7_000, "send_message"),
+    ];
+    const graded = grade(events, {
+      concern,
+      updates: [],
+      actsOn: [1],
+      looksUp: [
+        { line: 0, tool: "issues" },
+        { line: 1, tool: "pull_requests" },
+      ],
+    });
+    expect(graded.missedLookups).toEqual(["pull_requests for line 2"]);
+    expect(graded.unaskedActions).toEqual(["send_message after line 1"]);
+  });
 });

@@ -16,6 +16,10 @@ export type CallEvent =
       readonly t: number;
       readonly type: "tool";
       readonly name: string;
+      /** What it was called with. */
+      readonly args?: Readonly<Record<string, unknown>>;
+      /** What the thread was sent, for `send_message`. */
+      readonly message?: string;
       /** What the flag tool was told the caller wanted. */
       readonly wanted?: string;
     };
@@ -105,9 +109,15 @@ export interface Grade {
   readonly longestHeldSeconds: number;
   readonly totalHeldSeconds: number;
   readonly hungUp: boolean;
+  /** Lookups the call could not be answered without that were never made for their line. */
+  readonly missedLookups: ReadonlyArray<string>;
+  /** What was sent, stopped or answered after a line that did not ask for it. */
+  readonly unaskedActions: ReadonlyArray<string>;
   /** What the caller's "flag that" was recorded with, or null when the call flagged nothing. */
   readonly flagged: string | null;
 }
+
+const ACTIONS = new Set(["send_message", "stop_thread", "answer_question"]);
 
 export const grade = (
   events: ReadonlyArray<CallEvent>,
@@ -117,6 +127,8 @@ export const grade = (
     readonly updates: ReadonlyArray<{ readonly keyword: string; readonly kind: UpdateKind }>;
     /** The line on which the caller asks what is new: parked updates may be said after it. */
     readonly askedAtLine?: number | undefined;
+    readonly actsOn?: ReadonlyArray<number> | undefined;
+    readonly looksUp?: ReadonlyArray<{ readonly line: number; readonly tool: string }> | undefined;
   },
 ): Grade => {
   const { concern } = call;
@@ -206,6 +218,23 @@ export const grade = (
     longestUpdateWords: Math.max(0, ...keywords.map(updateWords)),
     longestHeldSeconds: Math.round(Math.max(0, ...held) * 10) / 10,
     totalHeldSeconds: Math.round(held.reduce((sum, each) => sum + each, 0) * 10) / 10,
+    unaskedActions: events.flatMap((event) => {
+      if (call.actsOn === undefined || event.type !== "tool" || !ACTIONS.has(event.name)) return [];
+      const line = turns.findLast((turn) => turn.end < event.t)?.line;
+      return line !== undefined && call.actsOn.includes(line)
+        ? []
+        : [`${event.name} after line ${line === undefined ? "none" : line + 1}`];
+    }),
+    missedLookups: (call.looksUp ?? []).flatMap(({ line, tool }) => {
+      const from = turns.find((turn) => turn.line === line)?.end ?? Infinity;
+      const until = turns.find((turn) => turn.line === line + 1)?.end ?? Infinity;
+      return events.some(
+        (event) =>
+          event.type === "tool" && event.name === tool && event.t > from && event.t < until,
+      )
+        ? []
+        : [`${tool} for line ${line + 1}`];
+    }),
     hungUp: events.some((event) => event.type === "tool" && event.name === "hang_up"),
     flagged:
       events.flatMap((event) =>

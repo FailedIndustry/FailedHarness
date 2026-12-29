@@ -27,6 +27,7 @@ export const layer = McpToolAccess.toLayer(CoordinatorToolkit, {
           const deep = yield* QuickAnswers.QuickAnswers;
           const sent = yield* deep.message({
             text: input.message,
+            mode: "queue",
             senderThreadId: scope.thread?.threadId,
           });
           return { threadId: sent.threadId, project: "No project", delivery: sent.delivery };
