@@ -149,17 +149,13 @@ export const close = { type: "session.close" };
 export const LiveServerEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("session.started") }),
   Schema.Struct({
-    type: Schema.Literal("session.output_audio.delta"),
+    type: Schema.Literals(["session.output_audio.delta", "session.input_transcript.delta"]),
     delta: Schema.String,
   }),
   // Words the voice said, words the owner said, and the backend model starting on a request:
   // together they say who has the floor.
   Schema.Struct({
-    type: Schema.Literals([
-      "session.output_transcript.delta",
-      "session.input_transcript.delta",
-      "session.delegation.created",
-    ]),
+    type: Schema.Literals(["session.output_transcript.delta", "session.delegation.created"]),
   }),
   // The backend model's own stream. A response's end is when every tool call in it is known.
   Schema.Struct({

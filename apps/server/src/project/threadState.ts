@@ -12,19 +12,25 @@ export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "waiting",
 ]);
 
-/** A thread's latest run and the requests it waits on the owner for. */
+/**
+ * The run a thread is on: the one executing, not a message queued behind it, which has said and
+ * done nothing yet. Otherwise its latest. With it, the requests it waits on the owner for.
+ */
 export const latestRun = (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
 ) =>
   projections
     .getThreadRecords(threadId, ["runs", "runtimeRequests"], {
-      latestRunLimit: 1,
+      runStatuses: ["queued"],
+      includeLatestExecutedRun: true,
       runtimeRequestStatuses: ["pending"],
     })
     .pipe(
       Effect.map(({ runs, runtimeRequests }) => ({
-        run: runs.toSorted((a, b) => b.ordinal - a.ordinal)[0],
+        run:
+          runs.find((run) => run.status !== "queued" && ACTIVE_RUN_STATUSES.has(run.status)) ??
+          runs.toSorted((a, b) => b.ordinal - a.ordinal)[0],
         requests: runtimeRequests,
       })),
     );

@@ -34,6 +34,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectCoordinator from "../project/ProjectCoordinator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import {
+  ACTIVE_RUN_STATUSES,
   holdsCompletion,
   latestRun as readLatestRun,
   type LatestRun,
@@ -43,6 +44,7 @@ import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Live from "./live.ts";
+import * as OwnerWords from "./OwnerWords.ts";
 import * as CallFloor from "./CallFloor.ts";
 import * as CallLookups from "./CallLookups.ts";
 import * as CallRecord from "./CallRecord.ts";
@@ -64,7 +66,10 @@ export const VOICE_CALL_WEBHOOK_PATH = "/api/voice-calls/telnyx/webhook";
 export const VOICE_CALL_MEDIA_PATH = "/api/voice-calls/telnyx/media";
 
 const MAX_PIN_ATTEMPTS = 3;
-const READ_THREAD_CHARS = 1_200;
+// Threads end on what they need from the owner, so a cut-off message loses the part that matters.
+const READ_THREAD_CHARS = 6_000;
+/** How many runs back to look for a thread's last words, past those that have said nothing yet. */
+const READ_THREAD_RUNS = 5;
 // Telnyx joins up to ten segments into one text; longer is refused.
 const MAX_TEXT_CHARS = 1_200;
 const MAX_OPEN_NOTICES = 20;
@@ -95,9 +100,6 @@ const RECAP_STATES = [
 ] as const;
 const RECAP_THREADS = 4;
 
-const SEND_MODES = { auto: "auto", queue: "queue", steer: "steer", interrupt: "restart" } as const;
-const isSendMode = (mode: string): mode is keyof typeof SEND_MODES =>
-  Object.hasOwn(SEND_MODES, mode);
 const URGENCY_CHANNEL = { urgent: "call", normal: "text", low: "app" } as const;
 const CHANNEL_RANK = { app: 0, text: 1, call: 2 } as const;
 
@@ -152,6 +154,8 @@ interface CallSession {
   readonly pending: Array<string>;
   /** What the backend model needs to act on the owner's answer to that. */
   readonly briefing: Array<string>;
+  /** What the owner said since the PIN, for the messages sent on their behalf. */
+  readonly words: OwnerWords.OwnerWords;
   /** What waits for the owner to hear, and when the voice may be handed it. */
   readonly floor: CallFloor.CallFloor;
   /** Texted too when this outgoing call reaches voicemail, or instead when it reaches nobody. */
@@ -215,9 +219,8 @@ type Recipient =
 /** A message the owner sent by call or text, whose run's ending they hear back about. */
 interface AwaitedReply {
   readonly request: string;
-  readonly threadTitle: string | null;
-  /** Whether a project's coordinator is answering: its replies are summed up when long. */
-  readonly coordinator: boolean;
+  /** Who answers, as the owner hears it. */
+  readonly from: string;
   readonly via: CallSession | "text";
 }
 
@@ -412,6 +415,7 @@ const make = Effect.gen(function* () {
       dtmf: "",
       pending: [...reason.say],
       briefing: [...reason.briefing],
+      words: OwnerWords.make(),
       floor: CallFloor.make(),
       fallbackText: null,
       refresh: null,
@@ -454,10 +458,13 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** A thread's last words in a run. */
-  const replyOf = Effect.fn("VoiceCalls.replyOf")(function* (threadId: ThreadId, runId: RunId) {
+  /** A thread's last words in these runs. */
+  const replyOf = Effect.fn("VoiceCalls.replyOf")(function* (
+    threadId: ThreadId,
+    ...runIds: ReadonlyArray<RunId>
+  ) {
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: [runId],
+      messageRunIds: runIds,
       messageRoles: ["assistant"],
     });
     return messages.findLast((message) => message.text.trim() !== "")?.text ?? null;
@@ -518,12 +525,21 @@ const make = Effect.gen(function* () {
     const thread = found.success;
     const latest = yield* latestRun(thread.id);
     const { run } = latest;
-    const state = stateOf(latest, holdsCompletion(yield* threads.getThreadShell(thread.id)));
-    const reply = run === undefined ? null : yield* replyOf(thread.id, run.id);
+    const shell = yield* threads.getThreadShell(thread.id);
+    const state = stateOf(latest, holdsCompletion(shell));
+    const { runs } = yield* projections.getThreadRecords(thread.id, ["runs"], {
+      latestRunLimit: READ_THREAD_RUNS,
+    });
+    const reply = yield* replyOf(thread.id, ...runs.map(({ id }) => id));
+    const turnOver = run !== undefined && !ACTIVE_RUN_STATUSES.has(run.status);
     const now = yield* Clock.currentTimeMillis;
     return {
       title: thread.title,
-      state,
+      // Its last message may say it is done, which "working" alone would contradict.
+      state:
+        state === "working" && turnOver
+          ? "its turn is over, and background work it started is still running"
+          : state,
       minutesSinceChange: Math.max(
         0,
         Math.round((now - DateTime.toEpochMillis(thread.updatedAt)) / 60_000),
@@ -531,9 +547,15 @@ const make = Effect.gen(function* () {
       ...(state === "waiting for the owner"
         ? { waitingOn: yield* waitingOn(thread.id, latest.requests) }
         : {}),
-      ...(state === "working" && run !== undefined
-        ? { doing: yield* activityOf(thread.id, run.id) }
-        : {}),
+      ...(state !== "working" || run === undefined
+        ? {}
+        : turnOver
+          ? {
+              background: (shell?.pendingBackgroundTasks ?? []).map(
+                (task) => task.description ?? task.kind,
+              ),
+            }
+          : { doing: yield* activityOf(thread.id, run.id) }),
       ...(state === "failed" && run !== undefined
         ? { failure: yield* failureOf(thread.id, run.id) }
         : {}),
@@ -570,7 +592,7 @@ const make = Effect.gen(function* () {
   const sendToThread = Effect.fn("VoiceCalls.sendToThread")(function* (input: {
     readonly to: Exclude<Recipient, { readonly kind: "coordinator" }>;
     readonly text: string;
-    readonly mode: (typeof SEND_MODES)[keyof typeof SEND_MODES];
+    readonly mode: "auto" | "queue";
     readonly id: string;
     readonly createdBy: "user" | "system";
   }) {
@@ -602,30 +624,34 @@ const make = Effect.gen(function* () {
     return {
       threadId: thread.id,
       runId: sent.run.id,
-      title: thread.coordinator === true ? null : thread.title,
+      title: thread.coordinator === true ? "the coordinator" : thread.title,
       delivery: sent.delivery,
     };
   });
 
-  /** Sends the owner's words as the owner; the reply comes back by `via`. */
+  /**
+   * Sends the owner's words as the owner; the reply comes back by `via`. They join a running turn,
+   * as a send from the app does.
+   */
   const sendMessage = Effect.fn("VoiceCalls.sendMessage")(function* (input: {
     readonly to: Recipient;
     readonly text: string;
-    readonly mode: keyof typeof SEND_MODES;
+    /** Keeps them for after the running turn instead. */
+    readonly wait?: boolean;
     readonly via: AwaitedReply["via"];
     /** Makes a retried delivery, such as a text Telnyx sends twice, one message. */
     readonly id?: string;
   }) {
     const id = input.id ?? `voice-call:${yield* random.uuidV4()}`;
-    const mode = SEND_MODES[input.mode];
+    const mode = input.wait === true ? "queue" : "auto";
     const to = input.to;
     const delivered = Effect.gen(function* () {
       if (to.kind !== "coordinator")
         return yield* sendToThread({ to, text: input.text, mode, id, createdBy: "user" });
       // Words that name no project go to the deep thread, which works out where they belong.
       if (to.project === undefined) {
-        const result = yield* quick.message({ text: input.text, id });
-        return { ...result, title: null };
+        const result = yield* quick.message({ text: input.text, mode, id });
+        return { ...result, title: "the deep thread" };
       }
       const result = yield* coordinators.message({
         project: to.project,
@@ -644,14 +670,12 @@ const make = Effect.gen(function* () {
     });
     const sent = yield* delivered.pipe(
       Effect.map((result) => ({ ok: true as const, result })),
-      // A mode this thread or its provider cannot take is the caller's to hear, not a crash.
       Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
     );
     if (!sent.ok) return { error: sent.error };
     awaiting.set(`${sent.result.threadId}:${sent.result.runId}`, {
       request: input.text,
-      threadTitle: sent.result.title,
-      coordinator: to.kind === "coordinator" && to.project !== undefined,
+      from: sent.result.title,
       via: input.via,
     });
     return { messageId: MessageId.make(id), delivery: sent.result.delivery };
@@ -758,7 +782,6 @@ const make = Effect.gen(function* () {
     const sent = yield* sendMessage({
       to: paired.to,
       text: paired.text,
-      mode: "queue",
       via: "text",
       ...(message.value.id === undefined ? {} : { id: `voice-text:${message.value.id}` }),
     });
@@ -788,12 +811,12 @@ const make = Effect.gen(function* () {
         : `The text to the owner for notice ${notice.ref} "${notice.message}"`;
     const message = {
       text: `${what} was not delivered, so they have not seen it.${reason} Another text is likely to fail the same way.`,
-      mode: SEND_MODES.queue,
+      mode: "queue" as const,
       id: `voice-text-undelivered:${report.value.id ?? (yield* random.uuidV4())}`,
     };
     yield* notice?.from === undefined
       ? // No coordinator sent it, so the deep thread hears of it.
-        quick.message({ text: message.text, id: message.id })
+        quick.message({ text: message.text, mode: message.mode, id: message.id })
       : sendToThread({
           ...message,
           to: { kind: "thread-id", threadId: notice.from },
@@ -1016,7 +1039,6 @@ const make = Effect.gen(function* () {
           session.verified = true;
           // The backend model gets the line's tools only now; the server refuses them until then.
           yield* toModel(Live.backendUpdate(LINE_BACKEND));
-          yield* Effect.forkDetach(quick.warm);
           // The backend model reads where things stand in this result and the owner hears it, so
           // only the voice is told the rest, silently.
           yield* followRunning(tellVoice);
@@ -1038,66 +1060,6 @@ const make = Effect.gen(function* () {
           return { ok: false, next: "Say goodbye. The call ends now." };
         }
         return { ok: false, next: "Ask them to try the PIN again." };
-      });
-
-      // Research is spoken when it lands if the owner is still on the line, else texted.
-      const passOnLate = Effect.fn("VoiceCalls.passOnLate")(function* (
-        question: string,
-        late: QuickAnswers.LateAnswer,
-      ) {
-        const asked = `"${shortRequest(question)}"`;
-        const update =
-          "answer" in late
-            ? {
-                title: `The answer to ${asked}`,
-                text: late.answer,
-                next: "Pass on the answer, saying what it answers.",
-                topic: `research:${question}`,
-                kind: "awaited" as const,
-              }
-            : {
-                title: `Research on ${asked} failed`,
-                text: `About ${asked}, the research failed: ${late.failed}`,
-                next: "Tell the owner and offer to hand the question to a coordinator.",
-                topic: `research:${question}`,
-                kind: "awaited" as const,
-              };
-        if (!(yield* queueUpdate(session, update))) yield* sendText(settings, update.text);
-      });
-
-      // The backend model takes one request at a time, so research never runs inside its turn:
-      // it starts here, and its answer reaches the owner as an update.
-      const research = Effect.fn("VoiceCalls.research")(function* (
-        question: string,
-        found: string,
-      ) {
-        const asked = question.trim();
-        if (asked === "") return { error: "There is no question to research." };
-        yield* quick
-          .ask(found.trim() === "" ? asked : `${asked}\nAlready found on the call: ${found.trim()}`)
-          .pipe(
-            Effect.flatMap((result) => {
-              const noted = (answer: string) =>
-                result.status === "failed" || result.note === undefined
-                  ? answer
-                  : `${answer} ${result.note}`;
-              if (result.status === "failed") return Effect.succeed({ failed: result.error });
-              if (result.status === "answered")
-                return Effect.succeed({ answer: noted(result.answer) });
-              return result.landed.pipe(
-                Effect.map((late) => ("answer" in late ? { answer: noted(late.answer) } : late)),
-              );
-            }),
-            Effect.flatMap((late) => passOnLate(asked, late)),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("passing on research failed", { cause }),
-            ),
-            Effect.forkDetach,
-          );
-        return {
-          started: true,
-          next: "Tell the owner it is being looked into and the answer will follow.",
-        };
       });
 
       const runTool = Effect.fn("VoiceCalls.runTool")(function* (name: string, args: string) {
@@ -1159,29 +1121,28 @@ const make = Effect.gen(function* () {
               path: text("path"),
               fromLine: typeof input.fromLine === "number" ? input.fromLine : undefined,
             });
-          case "research":
-            return yield* research(text("question"), text("found"));
           case "read_thread":
             return yield* readThread(text("thread"), text("project"));
           case "send_message": {
-            const mode = text("mode");
+            const words = session.words.message(text("context"));
+            if (words === "") return { error: "There is nothing to send." };
             const replyTo = text("replyTo");
             const thread = text("to").trim();
             const project = text("project").trim() === "" ? undefined : text("project");
             const paired =
               replyTo === ""
                 ? {
-                    text: text("text"),
+                    text: words,
                     to:
                       thread === "" || thread.toLowerCase() === "coordinator"
                         ? ({ kind: "coordinator", project } as const)
                         : ({ kind: "thread", name: thread, project } as const),
                   }
-                : pairReply(text("text"), replyTo);
+                : pairReply(words, replyTo);
             return yield* sendMessage({
               to: paired.to,
               text: paired.text,
-              mode: isSendMode(mode) ? mode : "auto",
+              wait: input.wait === true,
               via: session,
             });
           }
@@ -1239,9 +1200,12 @@ const make = Effect.gen(function* () {
             return;
           }
           case "session.input_transcript.delta":
+            // Until then these are the PIN, which no thread is ever sent.
+            if (session.verified) session.words.heard(value.delta);
             session.floor.heard({ type: "caller" }, yield* Clock.currentTimeMillis);
             return;
           case "session.delegation.created":
+            session.words.handedOver();
             session.floor.heard({ type: "backend", working: true }, yield* Clock.currentTimeMillis);
             return;
           case "response.event": {
@@ -1420,7 +1384,7 @@ const make = Effect.gen(function* () {
       Effect.map(CallSummary.summaryFrom),
       Effect.timeout(SUMMARY_WAIT),
       Effect.catchCause((cause) =>
-        Effect.logWarning("summing up a coordinator's reply for the call failed", { cause }).pipe(
+        Effect.logWarning("summing up a reply for the call failed", { cause }).pipe(
           Effect.as(null),
         ),
       ),
@@ -1437,44 +1401,28 @@ const make = Effect.gen(function* () {
     const awaited = awaiting.get(key);
     if (awaited === undefined) return false;
     awaiting.delete(key);
-    const about = `About "${shortRequest(awaited.request)}"${awaited.threadTitle === null ? "" : ` (${awaited.threadTitle})`}`;
-    const outcome = failed
-      ? `it failed: ${yield* failureOf(threadId, runId)}`
-      : ((yield* replyOf(threadId, runId)) ?? "it finished without a reply.");
+    const reply = failed
+      ? `What you asked ${awaited.from} failed: ${yield* failureOf(threadId, runId)}`
+      : ((yield* replyOf(threadId, runId)) ?? "It finished without a reply.");
     if (awaited.via === "text") {
-      yield* sendText(yield* config, failed ? `${about}, ${outcome}` : outcome);
+      yield* sendText(yield* config, reply);
       return true;
     }
-    const asked = `"${shortRequest(awaited.request)}"${awaited.threadTitle === null ? "" : ` (${awaited.threadTitle})`}`;
-    // A coordinator's reply is said as written when short, and summed up when long. Without a
-    // summary it is cut to a line, like any other update.
+    // Said as written when short, and summed up when long: what a thread needs from the owner
+    // comes last, so cutting it to a line loses that. Only without a summary is it cut.
     const line =
-      failed || !awaited.coordinator
-        ? null
-        : outcome.length <= CallSummary.SAY_WHOLE_CHARS
-          ? outcome
-          : yield* summarize(outcome);
-    const queued = yield* queueUpdate(
-      awaited.via,
-      failed
-        ? {
-            title: `${asked} failed`,
-            text: `${about}, ${outcome}`,
-            next: "Tell the owner it failed and why.",
-            topic: threadId,
-            kind: "awaited" as const,
-          }
-        : {
-            title: `The reply to ${asked}`,
-            text: outcome,
-            ...(line === null ? {} : { said: `The reply to ${asked}: ${line}` }),
-            next: "Pass on the gist, saying what it answers.",
-            topic: threadId,
-            kind: "awaited" as const,
-          },
-    );
+      failed || reply.length <= CallSummary.SAY_WHOLE_CHARS ? reply : yield* summarize(reply);
+    const title = failed ? `A failure from ${awaited.from}` : `The reply from ${awaited.from}`;
+    const queued = yield* queueUpdate(awaited.via, {
+      title,
+      text: reply,
+      ...(line === null ? {} : { said: failed ? CallFloor.oneLine(line) : `${title}: ${line}` }),
+      next: `It answers: ${awaited.request}`,
+      topic: threadId,
+      kind: "awaited",
+    });
     // The call ended between the request and its reply.
-    if (!queued) yield* sendText(yield* config, failed ? `${about}, ${outcome}` : outcome);
+    if (!queued) yield* sendText(yield* config, reply);
     return true;
   });
 

@@ -86,7 +86,6 @@ const PROJECT_TITLES = new Map([
   [GLUT, "GlutWorks"],
 ]);
 const REPLY = "Started Invoice export from main. Nothing needs you.";
-const QUICK_ANSWER = "Invoice export is running its tests; nothing needs you.";
 const FAILURE = "The workspace folder /home/user/app no longer exists.";
 const FAKE_MODEL_PATH = "/fake-openai-live";
 /** The floor is checked this often, so a free floor is used at most this long after it frees. */
@@ -99,8 +98,10 @@ interface World {
   workerRunStatus: "running" | "completed" | "failed";
   pending: ReadonlyArray<{ readonly id: RuntimeRequestId; readonly kind: string }>;
   steerable: boolean;
-  /** What the quick thread answers the next question with. */
-  quick: QuickAnswers.QuickAnswer;
+  /** A message waiting behind the worker's run. */
+  queuedBehind: boolean;
+  /** What the worker's ended turn left running. */
+  background: ReadonlyArray<{ readonly kind: string; readonly description: string }>;
   /** What a thread's finished run says. */
   reply: string;
   /** What the small model answers a request for a summary with. */
@@ -164,17 +165,18 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     workerRunStatus: "running",
     pending: [],
     steerable: true,
-    quick: { status: "answered", answer: QUICK_ANSWER },
+    queuedBehind: false,
+    background: [],
     reply: REPLY,
     summary: {},
     searchGate: Effect.void,
     invoiceState: "working",
   };
-  const asked = yield* Queue.unbounded<string>();
   /** A thread whose reply was read, which the bridge then queues for the owner. */
   const replied = yield* Queue.unbounded<ThreadId>();
   const deep = yield* Queue.unbounded<{
     text: string;
+    mode: string;
     id: string | undefined;
     senderThreadId: ThreadId | undefined;
     runId: RunId;
@@ -324,12 +326,22 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
             } as never;
           if (filter?.messageRunIds !== undefined) {
             Queue.offerUnsafe(replied, threadId);
-            return { messages: [{ text: world.reply }] } as never;
+            // A queued message's run has said nothing yet.
+            return {
+              messages: filter.messageRunIds.some((id) => id !== "queued-run")
+                ? [{ text: world.reply }]
+                : [],
+            } as never;
           }
           return {
             runs:
               threadId === WORKER
-                ? [{ id: RunId.make("worker-run"), ordinal: 1, status: world.workerRunStatus }]
+                ? [
+                    { id: RunId.make("worker-run"), ordinal: 1, status: world.workerRunStatus },
+                    ...(world.queuedBehind
+                      ? [{ id: RunId.make("queued-run"), ordinal: 2, status: "queued" }]
+                      : []),
+                  ]
                 : [],
             runtimeRequests: threadId === WORKER ? world.pending : [],
           } as never;
@@ -342,6 +354,7 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
           projectId: id === GLUT_COORDINATOR ? GLUT : PROJECT,
           title: "Coordinator",
           coordinator: true,
+          pendingBackgroundTasks: id === WORKER ? world.background : [],
         } as never),
       sendToThread: (input) =>
         recordSend({
@@ -431,13 +444,12 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
     Layer.succeed(ServerActivation.ServerActivation, Effect.void),
     Layer.mock(QuickAnswers.QuickAnswers)({
       start: () => Effect.void,
-      ask: (question) => Queue.offer(asked, question).pipe(Effect.map(() => world.quick)),
-      warm: Effect.void,
       message: (input) =>
         Effect.gen(function* () {
           const runId = RunId.make(`run-${++runs}`);
           yield* Queue.offer(deep, {
             text: input.text,
+            mode: input.mode,
             id: input.id,
             senderThreadId: input.senderThreadId,
             runId,
@@ -483,7 +495,6 @@ const harness = Effect.fn("test.voiceCalls.harness")(function* (
   return {
     origin,
     world,
-    asked,
     replied,
     deep,
     telnyxRequests,
@@ -902,7 +913,6 @@ describe("VoiceCalls", () => {
         "issues",
         "search_code",
         "read_file",
-        "research",
         "read_thread",
         "send_message",
         "answer_question",
@@ -962,11 +972,15 @@ describe("VoiceCalls", () => {
       assert.notInclude(record, "f39/");
 
       // Words that name no project go to the deep thread without waiting.
-      yield* speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
+      yield* speakAsModel(toolCall("send_message", { context: "Add a CSV export." }));
       const queued = (yield* toolResult(toModel)).output;
       const request = yield* Queue.take(deep);
+      const inFull = String(request.text);
       assert.deepStrictEqual(queued, { messageId: request.id, delivery: "queued" });
-      assert.deepInclude(request, { text: "Add a CSV export.", senderThreadId: undefined });
+      // The owner's own words go with it, and none of what was said before the PIN.
+      assert.include(inFull, '"Wait,"');
+      assert.isTrue(inFull.endsWith("go by the owner's words: Add a CSV export."));
+      assert.deepInclude(request, { mode: "auto", senderThreadId: undefined });
       assert.strictEqual(yield* Queue.size(sent), 0);
       yield* runEnded(DEEP_THREAD, request.runId, "completed");
       yield* Queue.take(h.replied);
@@ -978,8 +992,8 @@ describe("VoiceCalls", () => {
       yield* TestClock.adjust(1_500 + FLOOR_TICK_MS);
       // Then the voice is given the reply to say in one line, and the backend model the whole.
       const reply = yield* passedOn(toModel);
-      assert.strictEqual(reply.said, `The reply to "Add a CSV export.": ${REPLY}`);
-      assert.include(reply.backend, `${REPLY} Pass on the gist, saying what it answers.`);
+      assert.strictEqual(reply.said, `The reply from the deep thread: ${REPLY}`);
+      assert.include(reply.backend, `${REPLY} It answers: `);
       // Once the voice has said it, it no longer waits to be read or texted.
       yield* voice("The CSV export has started.");
       yield* speakAsModel(toolCall("take_update", {}));
@@ -1000,60 +1014,45 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("steers or interrupts a thread, and says why a mode or a run failed", () =>
+  it.live("joins a running turn unless asked to wait, and says why a send or a run failed", () =>
     Effect.gen(function* () {
       const h = yield* harness();
       yield* verifiedCall(h);
 
       // With no mode the words join the running turn, as a send from the app does.
-      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", text: "Add a header." }));
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: "Add a header." }));
       assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
       assert.deepInclude(yield* Queue.take(h.sent), { threadId: WORKER, mode: "auto" });
 
       yield* h.speakAsModel(
-        toolCall("send_message", { to: "invoice", text: "Then a footer.", mode: "queue" }),
+        toolCall("send_message", { to: "invoice", context: "Then a footer.", wait: true }),
       );
       assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
       assert.strictEqual((yield* Queue.take(h.sent)).mode, "queue");
 
       yield* h.speakAsModel(
-        toolCall("send_message", { to: "invoice", text: "Use semicolons.", mode: "steer" }),
+        toolCall("send_message", { to: "invoice", context: "Use semicolons.", wait: false }),
       );
       assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
       const steered = yield* Queue.take(h.sent);
-      assert.deepInclude(steered, { threadId: WORKER, mode: "steer" });
-
-      yield* h.speakAsModel(
-        toolCall("send_message", {
-          to: "invoice",
-          text: "Start over with PDF.",
-          mode: "interrupt",
-        }),
-      );
-      yield* toolResult(h.toModel);
-      assert.strictEqual((yield* Queue.take(h.sent)).mode, "restart");
+      assert.deepInclude(steered, { threadId: WORKER, mode: "auto" });
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: " " }));
+      assert.include(String((yield* toolResult(h.toModel)).output.error), "nothing to send");
 
       h.world.steerable = false;
-      yield* h.speakAsModel(
-        toolCall("send_message", { to: "invoice", text: "Also XLSX.", mode: "steer" }),
-      );
-      assert.include(
-        String((yield* toolResult(h.toModel)).output.error),
-        "no running turn that can be steered",
-      );
       // Nothing to steer is no error for a plain send: it waits its turn.
-      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", text: "And ODS." }));
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: "And ODS." }));
       assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "queued");
       yield* Queue.take(h.sent);
-      yield* h.speakAsModel(toolCall("send_message", { to: "billing", text: "Hello" }));
+      yield* h.speakAsModel(toolCall("send_message", { to: "billing", context: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "No active thread");
-      yield* h.speakAsModel(toolCall("send_message", { to: "export", text: "Hello" }));
+      yield* h.speakAsModel(toolCall("send_message", { to: "export", context: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which project");
 
-      // The steered run fails: the owner hears what it was about and the run's own reason.
+      // The steered run fails: the owner hears which thread it was and the run's own reason.
       yield* h.runEnded(WORKER, steered.runId, "failed");
       const failed = yield* passedOn(h.toModel);
-      assert.include(failed.said, '"Use semicolons." (Invoice export) failed');
+      assert.include(failed.said, "What you asked Invoice export failed");
       assert.include(failed.said, FAILURE);
     }).pipe(Effect.scoped),
   );
@@ -1068,6 +1067,25 @@ describe("VoiceCalls", () => {
       assert.deepInclude(working, { title: "Invoice export", state: "working", doing: "vp test" });
       assert.strictEqual(working.minutesSinceChange, 5);
       assert.strictEqual(working.lastMessage, REPLY);
+
+      // A message queued behind the turn has said and done nothing: the running one is read. A
+      // long message keeps its end, where threads put what they need.
+      h.world.queuedBehind = true;
+      h.world.reply = `${"Tests pass. ".repeat(200)}Can I install it?`;
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "invoice" }));
+      const behind = (yield* toolResult(h.toModel)).output;
+      assert.deepInclude(behind, { state: "working", doing: "vp test" });
+      assert.isTrue(String(behind.lastMessage).endsWith("Can I install it?"));
+      h.world.queuedBehind = false;
+
+      // Its turn has ended and says so, with only background work left.
+      h.world.workerRunStatus = "completed";
+      h.world.background = [{ kind: "subagent", description: "Review the export" }];
+      yield* h.speakAsModel(toolCall("read_thread", { thread: "invoice" }));
+      const over = (yield* toolResult(h.toModel)).output;
+      assert.include(String(over.state), "its turn is over");
+      assert.deepStrictEqual(over.background, ["Review the export"]);
+      h.world.workerRunStatus = "running";
 
       h.world.pending = [{ id: QUESTION, kind: "user_input" }];
       yield* h.speakAsModel(toolCall("read_thread", { thread: "invoice" }));
@@ -1288,7 +1306,7 @@ describe("VoiceCalls", () => {
         yield* TestClock.adjust(FLOOR_TICK_MS);
         assert.strictEqual(yield* listed(h.toModel), "Nothing is waiting for the owner now.");
         // A notice with no sender thread is answered to the deep thread.
-        yield* h.speakAsModel(toolCall("send_message", { text: "CSV", replyTo: notice.ref }));
+        yield* h.speakAsModel(toolCall("send_message", { context: "CSV", replyTo: notice.ref }));
         yield* toolResult(h.toModel);
         assert.strictEqual(
           (yield* Queue.take(h.deep)).text,
@@ -1319,9 +1337,10 @@ describe("VoiceCalls", () => {
       }
       const parked = yield* h.calls.notifyOwner({ message: "Docs rebuilt.", urgency: "normal" });
       assert.strictEqual(parked.channel, "on-call");
-      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
+      yield* h.speakAsModel(toolCall("send_message", { context: "Is main green?" }));
       yield* toolResult(h.toModel);
-      yield* Queue.take(h.asked);
+      yield* h.runEnded(DEEP_THREAD, (yield* Queue.take(h.deep)).runId, "completed");
+      yield* Queue.take(h.replied);
       const closed = new Promise((resolve) =>
         phone.addEventListener("close", resolve, { once: true }),
       );
@@ -1333,7 +1352,7 @@ describe("VoiceCalls", () => {
       assert.include(unheard, "Not heard on the call:");
       assert.include(unheard, "Item 0");
       assert.include(unheard, "Item 11");
-      assert.include(unheard, QUICK_ANSWER);
+      assert.include(unheard, REPLY);
       assert.notInclude(unheard, "Docs rebuilt.");
 
       for (let index = 0; index < 3; index++) {
@@ -1396,7 +1415,7 @@ describe("VoiceCalls", () => {
 
       // "Tell GlutWorks to …" goes to that project's coordinator, and its answer comes back.
       yield* h.speakAsModel(
-        toolCall("send_message", { project: "GlutWorks", text: "Ship the CSV export." }),
+        toolCall("send_message", { project: "GlutWorks", context: "Ship the CSV export." }),
       );
       assert.strictEqual((yield* toolResult(h.toModel)).output.delivery, "steered");
       const told = yield* Queue.take(h.sent);
@@ -1406,10 +1425,7 @@ describe("VoiceCalls", () => {
         mode: "auto",
       });
       yield* h.runEnded(GLUT_COORDINATOR, told.runId, "completed");
-      assert.include(
-        (yield* passedOn(h.toModel)).said,
-        'The reply to "Ship the CSV export." (GlutWorks coordinator)',
-      );
+      assert.include((yield* passedOn(h.toModel)).said, "The reply from GlutWorks coordinator");
 
       // Its long reply is summed up by the small model, which gets the whole of it.
       const longReply = `Started **CSV export** in a new worktree from \`main\`.\n\n${"- Watch out for the open pagination change.\n".repeat(8)}Tests run next.`;
@@ -1424,28 +1440,30 @@ describe("VoiceCalls", () => {
           },
         ],
       };
-      yield* h.speakAsModel(toolCall("send_message", { project: "GlutWorks", text: "And now?" }));
+      yield* h.speakAsModel(
+        toolCall("send_message", { project: "GlutWorks", context: "And now?" }),
+      );
       yield* toolResult(h.toModel);
       yield* h.runEnded(GLUT_COORDINATOR, (yield* Queue.take(h.sent)).runId, "completed");
       assert.strictEqual((yield* Queue.take(h.summarized)).input, longReply);
       const summed = yield* passedOn(h.toModel);
       assert.strictEqual(
         summed.said,
-        'The reply to "And now?" (GlutWorks coordinator): The CSV export is underway. Nothing needs you.',
+        "The reply from GlutWorks coordinator: The CSV export is underway. Nothing needs you.",
       );
       assert.include(summed.backend, longReply);
 
       // Without a summary short enough to say, the reply is cut to a line like any update.
       h.world.summary = { output: [{ content: [{ text: "Too long. ".repeat(40) }] }] };
-      yield* h.speakAsModel(toolCall("send_message", { project: "GlutWorks", text: "Again?" }));
+      yield* h.speakAsModel(toolCall("send_message", { project: "GlutWorks", context: "Again?" }));
       yield* toolResult(h.toModel);
       yield* h.runEnded(GLUT_COORDINATOR, (yield* Queue.take(h.sent)).runId, "completed");
       assert.match(
         (yield* passedOn(h.toModel)).said,
-        /^The reply to "Again\?" \(GlutWorks coordinator\): Started CSV export in a new worktree from main\./,
+        /^The reply from GlutWorks coordinator: Started CSV export in a new worktree from main\./,
       );
 
-      yield* h.speakAsModel(toolCall("send_message", { project: "glut", text: "Hello" }));
+      yield* h.speakAsModel(toolCall("send_message", { project: "glut", context: "Hello" }));
       assert.include(String((yield* toolResult(h.toModel)).output.error), "Ask which one");
 
       yield* h.speakAsModel(toolCall("read_thread", { thread: "export" }));
@@ -1562,62 +1580,54 @@ describe("VoiceCalls", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("starts research without holding the line, and says the answer when it lands", () =>
+  it.live("sums up a long reply from any thread, not only a coordinator's", () =>
     Effect.gen(function* () {
       const h = yield* harness();
-      const { toPhone } = yield* verifiedCall(h);
-      const { voice } = wordsOn(h, toPhone);
-
-      yield* h.speakAsModel(
-        toolCall("research", {
-          question: "  Why did the CSV tests fail? ",
-          found: "Invoice export is on its tests.",
-        }),
-      );
-      assert.deepInclude((yield* toolResult(h.toModel)).output, { started: true });
-      // The research thread gets the owner's question and what was already found.
+      yield* verifiedCall(h);
+      h.world.reply = `Nothing is running right now. ${"The details go on. ".repeat(20)}I need your yes to install it.`;
+      h.world.summary = { output: [{ content: [{ text: "It needs your yes to install." }] }] };
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: "Is it ready?" }));
+      yield* toolResult(h.toModel);
+      yield* h.runEnded(WORKER, (yield* Queue.take(h.sent)).runId, "completed");
       assert.strictEqual(
-        yield* Queue.take(h.asked),
-        "Why did the CSV tests fail?\nAlready found on the call: Invoice export is on its tests.",
+        (yield* passedOn(h.toModel)).said,
+        "The reply from Invoice export: It needs your yes to install.",
       );
-      yield* TestClock.adjust(FLOOR_TICK_MS);
-      const first = yield* passedOn(h.toModel);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("sends the owner's own words, and never the PIN", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* postWebhook(h.origin, incoming(OWNER));
+      const answer = yield* Queue.take(h.telnyxRequests);
+      yield* joinCall(h.origin, String(answer.body.stream_url));
+      yield* Queue.take(h.toModel);
+      const owner = (delta: string) =>
+        h.speakAsModel({ type: "session.input_transcript.delta", delta });
+      const handedOver = h.speakAsModel({ type: "session.delegation.created" });
+      yield* owner("It's four seven one nine.");
+      yield* handedOver;
+      yield* h.speakAsModel(toolCall("check_pin", { digits: "4719" }));
+      yield* toolResult(h.toModel);
+
+      yield* owner("Can you ask it if it's");
+      yield* owner(" ready to merge?");
+      yield* handedOver;
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: "" }));
+      yield* toolResult(h.toModel);
+      const quoted = (words: string) =>
+        `The owner, on a phone call (transcribed, so a word may be misheard): "${words}"`;
       assert.strictEqual(
-        first.said,
-        `The answer to "Why did the CSV tests fail?": ${QUICK_ANSWER}`,
+        (yield* Queue.take(h.sent)).text,
+        quoted("Can you ask it if it's ready to merge?"),
       );
-      assert.strictEqual(yield* Queue.size(h.sent), 0);
-      yield* voice(first.said);
 
-      // When the research model can't run, the owner hears which model answered instead.
-      const note = "The quick answers model can't run, so the default model answered.";
-      h.world.quick = { status: "answered", answer: QUICK_ANSWER, note };
-      yield* h.speakAsModel(toolCall("research", { question: "What is running?" }));
+      yield* owner("Only that, no tests.");
+      yield* handedOver;
+      yield* h.speakAsModel(toolCall("send_message", { to: "invoice", context: "" }));
       yield* toolResult(h.toModel);
-      yield* Queue.take(h.asked);
-      yield* TestClock.adjust(1_500 + FLOOR_TICK_MS);
-      const second = yield* passedOn(h.toModel);
-      assert.strictEqual(second.said, `The answer to "What is running?": ${QUICK_ANSWER} ${note}`);
-      yield* voice(second.said);
-
-      // Research that outlives the quick thread's wait still lands, as does one that fails.
-      const landed = yield* Deferred.make<QuickAnswers.LateAnswer>();
-      h.world.quick = { status: "working", partial: null, landed: Deferred.await(landed) };
-      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
-      yield* toolResult(h.toModel);
-      yield* Queue.take(h.asked);
-      yield* Deferred.succeed(landed, { answer: "Main is green." });
-      yield* nothingHandedOver(h);
-      yield* TestClock.adjust(1_500 + FLOOR_TICK_MS);
-      const late = yield* passedOn(h.toModel);
-      assert.strictEqual(late.said, 'The answer to "Is main green?": Main is green.');
-      yield* voice(late.said);
-      h.world.quick = { status: "failed", error: "The thread could not start." };
-      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
-      yield* toolResult(h.toModel);
-      yield* Queue.take(h.asked);
-      yield* TestClock.adjust(1_500 + FLOOR_TICK_MS);
-      assert.include((yield* passedOn(h.toModel)).said, "the research failed: The thread could");
+      assert.strictEqual((yield* Queue.take(h.sent)).text, quoted("Only that, no tests."));
     }).pipe(Effect.scoped),
   );
 
@@ -1628,7 +1638,7 @@ describe("VoiceCalls", () => {
       const { owner, voice } = wordsOn(h, toPhone);
 
       yield* owner("Add a CSV export to the app,");
-      yield* h.speakAsModel(toolCall("send_message", { text: "Add a CSV export." }));
+      yield* h.speakAsModel(toolCall("send_message", { context: "Add a CSV export." }));
       yield* toolResult(h.toModel);
       yield* h.runEnded(DEEP_THREAD, (yield* Queue.take(h.deep)).runId, "completed");
       yield* Queue.take(h.replied);
@@ -1656,7 +1666,7 @@ describe("VoiceCalls", () => {
       // Once the voice has been quiet a moment, the reply is said in one line.
       yield* TestClock.adjust(300 + FLOOR_TICK_MS);
       const reply = yield* passedOn(h.toModel);
-      assert.strictEqual(reply.said, `The reply to "Add a CSV export.": ${REPLY}`);
+      assert.strictEqual(reply.said, `The reply from the deep thread: ${REPLY}`);
 
       // The owner speaks before the voice gets to it, so it is handed over again later.
       yield* owner("Wait, one more thing.");
@@ -1725,14 +1735,16 @@ describe("VoiceCalls", () => {
     Effect.gen(function* () {
       const h = yield* harness();
       const { toPhone, phone } = yield* verifiedCall(h);
-      yield* h.speakAsModel(toolCall("research", { question: "Is main green?" }));
+      yield* h.speakAsModel(toolCall("send_message", { context: "Is main green?" }));
       yield* toolResult(h.toModel);
-      yield* Queue.take(h.asked);
+      yield* h.runEnded(DEEP_THREAD, (yield* Queue.take(h.deep)).runId, "completed");
+      yield* Queue.take(h.replied);
+      yield* nothingHandedOver(h);
 
       yield* h.speakAsModel(toolCall("hang_up", {}));
       const held = (yield* toolResult(h.toModel)).output;
       assert.strictEqual(held.ok, false);
-      assert.strictEqual(held.tell, `The answer to "Is main green?": ${QUICK_ANSWER}`);
+      assert.strictEqual(held.tell, `The reply from the deep thread: ${REPLY}`);
       assert.include(String(held.next), "not ending yet");
       // The call stays up: no goodbye is waited for, and the answer is not handed over again.
       yield* TestClock.adjust("5 seconds");
