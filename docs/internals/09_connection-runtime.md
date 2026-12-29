@@ -39,6 +39,38 @@ active connections stay manageable without extending the credential's lifetime.
   missing shell row therefore never proves a thread is deleted—code that deletes data or worktrees
   on absence must verify with the family or server first.
 
+## Slow links spend packets, not bytes
+
+A small message costs its packet, not its contents, so sending fewer packets matters more than
+shorter ones. That holds only while compression can still see the previous copy: its window is
+32 KB, and a longer text sent again costs all of it again. Do not assume compression:
+T3 Connect sockets negotiate it, but temporary Cloudflare tunnels were seen dropping the offer, and
+then every repeated byte is paid for. The `compressed` field of the
+[connection log](../operations/04_observability.md) says what a real client got. `vp run report:link` counts both; see
+[performance checks](16_performance-regressions.md#link-metrics).
+
+- **The link is judged from work already on it.** Each end times the acknowledgements and answers
+  it gets anyway and calls the link constrained from a 250 ms round trip. Nothing probes bandwidth,
+  asks the user, or reads the OS network type, which says nothing about the path to the environment.
+- **The server decides what to send as late as it can.** On a constrained link
+  [`ClientLink`](../../apps/server/src/clientLink.ts) holds thread updates until the client has
+  acknowledged the previous ones, and sidebar updates until something else leaves. Their sources
+  keep merging while they wait, so a slow client gets fewer, newer updates instead of a queue of old
+  ones. Buffering after that point would defeat it: put a new live stream's merge before the wait.
+  Waiting one more round trip between sends was measured and only made clients staler.
+- **Messages written together share a frame**, in both directions. Each end already decodes a JSON
+  array of messages, so this needs no negotiation with older peers.
+- **Traffic proves the link is alive.** Both ends ping only a silent socket. A constrained client
+  with no request waiting pings later still, so an idle dead link can take 40 s to notice there.
+- **Work nobody asked for stays off a constrained link.** Gate a new hover prefetch or periodic
+  report with [`isEnvironmentLinkConstrained`](../../packages/client-runtime/src/environmentLink.ts).
+- **A growing text is sent as what it gained.** Events keep carrying whole texts everywhere else.
+  The server shortens them after coalescing, against what that subscription last delivered, and the
+  RPC session restores them before anything reads the event or advances a cursor. A message and its
+  timeline item share one base, because coalescing can deliver either of them first.
+- **A reconnect names the config sections it holds** and receives only those that changed. The RPC
+  session puts the snapshot back together, so nothing above it sees a partial config.
+
 ## Subscriptions, caching, and mutations
 
 - [Thread detail](../../packages/client-runtime/src/state/threads.ts) separates subscription
