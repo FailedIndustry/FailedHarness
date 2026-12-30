@@ -258,6 +258,10 @@ const elapse = Effect.fn(function* (threadId: ThreadId, requestId: RuntimeReques
   };
 });
 
+const recommending = (...labels: ReadonlyArray<string>) => ({
+  ...question,
+  options: labels.map((label) => ({ label, description: label })),
+});
 const suggestion = { ...question, initialAnswer: "Proposed" };
 const closed = { ...question, allowCustomAnswer: false };
 const approval = { kind: "command", live: { supportsFeedback: true } } satisfies RequestShape;
@@ -287,6 +291,21 @@ it.effect.each<{
     action: "suggested",
     shape: { ...formQuestion, questions: [suggestion] },
     sent: { decision: undefined, feedback: undefined, answers: { answer: "Proposed" } },
+  },
+  {
+    name: "suggested picks the one option labeled as recommended",
+    action: "suggested",
+    shape: { ...formQuestion, questions: [recommending("Postgres (Recommended)", "SQLite")] },
+    sent: { ...noted, answers: { answer: "Postgres (Recommended)" } },
+  },
+  {
+    name: "suggested does not choose between two recommended options",
+    action: "suggested",
+    shape: {
+      ...agentQuestion,
+      questions: [recommending("Postgres (Recommended)", "SQLite (Recommended)")],
+    },
+    sent: noted,
   },
   {
     name: "suggested continues where nothing is suggested",

@@ -31,9 +31,16 @@ export const OWNER_UNREACHABLE_APPROVAL_NOTE =
 
 const isApprovalKind = Schema.is(ProviderRequestKind);
 
+/** Claude and Codex are told to end the label of the option they would pick this way. */
+function recommendedOption({ options }: OrchestrationV2UserInputQuestion) {
+  const recommended = options.filter(({ label }) => /\(recommended\)$/i.test(label));
+  const [only] = recommended;
+  return only !== undefined && recommended.length === 1 ? (only.value ?? only.label) : undefined;
+}
+
 function suggestedAnswers(questions: ReadonlyArray<OrchestrationV2UserInputQuestion>) {
   const answers = questions.flatMap((question) => {
-    const answer = suggestedUserInputAnswer(question);
+    const answer = suggestedUserInputAnswer(question) ?? recommendedOption(question);
     // Pi opens an editor with nothing in it as "", which suggests nothing.
     return answer === undefined || answer.trim() === "" ? [] : [[question.id, answer] as const];
   });

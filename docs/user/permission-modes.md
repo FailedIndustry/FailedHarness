@@ -24,7 +24,7 @@ By default a thread waits for you, however long that takes. To keep an agent wor
 | **Continue without me**      | Tells the agent you can't be reached, so it does what it can without it. | Declined.      |
 | **Stop the run**             | Stops the run.                                                           | Stops the run. |
 
-No rule ever grants an approval. The conversation shows when a rule answered in your place, and you can't change that answer afterwards. Few agents mark a suggested answer in a form T3 Code can use; an option labeled "Recommended" does not count. A question an agent asked without stopping to wait for it stays open, as does one that was open when the server restarted.
+No rule ever grants an approval. The conversation shows when a rule answered in your place, and you can't change that answer afterwards. A suggested answer is one the agent filled in, or the single option it labeled "(Recommended)". A question an agent asked without stopping to wait for it stays open, as does one that was open when the server restarted.
 
 ## Git push hooks below Full access
 
