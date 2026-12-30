@@ -80,6 +80,8 @@ ends; without it, loss and usually the rate stay unknown.
 
 - **Validate first; `ab` refuses a trace that failed or was never tried.** The replay has to
   reproduce the bytes, update ages and disconnects of the version that made the recording.
+- **Updates caught in an outage are listed apart and never judged.** How long they take depends on
+  TCP's pauses, so two runs of one version differ several-fold.
 - **A quiet recording does not know the link's rate**, only that it was at least what got through. The
   replay then borrows the nearest measured rate, or needs `--assume-kbit`. Cellular links also behave
   differently under heavier load ([CellReplay](https://williamsentosa.github.io/files/cellreplay-nsdi25.pdf)),

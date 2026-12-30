@@ -56,6 +56,7 @@ import {
   summarize,
   traceLink,
   visitsOf,
+  updateAges,
   type Workload,
 } from "./trace.ts";
 import { AMBIENT_MODEL, type AgentPlan, LIVE_MODEL, noise } from "./workload-agent.ts";
@@ -373,6 +374,8 @@ const connect = Effect.fn("linkMetrics.connect")(function* (server: Server, surf
 interface ThreadWatch {
   /** Milliseconds from the server recording an event to this client decoding it. */
   staleness: Array<number>;
+  /** When each of those was decoded. */
+  receivedAt: Array<number>;
   sequence: number | undefined;
   items: number;
 }
@@ -418,9 +421,9 @@ const attach = Effect.fn("linkMetrics.attach")(function* (
     if (item.kind !== "event") return;
     watch.items += 1;
     watch.sequence = item.sequence;
-    watch.staleness.push(
-      (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(item.event.occurredAt),
-    );
+    const now = yield* Clock.currentTimeMillis;
+    watch.receivedAt.push(now);
+    watch.staleness.push(now - DateTime.toEpochMillis(item.event.occurredAt));
   });
   yield* client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
     ...THREAD_OPTIONS,
@@ -445,7 +448,12 @@ const attach = Effect.fn("linkMetrics.attach")(function* (
   return session;
 });
 
-const newWatch = (sequence?: number): ThreadWatch => ({ staleness: [], sequence, items: 0 });
+const newWatch = (sequence?: number): ThreadWatch => ({
+  staleness: [],
+  receivedAt: [],
+  sequence,
+  items: 0,
+});
 
 /** Traffic over `seconds`, normalised per minute so windows of different lengths compare. */
 const measureWindow = Effect.fn("linkMetrics.window")(function* (seconds: number) {
@@ -581,7 +589,7 @@ const CONNECT_SETTLES_MS = 5_000;
 const RECONNECT_AFTER = Duration.seconds(1);
 // What one update costs beside its text, measured with `--profile lan`. Random text packs into six
 // bits a character.
-const FRAME_OVERHEAD_BYTES = { compact: 60, json: 260 } as const;
+const FRAME_OVERHEAD_BYTES = { compact: 60, json: 115 } as const;
 const BYTES_PER_CHAR = 0.76;
 
 const charsFor = (bytes: number, compact: boolean) =>
@@ -735,6 +743,7 @@ const replay = Effect.fn("linkMetrics.replay")(function* (
     yield* until(0);
     const before = yield* readTraffic;
     watch.staleness = [];
+    watch.receivedAt = [];
     watch.items = 0;
     yield* until(trace.seconds * 1_000);
     return trafficBetween(before, yield* readTraffic);
@@ -747,17 +756,26 @@ const replay = Effect.fn("linkMetrics.replay")(function* (
   yield* server.stop;
   const timeline = yield* readServerTimeline(server.logs);
   const sentMeanwhile = cutWorkload(timeline, startAt, startAt + trace.seconds * 1_000);
+  const ages = updateAges(
+    watch.staleness.map((ms, index) => {
+      const received = watch.receivedAt[index]! - startAt;
+      return [received - ms, received] as const;
+    }),
+    trace.outages,
+  );
   return {
     downPackets: spent.down.packets,
     upPackets: spent.up.packets,
     downBytes: spent.down.bytes,
     upBytes: spent.up.bytes,
-    stalenessMsP50: percentile(watch.staleness, 0.5),
-    stalenessMsP95: percentile(watch.staleness, 0.95),
+    stalenessMsMean: ages.mean === null ? null : round(ages.mean, 0),
+    stalenessMsP95: ages.p95,
+    worstStalenessInOutageMs: ages.worstInOutage,
     disconnects,
     updates: watch.items,
     measuredRateShare: round(playable.measuredShare, 2),
-    server: sentMeanwhile === undefined ? null : summarize(sentMeanwhile, visits.length),
+    server:
+      sentMeanwhile === undefined ? null : summarize(sentMeanwhile, visits.length, trace.outages),
   };
 });
 
@@ -982,7 +1000,7 @@ const validateCommand = Command.make(
     );
     const summaries = replayed.flatMap(({ server }) => server ?? []);
     const { rows, problems } = compareToRecording(
-      summarize(workload, visitsOf(workload, trace.outages).length),
+      summarize(workload, visitsOf(workload, trace.outages).length, trace.outages),
       summaries,
     );
     if (checkoutVersion !== workload.serverVersion) {
@@ -1016,13 +1034,12 @@ const validateCommand = Command.make(
   ),
 );
 
-const NOT_COMPARED = new Set(["seconds", "updates", "measuredRateShare", "working.updates"]);
+// Shown with their range only: more updates are not worse, and an outage never ends the same twice.
+const NOT_COMPARED = /(^|\.)(seconds|updates|measuredRateShare|worst\w*InOutageMs)$/;
 /** Every number of a report under its path. */
 const flatten = (report: unknown, prefix = ""): ReadonlyArray<readonly [string, number]> =>
   typeof report === "number"
-    ? NOT_COMPARED.has(prefix)
-      ? []
-      : [[prefix, report]]
+    ? [[prefix, report]]
     : typeof report === "object" && report !== null
       ? Object.entries(report).flatMap(([key, value]) =>
           flatten(value, prefix === "" ? key : `${prefix}.${key}`),
@@ -1075,7 +1092,9 @@ const abCommand = Command.make(
         }
       }
     }
-    const { table } = compareSeries(sides[0], sides[1], [
+    const compared = (side: ReadonlyMap<string, ReadonlyArray<number>>) =>
+      new Map([...side].filter(([metric]) => !NOT_COMPARED.test(metric)));
+    const { table } = compareSeries(compared(sides[0]), compared(sides[1]), [
       `${input.rounds} runs a side, lower is better`,
     ]);
     yield* Console.log(

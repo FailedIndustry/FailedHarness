@@ -66,9 +66,10 @@ const Outage = Schema.Struct({
 
 export const Recorded = Schema.Struct({
   downBytes: Schema.Number,
-  updateAgeMsP50: Schema.NullOr(Schema.Number),
+  updateAgeMsMean: Schema.NullOr(Schema.Number),
   updateAgeMsP95: Schema.NullOr(Schema.Number),
   disconnects: Schema.Number,
+  worstAgeInOutageMs: Schema.NullOr(Schema.Number),
 });
 export type Recorded = typeof Recorded.Type;
 
@@ -498,16 +499,48 @@ export function visitsOf(
   return visits;
 }
 
+/**
+ * How long updates took, given as `[from, to]` in the trace's time. Those an outage caught stand
+ * apart: how long they take depends on where TCP's pauses stood when the link came back, so they
+ * differ from run to run on the same link and would drown everything else in a percentile. The mean,
+ * because a link that changes has fast and slow updates, and a median jumps between the two.
+ */
+export function updateAges(
+  updates: ReadonlyArray<readonly [fromMs: number, toMs: number]>,
+  outages: LinkTrace["outages"],
+) {
+  const inOutage = ([fromMs, toMs]: readonly [number, number]) =>
+    outages.some(
+      ({ startMs, endMs, startWithinMs, endWithinMs }) =>
+        fromMs < endMs + endWithinMs && toMs > startMs - startWithinMs,
+    );
+  const age = ([fromMs, toMs]: readonly [number, number]) => toMs - fromMs;
+  const outside = updates.filter((update) => !inOutage(update)).map(age);
+  return {
+    mean: outside.length === 0 ? null : outside.reduce((sum, ms) => sum + ms, 0) / outside.length,
+    p95: percentile(outside, 95),
+    worstInOutage: percentile(updates.filter(inOutage).map(age), 100),
+  };
+}
+
 /** The same numbers for a recording and for its replay, both from the server's own timeline. */
-export function summarize(workload: Workload, visits: number): Recorded {
-  const ages = workload.frames.flatMap(({ kind, answeredAfterMs }) =>
-    kind === "live" && answeredAfterMs !== null ? [answeredAfterMs] : [],
+export function summarize(
+  workload: Workload,
+  visits: number,
+  outages: LinkTrace["outages"],
+): Recorded {
+  const ages = updateAges(
+    workload.frames.flatMap(({ atMs, kind, answeredAfterMs }) =>
+      kind === "live" && answeredAfterMs !== null ? [[atMs, atMs + answeredAfterMs] as const] : [],
+    ),
+    outages,
   );
   return {
     downBytes: workload.frames.reduce((sum, { bytes }) => sum + bytes, 0),
-    updateAgeMsP50: percentile(ages, 50),
-    updateAgeMsP95: percentile(ages, 95),
+    updateAgeMsMean: ages.mean,
+    updateAgeMsP95: ages.p95,
     disconnects: workload.connections.length - visits,
+    worstAgeInOutageMs: ages.worstInOutage,
   };
 }
 
@@ -532,22 +565,22 @@ export function playableSteps(trace: LinkTrace, assumedKbit: number | undefined)
 }
 
 /** How far a replay may be from the recording before the trace says nothing about a change. */
-const TOLERANCE = { downBytes: 0.25, updateAgeMsP50: 0.25, updateAgeMsP95: 0.5 } as const;
+const TOLERANCE = { downBytes: 0.25, updateAgeMsMean: 0.25, updateAgeMsP95: 0.5 } as const;
 
 export function compareToRecording(recorded: Recorded, replayed: ReadonlyArray<Recorded>) {
-  const rows = (["downBytes", "updateAgeMsP50", "updateAgeMsP95", "disconnects"] as const).map(
-    (metric) => {
-      const values = replayed.flatMap((run) => run[metric] ?? []);
-      return {
-        metric,
-        recorded: recorded[metric],
-        replayed: median(values),
-        lowest: values.length === 0 ? null : Math.min(...values),
-        highest: values.length === 0 ? null : Math.max(...values),
-      };
-    },
-  );
+  const judged = ["downBytes", "updateAgeMsMean", "updateAgeMsP95", "disconnects"] as const;
+  const rows = [...judged, "worstAgeInOutageMs" as const].map((metric) => {
+    const values = replayed.flatMap((run) => run[metric] ?? []);
+    return {
+      metric,
+      recorded: recorded[metric],
+      replayed: median(values),
+      lowest: values.length === 0 ? null : Math.min(...values),
+      highest: values.length === 0 ? null : Math.max(...values),
+    };
+  });
   const problems = rows.flatMap(({ metric, recorded, replayed }) => {
+    if (metric === "worstAgeInOutageMs") return [];
     if (recorded === null || replayed === null) return [`${metric}: nothing to compare`];
     const off = Math.abs(replayed - recorded);
     const allowed =

@@ -186,14 +186,16 @@ describe("a trace from a server timeline", () => {
   it.each([
     ["the same numbers", {}, 0],
     ["a few percent off", { downBytes: 110_000, updateAgeMsP95: 1_300 }, 0],
-    ["updates that arrive much sooner", { updateAgeMsP50: 150 }, 1],
+    ["updates that arrive much sooner", { updateAgeMsMean: 150 }, 1],
+    ["an outage that took longer to end", { worstAgeInOutageMs: 20_000 }, 0],
     ["disconnects the recording never had", { disconnects: 3 }, 1],
   ])("judges a replay with %s", (_, change, problems) => {
     const recorded = {
       downBytes: 100_000,
-      updateAgeMsP50: 400,
+      updateAgeMsMean: 400,
       updateAgeMsP95: 1_000,
       disconnects: 0,
+      worstAgeInOutageMs: 9_000,
     };
     const verdict = compareToRecording(recorded, [{ ...recorded, ...change }]);
     assert.lengthOf(verdict.problems, problems);
