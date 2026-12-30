@@ -219,7 +219,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
-    (input) => input.modelSelection === undefined,
+    (input) => input.modelSelection === undefined && input.ownerTimeout === undefined,
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const {
@@ -230,16 +230,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           modelSelection: thread.modelSelection,
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
+          ownerTimeout: thread.ownerTimeout ?? null,
         };
       }),
     ),
     writesThread((input) =>
       Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
         const {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const { modelSelection, ownerTimeout } = input;
+        const setOwnerTimeout = Effect.fnUntraced(function* () {
+          return yield* threads
+            .dispatch({
+              type: "thread.metadata.update",
+              threadId: thread.id,
+              commandId: yield* newCommandId(),
+              ownerTimeout: ownerTimeout ?? null,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+        });
+        if (modelSelection === undefined) {
+          return { sequence: (yield* setOwnerTimeout()).sequence };
+        }
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         yield* refuseAgentModePick({
           callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
@@ -256,6 +270,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
           .pipe(Effect.mapError(dispatchFailure));
+        if (ownerTimeout !== undefined) {
+          return { sequence: (yield* setOwnerTimeout()).sequence };
+        }
         return { sequence: result.sequence };
       }),
     ),

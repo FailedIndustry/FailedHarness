@@ -151,6 +151,10 @@
       "types": "./src/KeyedCoalescingWorker.ts",
       "import": "./src/KeyedCoalescingWorker.ts"
     },
+    "./suggestedAnswers": {
+      "types": "./src/suggestedAnswers.ts",
+      "import": "./src/suggestedAnswers.ts"
+    },
     "./KeyedLock": {
       "types": "./src/KeyedLock.ts",
       "import": "./src/KeyedLock.ts"

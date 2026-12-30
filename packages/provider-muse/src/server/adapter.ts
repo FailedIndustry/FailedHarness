@@ -1251,7 +1251,11 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           nativeRequestRef: nativeRef(nativeId),
           kind,
           status: "pending",
-          responseCapability: { type: "live", providerSessionId: input.providerSessionId },
+          responseCapability: {
+            type: "live",
+            providerSessionId: input.providerSessionId,
+            ...(kind === "user_input" ? { readsTextAnswers: true } : {}),
+          },
           createdAt: previous?.request.createdAt ?? time,
           resolvedAt: null,
         };

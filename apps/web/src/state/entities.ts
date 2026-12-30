@@ -379,6 +379,14 @@ export function waitForThreadShellRemoval(
   });
 }
 
+export function useEnvironmentSupportsOwnerTimeout(environmentId: EnvironmentId | null): boolean {
+  const configs = useServerConfigs();
+  return (
+    environmentId !== null &&
+    configs.get(environmentId)?.environment.capabilities.threadOwnerTimeout === true
+  );
+}
+
 export function useEnvironmentSupportsServerBrowser(environmentId: EnvironmentId | null): boolean {
   const configs = useServerConfigs();
   return (
