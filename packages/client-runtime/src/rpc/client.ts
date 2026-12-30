@@ -39,6 +39,17 @@ export class EnvironmentRpcUnavailableError extends Schema.TaggedError<Environme
   },
 ) {}
 
+export const isEnvironmentUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+
+/** Failures to deliver a change, which do not say whether the server would accept it. */
+export const saysNothingAboutTheChange = (cause: Cause.Cause<unknown>) =>
+  cause.reasons.some(
+    (reason) =>
+      Cause.isInterruptReason(reason) ||
+      (Cause.isFailReason(reason) &&
+        (isEnvironmentUnavailable(reason.error) || isRpcClientError(reason.error))),
+  );
+
 export interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;
   readonly environmentLabel: string;

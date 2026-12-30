@@ -92,3 +92,16 @@ repeated byte is paid for. The `compressed` field of the
   cache.
 - Durable subscriptions follow replacement sessions automatically. Reconnection never auto-replays
   mutations—retry and idempotency belong to each operation.
+- **On a phone, a decision is stored before it is sent.** Approvals, answers and Stop go to
+  [the decision outbox](../../packages/client-runtime/src/state/decisionOutbox.ts), which can resend
+  blindly: the server applies a command id once, refuses answers to closed requests, and drops a
+  Stop meant for an earlier run. Stop must therefore name the run the user saw. Web keeps failing at
+  once, because its user is still there to retry.
+- **The device exchange is one HTTP request, not a socket.** Opening a socket costs about 25 KB, so
+  decisions go up, and a brief of what needs the user comes back, over `/api/device/exchange`. The
+  brief describes the current state within one packet, so its cost does not grow with what was
+  missed. A choice may only appear in it together with the full text it answers.
+- **The operating system runs the app's code to send; it is not handed a prepared request.** DPoP
+  proofs expire within minutes, so a request signed for a later background upload would be refused.
+  A launch made for background work holds the sockets until the app is shown or a queued message
+  needs one.

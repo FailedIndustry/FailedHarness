@@ -54,7 +54,8 @@ import { appAtomRegistry } from "./atom-registry";
 import { useSelectedThreadPendingRequests } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
-import { readEnvironmentScope } from "./session";
+import { usePendingDecisions } from "./pending-decisions";
+import { readEnvironmentScopeDenied } from "./session";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 
@@ -218,9 +219,15 @@ export function useSelectedThreadRequests() {
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApproval = activePendingApprovals[0] ?? null;
+  // One already decided waits for a connection and must not hide the next.
+  const decided = usePendingDecisions(selectedThreadShell?.environmentId ?? null);
+  const isUndecided = ({ requestId }: { readonly requestId: RuntimeRequestId }) =>
+    !decided.has(requestId);
+  const activePendingApproval =
+    activePendingApprovals.find(isUndecided) ?? activePendingApprovals[0] ?? null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const activePendingUserInput =
+    activePendingUserInputs.find(isUndecided) ?? activePendingUserInputs[0] ?? null;
   const questionServerConfigs = useServerConfigs();
   const attachmentDrafts = useAtomValue(
     questionAttachmentDraftsAtom(
@@ -329,7 +336,7 @@ export function useSelectedThreadRequests() {
   ) => {
     if (
       !selectedThreadShell ||
-      !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
+      readEnvironmentScopeDenied(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
@@ -360,7 +367,7 @@ export function useSelectedThreadRequests() {
       !activePendingUserInput ||
       activePendingUserInput.responseCapability === "not_resumable" ||
       !activePendingUserInputAnswers ||
-      !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
+      readEnvironmentScopeDenied(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
@@ -427,7 +434,7 @@ export function useSelectedThreadRequests() {
     setRespondingUserInputId((current) =>
       current === activePendingUserInput.requestId ? null : current,
     );
-    if (result._tag === "Success") {
+    if (result._tag === "Success" && !result.value.queued) {
       collectAnsweredRequestDrafts(
         selectedThreadShell.environmentId,
         selectedThreadShell.id,
@@ -441,7 +448,7 @@ export function useSelectedThreadRequests() {
     if (
       !selectedThreadShell ||
       !activePendingUserInput ||
-      !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
+      readEnvironmentScopeDenied(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
@@ -457,7 +464,7 @@ export function useSelectedThreadRequests() {
     setRespondingUserInputId((current) =>
       current === activePendingUserInput.requestId ? null : current,
     );
-    if (result._tag === "Success") {
+    if (result._tag === "Success" && !result.value.queued) {
       collectAnsweredRequestDrafts(
         selectedThreadShell.environmentId,
         selectedThreadShell.id,

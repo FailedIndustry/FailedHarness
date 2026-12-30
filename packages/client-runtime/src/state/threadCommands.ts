@@ -12,6 +12,7 @@ import {
 
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import type { EnvironmentShellStatus } from "./shell.ts";
+import { createDecisionOutbox } from "./decisionOutbox.ts";
 import { createThreadTriageOutbox } from "./threadTriageOutbox.ts";
 import * as DateTime from "effect/DateTime";
 
@@ -120,11 +121,16 @@ function applySnooze(
       };
 }
 
+const EXCHANGE_UNKNOWN_ATOM = Atom.make<boolean | null>(null);
+
 export function createThreadEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | SecureRandom.SecureRandom | R, E>,
   snapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
   /** Offline settle and snooze are sent once this reports a synchronized shell. */
   shellStatusAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellStatus>,
+  /** Whether the environment takes decisions without a socket; null while unknown. */
+  exchangeSupportedAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean | null> = () =>
+    EXCHANGE_UNKNOWN_ATOM,
 ) {
   const scheduler = createAtomCommandScheduler();
   const concurrency = {
@@ -559,6 +565,68 @@ export function createThreadEnvironmentAtoms<R, E>(
             input: { threadId, commandId, snoozedUntil: action.snoozedUntil },
           }),
   });
+  const decisions = createDecisionOutbox({ runtime, exchangeSupportedAtom });
+  const respondToApproval = decisions.keepUntilDelivered(sent.respondToApproval, ({ input }) => ({
+    command: {
+      type: "runtime-request.respond",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      requestId: input.requestId,
+      decision: input.decision,
+      ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+    },
+  }));
+  const respondToUserInput = decisions.keepUntilDelivered(sent.respondToUserInput, ({ input }) => ({
+    command: {
+      type: "runtime-request.respond",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      requestId: input.requestId,
+      answers: input.answers,
+      ...(input.attachmentsByQuestionId === undefined
+        ? {}
+        : { attachmentsByQuestionId: input.attachmentsByQuestionId }),
+    },
+  }));
+  const dismissUserInput = decisions.keepUntilDelivered(sent.dismissUserInput, ({ input }) => ({
+    command: {
+      type: "thread.user-input.dismiss",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      requestId: input.requestId,
+    },
+  }));
+  const queuedInterruptTurn = decisions.keepUntilDelivered(
+    sent.interruptTurn,
+    ({ environmentId, input }, registry) => {
+      // A native subagent's run is only known to the server.
+      if (input.subagentId !== undefined) return null;
+      const seenRun =
+        input.runId ??
+        registry
+          .get(snapshotAtom(environmentId))
+          ?.threads.find((thread) => thread.id === input.threadId)?.latestRunId;
+      return seenRun == null
+        ? null
+        : {
+            command: {
+              type: "thread.stop",
+              commandId: input.commandId,
+              threadId: input.threadId,
+            },
+            onlyDuringRun: seenRun,
+          };
+    },
+  );
+  const pendingSyncAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlySet<ThreadId> => {
+      const triaged = get(triage.pendingSyncAtom(environmentId));
+      const decided = get(decisions.pendingAtom(environmentId));
+      return decided.length === 0
+        ? triaged
+        : new Set([...triaged, ...decided.map((entry) => entry.decision.command.threadId)]);
+    }),
+  );
   const optimistic = createOptimisticThreadLifecycle(triage.snapshotAtom);
   const settle = optimistic.wrap(commands.settle, (thread, _input, now, accepted) =>
     applySettle(thread, now, accepted),
@@ -601,7 +669,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     mcpSignedInAtom,
     snapshotAtom: optimistic.snapshotAtom,
     pendingThreadIdsAtom: optimistic.pendingThreadIdsAtom,
-    pendingSyncAtom: triage.pendingSyncAtom,
+    pendingSyncAtom,
+    respondToApproval,
+    respondToUserInput,
+    dismissUserInput,
+    interruptTurn: queuedInterruptTurn,
+    decisions,
     // Queued inside the optimistic update, so it stays shown until the queued entry replaces it.
     settle: optimistic.wrap(
       triage.queueWhenOffline(commands.settle, () => ({ type: "settle" as const })),

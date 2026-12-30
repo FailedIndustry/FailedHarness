@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { environmentThreadDetails, useEnvironmentThread } from "./threads";
+import { environmentThreadDetails, openRequestsAtom, useEnvironmentThread } from "./threads";
 import { useThreadSelection } from "./use-thread-selection";
 
 const EMPTY_THREAD_PROJECTION_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
@@ -104,6 +104,6 @@ export function useSelectedThreadPendingRequests() {
   return useAtomValue(
     selectedThreadDetailRef === null
       ? EMPTY_PENDING_REQUESTS_ATOM
-      : environmentThreadDetails.pendingRequestsAtom(selectedThreadDetailRef),
+      : openRequestsAtom(selectedThreadDetailRef),
   );
 }

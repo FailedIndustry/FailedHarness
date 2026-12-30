@@ -3479,7 +3479,6 @@
   "c0e935e82c6c7ff0": "Mover {tab} para cima",
   "5f562a95198fb06f": "Mover {tab} para baixo",
   "c72fe899b28f3f2f": "Redefinir abas",
-  "987d2f0e75e37fc7": "As notificações exigem {product} nesta build do app.",
   "fe82d02a0fb8f2f9": "Instale uma build mais nova do app para ativar as notificações",
   "cf77d0d6fcfd8871": "Notificações indisponíveis",
   "a54ab9f2dca595ac": "Não foi possível solicitar permissão de notificação.",
@@ -5920,5 +5919,18 @@
   "e32d8d9818ff82d1": "Nota para uma marcação",
   "a9cd9a11bd4b5361": "Agora",
   "95a2c26d22e035c3": "Últimos {seconds} s",
-  "7eada83fd4aa469c": "Adicionar marcação"
+  "7eada83fd4aa469c": "Adicionar marcação",
+  "05f26214a3525164": "Sua decisão não foi usada",
+  "79b2c0467213b8d5": "A solicitação já tinha sido encerrada.",
+  "cff84ea88171b008": "Aguardando sua resposta",
+  "5f52d1c1d60fbb6b": "A execução falhou",
+  "9ef4c3409d9f7654": "As notificações instantâneas exigem {product} nesta build do app.",
+  "46a115477f09d708": "Em segundo plano",
+  "e047c213974a2be9": "Seu dispositivo decide quando isso é executado, muitas vezes só algumas vezes por dia.",
+  "3f6b4e0280b1d034": "Verifica a cada 15 minutos, aproximadamente, enquanto você tiver conexão.",
+  "10fa3e9f0cef4db0": "Verificar perguntas e trabalho concluído",
+  "247beefec4954a45": "Sua decisão",
+  "ebcf0196f467c507": "Dispensada sem responder",
+  "5bdb74ae2ceb4057": "Suas respostas",
+  "a302edef32f79775": "Salvo neste dispositivo. Será enviado quando você estiver conectado."
 }

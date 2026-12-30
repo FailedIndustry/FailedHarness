@@ -1,6 +1,6 @@
 import {
   makeThreadTriageOutboxStore,
-  ThreadTriageOutboxStorageError,
+  DeviceOutboxStorageError,
 } from "@t3tools/client-runtime/platform";
 import * as Effect from "effect/Effect";
 
@@ -15,6 +15,6 @@ export const mobileThreadTriageOutboxStore = makeThreadTriageOutboxStore((next) 
       const value = next(file.exists ? await file.text() : null);
       if (value !== null) await writeFileAtomically(file, value);
     },
-    catch: (cause) => new ThreadTriageOutboxStorageError({ cause }),
+    catch: (cause) => new DeviceOutboxStorageError({ cause }),
   }),
 );

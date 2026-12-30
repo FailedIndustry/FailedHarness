@@ -3479,7 +3479,6 @@
   "c0e935e82c6c7ff0": "Monter {tab}",
   "5f562a95198fb06f": "Descendre {tab}",
   "c72fe899b28f3f2f": "Réinitialiser les onglets",
-  "987d2f0e75e37fc7": "Les notifications nécessitent {product} dans ce build de l’app.",
   "fe82d02a0fb8f2f9": "Installez un build plus récent de l’app pour activer les notifications",
   "cf77d0d6fcfd8871": "Notifications indisponibles",
   "a54ab9f2dca595ac": "Impossible de demander l’autorisation de notification.",
@@ -5920,5 +5919,18 @@
   "e32d8d9818ff82d1": "Note pour une marque",
   "a9cd9a11bd4b5361": "À l'instant",
   "95a2c26d22e035c3": "{seconds} dernières s",
-  "7eada83fd4aa469c": "Ajouter une marque"
+  "7eada83fd4aa469c": "Ajouter une marque",
+  "05f26214a3525164": "Votre décision n’a pas été prise en compte",
+  "79b2c0467213b8d5": "La demande était déjà close.",
+  "cff84ea88171b008": "En attente de votre réponse",
+  "5f52d1c1d60fbb6b": "L’exécution a échoué",
+  "9ef4c3409d9f7654": "Les notifications instantanées nécessitent {product} dans ce build de l’app.",
+  "46a115477f09d708": "En arrière-plan",
+  "e047c213974a2be9": "Votre appareil décide du moment, souvent quelques fois par jour seulement.",
+  "3f6b4e0280b1d034": "Vérifie environ toutes les 15 minutes tant que vous avez une connexion.",
+  "10fa3e9f0cef4db0": "Vérifier les questions et le travail terminé",
+  "247beefec4954a45": "Votre décision",
+  "ebcf0196f467c507": "Ignoré sans réponse",
+  "5bdb74ae2ceb4057": "Vos réponses",
+  "a302edef32f79775": "Enregistré sur cet appareil. Envoi dès que vous êtes connecté."
 }

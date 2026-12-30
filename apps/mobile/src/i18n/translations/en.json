@@ -3486,7 +3486,6 @@
   "c0e935e82c6c7ff0": "Move {tab} up",
   "5f562a95198fb06f": "Move {tab} down",
   "c72fe899b28f3f2f": "Reset tabs",
-  "987d2f0e75e37fc7": "Notifications require {product} in this app build.",
   "fe82d02a0fb8f2f9": "Install a newer app build to enable notifications",
   "cf77d0d6fcfd8871": "Notifications unavailable",
   "a54ab9f2dca595ac": "Could not request notification permission.",
@@ -5928,5 +5927,18 @@
   "e32d8d9818ff82d1": "Note for a mark",
   "a9cd9a11bd4b5361": "Just now",
   "95a2c26d22e035c3": "Last {seconds}s",
-  "7eada83fd4aa469c": "Add mark"
+  "7eada83fd4aa469c": "Add mark",
+  "05f26214a3525164": "Your decision was not used",
+  "79b2c0467213b8d5": "The request had already closed.",
+  "cff84ea88171b008": "Waiting for your answer",
+  "5f52d1c1d60fbb6b": "The run failed",
+  "9ef4c3409d9f7654": "Instant notifications require {product} in this app build.",
+  "46a115477f09d708": "In the background",
+  "e047c213974a2be9": "Your device decides when this runs, often only a few times a day.",
+  "3f6b4e0280b1d034": "Checks about every 15 minutes while you have a connection.",
+  "10fa3e9f0cef4db0": "Check for questions and finished work",
+  "247beefec4954a45": "Your decision",
+  "ebcf0196f467c507": "Dismissed without answering",
+  "5bdb74ae2ceb4057": "Your answers",
+  "a302edef32f79775": "Saved on this device. Sends when you're connected."
 }

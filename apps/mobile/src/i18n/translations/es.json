@@ -3479,7 +3479,6 @@
   "c0e935e82c6c7ff0": "Subir {tab}",
   "5f562a95198fb06f": "Bajar {tab}",
   "c72fe899b28f3f2f": "Restablecer pestañas",
-  "987d2f0e75e37fc7": "Las notificaciones requieren {product} en esta compilación de la app.",
   "fe82d02a0fb8f2f9": "Instala una compilación más reciente de la app para activar las notificaciones",
   "cf77d0d6fcfd8871": "Notificaciones no disponibles",
   "a54ab9f2dca595ac": "No se pudo solicitar el permiso de notificaciones.",
@@ -5920,5 +5919,18 @@
   "e32d8d9818ff82d1": "Nota para una marca",
   "a9cd9a11bd4b5361": "Justo ahora",
   "95a2c26d22e035c3": "Últimos {seconds} s",
-  "7eada83fd4aa469c": "Añadir marca"
+  "7eada83fd4aa469c": "Añadir marca",
+  "05f26214a3525164": "Tu decisión no se usó",
+  "79b2c0467213b8d5": "La solicitud ya se había cerrado.",
+  "cff84ea88171b008": "Esperando tu respuesta",
+  "5f52d1c1d60fbb6b": "La ejecución falló",
+  "9ef4c3409d9f7654": "Las notificaciones instantáneas requieren {product} en esta compilación de la app.",
+  "46a115477f09d708": "En segundo plano",
+  "e047c213974a2be9": "Tu dispositivo decide cuándo se ejecuta, a menudo solo unas pocas veces al día.",
+  "3f6b4e0280b1d034": "Comprueba aproximadamente cada 15 minutos mientras tengas conexión.",
+  "10fa3e9f0cef4db0": "Buscar preguntas y trabajo terminado",
+  "247beefec4954a45": "Tu decisión",
+  "ebcf0196f467c507": "Descartada sin responder",
+  "5bdb74ae2ceb4057": "Tus respuestas",
+  "a302edef32f79775": "Guardado en este dispositivo. Se envía cuando tengas conexión."
 }

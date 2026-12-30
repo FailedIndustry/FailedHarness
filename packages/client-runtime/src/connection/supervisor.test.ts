@@ -310,6 +310,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
               check === "answered" ? "ready" : check,
             ),
           ),
+        prepare: () => Effect.die("unused"),
         checkHost: (prepared) =>
           options?.checkHost?.(prepared) ??
           Effect.succeed<ConnectionDriver.RouteCheck>("unchecked"),

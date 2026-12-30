@@ -3485,7 +3485,6 @@
   "c0e935e82c6c7ff0": "Flytta upp {tab}",
   "5f562a95198fb06f": "Flytta ned {tab}",
   "c72fe899b28f3f2f": "Återställ flikar",
-  "987d2f0e75e37fc7": "Aviseringar kräver {product} i den här appversionen.",
   "fe82d02a0fb8f2f9": "Installera en nyare appversion för att aktivera aviseringar",
   "cf77d0d6fcfd8871": "Aviseringar är inte tillgängliga",
   "a54ab9f2dca595ac": "Kunde inte begära behörighet för aviseringar.",
@@ -5926,5 +5925,18 @@
   "e32d8d9818ff82d1": "Anteckning för en markering",
   "a9cd9a11bd4b5361": "Just nu",
   "95a2c26d22e035c3": "Senaste {seconds} s",
-  "7eada83fd4aa469c": "Lägg till markering"
+  "7eada83fd4aa469c": "Lägg till markering",
+  "05f26214a3525164": "Ditt beslut användes inte",
+  "79b2c0467213b8d5": "Begäran var redan stängd.",
+  "cff84ea88171b008": "Väntar på ditt svar",
+  "5f52d1c1d60fbb6b": "Körningen misslyckades",
+  "9ef4c3409d9f7654": "Direktaviseringar kräver {product} i den här appversionen.",
+  "46a115477f09d708": "I bakgrunden",
+  "e047c213974a2be9": "Din enhet avgör när detta körs, ofta bara några gånger om dagen.",
+  "3f6b4e0280b1d034": "Kontrollerar ungefär var 15:e minut när du har en anslutning.",
+  "10fa3e9f0cef4db0": "Sök efter frågor och färdigt arbete",
+  "247beefec4954a45": "Ditt beslut",
+  "ebcf0196f467c507": "Stängd utan svar",
+  "5bdb74ae2ceb4057": "Dina svar",
+  "a302edef32f79775": "Sparat på den här enheten. Skickas när du är ansluten."
 }

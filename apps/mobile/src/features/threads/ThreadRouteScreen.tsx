@@ -71,7 +71,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  readEnvironmentScope,
+  readEnvironmentScopeDenied,
+  useEnvironmentScope,
+} from "../../state/session";
 import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
@@ -690,7 +694,7 @@ function ThreadRouteContent(
   const handleStopThread = () => {
     if (
       !selectedThread ||
-      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
+      readEnvironmentScopeDenied(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
       composer.interruptibleRunId === null
     ) {
       return;

@@ -37,6 +37,8 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "../../lib/threadActivity";
+import { usePendingDecisions } from "../../state/pending-decisions";
+import { QueuedDecision } from "./QueuedDecision";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -126,7 +128,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const questionCount = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
-  const responseDisabled = !canRespond || isResponding;
+  const queued = usePendingDecisions(props.environmentId).get(props.pendingUserInput.requestId);
+  const responseDisabled = !canRespond || isResponding || queued !== undefined;
   const setDirection = markdownProseDirection(
     props.pendingUserInput.questions
       .flatMap((question) => [
@@ -379,14 +382,25 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           );
         })}
       </ScrollView>
-      <Button
-        label={gt("Submit answers")}
-        fullWidth
-        tone={props.answers ? "primary" : "secondary"}
-        disabled={!props.canOperateThread || responseDisabled || props.answers === null}
-        onPress={() => void props.onSubmit()}
-      />
-      {props.pendingUserInput.dismissible ? (
+      {queued ? (
+        <QueuedDecision
+          entry={queued}
+          choice={
+            queued.decision.command.type === "thread.user-input.dismiss"
+              ? gt("Dismissed without answering")
+              : gt("Your answers")
+          }
+        />
+      ) : (
+        <Button
+          label={gt("Submit answers")}
+          fullWidth
+          tone={props.answers ? "primary" : "secondary"}
+          disabled={!props.canOperateThread || responseDisabled || props.answers === null}
+          onPress={() => void props.onSubmit()}
+        />
+      )}
+      {props.pendingUserInput.dismissible && !queued ? (
         <Button
           label={gt("Dismiss without answering")}
           tone="text"

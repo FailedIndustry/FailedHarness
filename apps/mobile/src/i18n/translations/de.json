@@ -3484,7 +3484,6 @@
   "c0e935e82c6c7ff0": "{tab} nach oben verschieben",
   "5f562a95198fb06f": "{tab} nach unten verschieben",
   "c72fe899b28f3f2f": "Tabs zurücksetzen",
-  "987d2f0e75e37fc7": "Benachrichtigungen erfordern {product} in diesem App-Build.",
   "fe82d02a0fb8f2f9": "Installiere einen neueren App-Build, um Benachrichtigungen zu aktivieren",
   "cf77d0d6fcfd8871": "Benachrichtigungen nicht verfügbar",
   "a54ab9f2dca595ac": "Benachrichtigungsberechtigung konnte nicht angefordert werden.",
@@ -5926,5 +5925,18 @@
   "e32d8d9818ff82d1": "Notiz für eine Markierung",
   "a9cd9a11bd4b5361": "Gerade eben",
   "95a2c26d22e035c3": "Letzte {seconds} s",
-  "7eada83fd4aa469c": "Markierung hinzufügen"
+  "7eada83fd4aa469c": "Markierung hinzufügen",
+  "05f26214a3525164": "Deine Entscheidung wurde nicht verwendet",
+  "79b2c0467213b8d5": "Die Anfrage war bereits geschlossen.",
+  "cff84ea88171b008": "Wartet auf deine Antwort",
+  "5f52d1c1d60fbb6b": "Der Lauf ist fehlgeschlagen",
+  "9ef4c3409d9f7654": "Sofortige Benachrichtigungen erfordern {product} in diesem App-Build.",
+  "46a115477f09d708": "Im Hintergrund",
+  "e047c213974a2be9": "Dein Gerät entscheidet, wann dies läuft, oft nur ein paar Mal am Tag.",
+  "3f6b4e0280b1d034": "Prüft etwa alle 15 Minuten, solange du eine Verbindung hast.",
+  "10fa3e9f0cef4db0": "Auf Fragen und fertige Arbeit prüfen",
+  "247beefec4954a45": "Deine Entscheidung",
+  "ebcf0196f467c507": "Ohne Antwort geschlossen",
+  "5bdb74ae2ceb4057": "Deine Antworten",
+  "a302edef32f79775": "Auf diesem Gerät gespeichert. Wird gesendet, sobald du verbunden bist."
 }

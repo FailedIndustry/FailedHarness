@@ -11,7 +11,12 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  RuntimeRequestId,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -38,6 +43,12 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.statusAtom,
+  Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const config = get(serverEnvironment.configValueAtom(environmentId));
+      return config === null ? null : config.environment.capabilities.deviceExchange === true;
+    }),
+  ),
 );
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
@@ -65,9 +76,27 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   snapshotAtom: steadyShells.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 }).navigationThreadShellsAtom;
+const openRequestsAtomFamily = Atom.family((ref: ScopedThreadRef) =>
+  Atom.make((get) => {
+    const requests = get(environmentThreadDetails.pendingRequestsAtom(ref));
+    const accepted = get(threadEnvironment.decisions.acceptedAtom);
+    if (requests === null || accepted.size === 0) return requests;
+    const isOpen = ({ requestId }: { readonly requestId: RuntimeRequestId }) =>
+      !accepted.has(requestId);
+    return requests.approvals.every(isOpen) && requests.userInputs.every(isOpen)
+      ? requests
+      : {
+          approvals: requests.approvals.filter(isOpen),
+          userInputs: requests.userInputs.filter(isOpen),
+        };
+  }),
+);
+/** A thread's requests, without those answered before the thread itself caught up. */
+export const openRequestsAtom = ({ environmentId, threadId }: ScopedThreadRef) =>
+  openRequestsAtomFamily({ environmentId, threadId });
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
-  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  pendingRequestsAtom: openRequestsAtom,
 });
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.

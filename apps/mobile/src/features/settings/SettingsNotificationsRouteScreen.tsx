@@ -21,7 +21,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Platform } from "react-native";
+import { Linking, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { m as resolveMessage } from "../../i18n/messages";
 
@@ -30,6 +30,7 @@ import {
   createEnvironmentCommand,
   isAtomCommandInterrupted,
   reportAtomCommandResult,
+  runAtomCommand,
   settleAsyncResult,
   settlePromise,
   squashAtomCommandFailure,
@@ -196,15 +197,70 @@ export function SettingsNotificationsRouteScreen() {
           contentInsetAdjustmentBehavior="automatic"
           contentContainerClassName="px-5 pt-4"
         >
-          <Text className="text-base text-foreground-muted">
-            {gt("Notifications require {product} in this app build.", { product: "T3 Connect" })}
-          </Text>
+          <View className="gap-6">
+            <BackgroundAlertsSection />
+            <Text className="text-base text-foreground-muted">
+              {gt("Instant notifications require {product} in this app build.", {
+                product: "T3 Connect",
+              })}
+            </Text>
+          </View>
         </ScrollView>
       </SettingsScreen>
     );
   }
 
   return <ConfiguredSettingsNotificationsRouteScreen />;
+}
+
+/** The app's own check, which needs no push service and works on any connection. */
+function BackgroundAlertsSection() {
+  const gt = useGT();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const permission = useAtomValue(notificationStatusAtom);
+  const setPermission = useAtomSet(notificationStatusAtom);
+  const wanted =
+    !AsyncResult.isSuccess(preferences) || preferences.value.backgroundAlerts !== false;
+
+  const change = async (enabled: boolean) => {
+    if (enabled && permission !== "enabled") {
+      const result = await settleAsyncResult(() =>
+        runtime.runPromiseExit(requestAgentNotificationPermission),
+      );
+      if (result._tag === "Failure" || result.value.type !== "granted") {
+        Dialog.alert(
+          gt("Notifications disabled"),
+          gt("Notifications were denied for this app. Open Settings to enable them."),
+          [
+            { text: gt("Cancel"), style: "cancel" },
+            { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+          ],
+        );
+        return;
+      }
+      setPermission("enabled");
+    }
+    void runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundAlerts: enabled });
+  };
+
+  return (
+    <SettingsSection
+      title={gt("In the background")}
+      footer={
+        Platform.OS === "ios"
+          ? gt("Your device decides when this runs, often only a few times a day.")
+          : gt("Checks about every 15 minutes while you have a connection.")
+      }
+    >
+      <SettingsSwitchRow
+        icon="bell.badge"
+        label={gt("Check for questions and finished work")}
+        disabled={permission === "checking" || permission === "unsupported"}
+        value={permission === "enabled" && wanted}
+        onValueChange={(enabled) => void change(enabled)}
+      />
+    </SettingsSection>
+  );
 }
 
 function ConfiguredSettingsNotificationsRouteScreen() {
@@ -627,6 +683,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
             />
           ) : null}
         </SettingsSection>
+        <BackgroundAlertsSection />
       </ScrollView>
     </SettingsScreen>
   );

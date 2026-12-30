@@ -271,6 +271,12 @@ const config: ExpoConfig = {
       `applinks:${HOSTED_APP_HOST}`,
     ],
     entitlements: {
+      // Carriers can limit satellite links to apps that declare a category. The second key says the
+      // app works at satellite speeds, which removes the system's prompt to use the network.
+      "com.apple.developer.networking.carrier-constrained.appcategory": [
+        "interactive-productivity-8013",
+      ],
+      "com.apple.developer.networking.carrier-constrained.app-optimized": true,
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
     infoPlist: {
@@ -479,6 +485,8 @@ const config: ExpoConfig = {
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
+    "expo-background-task",
+    "./plugins/withAndroidSatelliteData.cjs",
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",

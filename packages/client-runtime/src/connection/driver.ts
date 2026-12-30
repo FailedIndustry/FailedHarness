@@ -46,10 +46,12 @@ export interface RouteConnection {
   readonly session: RpcSession.RpcSession;
 }
 
-export interface EnvironmentConnectionLease extends RouteConnection {
+interface RefusedRoutes {
   /** Saved routes whose host refused this device's credential before another route connected. */
   readonly refusedRouteIds: ReadonlyArray<string>;
 }
+
+export interface EnvironmentConnectionLease extends RouteConnection, RefusedRoutes {}
 
 export type RouteCheck = "answered" | "silent" | "unchecked";
 /**
@@ -75,18 +77,25 @@ export class ConnectionDriver extends Context.Service<
       entry: ConnectionCatalogEntry,
       route: ConnectionRoute,
     ) => Effect.Effect<RoutePreflight>;
+    /** Finds a route that answers and signs in on it, without opening a socket. */
+    readonly prepare: (
+      entry: ConnectionCatalogEntry,
+    ) => Effect.Effect<PreparedConnection, ConnectionAttemptError>;
     /** Asks the host behind a live session to answer a fresh request on the session's own origin. */
     readonly checkHost: (prepared: PreparedConnection) => Effect.Effect<RouteCheck>;
   }
 >()("@t3tools/client-runtime/connection/driver/ConnectionDriver") {}
 
-export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <R>(
+export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <
+  A extends object,
+  R,
+>(
   entry: ConnectionCatalogEntry,
   checkRoute: (route: ConnectionRoute) => Effect.Effect<RouteCheck>,
   connectRoute: (
     route: ConnectionRoute,
-  ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
-) {
+  ) => Effect.Effect<A, ConnectionAttemptError, R | Scope.Scope>,
+): Effect.fn.Return<A & RefusedRoutes, ConnectionAttemptError, R | Scope.Scope> {
   const routes = usableRoutes(entry);
   const checks =
     routes.length === 1
@@ -273,6 +282,18 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const prepare = (entry: ConnectionCatalogEntry) =>
+    connectOverRoutes(
+      entry,
+      (route) => checkRoute(entry, route),
+      (route) =>
+        resolver.prepare(routeEntry(entry, route)).pipe(Effect.map((prepared) => ({ prepared }))),
+    ).pipe(
+      Effect.map(({ prepared }) => prepared),
+      Effect.scoped,
+      Effect.withSpan("ConnectionDriver.prepare"),
+    );
+
   const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
     preflightRoute(
       sendsTokenInClear(connectionRoutes(entry), route)
@@ -281,7 +302,7 @@ export const make = Effect.gen(function* () {
       resolver.prepare(routeEntry(entry, route)),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
 
-  return ConnectionDriver.of({ connect, preflight, checkHost });
+  return ConnectionDriver.of({ connect, preflight, prepare, checkHost });
 });
 
 export const layer = Layer.effect(ConnectionDriver, make);

@@ -3321,18 +3321,56 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+const OrchestrationV2ThreadStopCommand = Schema.Struct({
+  type: Schema.Literal("thread.stop"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  reason: Schema.optional(Schema.String),
+  /**
+   * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
+   * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
+   */
+  stopDelegatedTasks: Schema.optional(Schema.Boolean),
+});
+
+const OrchestrationV2RunInterruptCommand = Schema.Struct({
+  type: Schema.Literal("run.interrupt"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  runId: RunId,
+  reason: Schema.optional(Schema.String),
+  holdQueue: Schema.optional(Schema.Boolean),
+});
+
+const OrchestrationV2RuntimeRequestRespondCommand = Schema.Struct({
+  type: Schema.Literal("runtime-request.respond"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  decision: Schema.optional(ProviderApprovalDecision),
+  feedback: Schema.optional(Schema.String),
+  answers: Schema.optional(ProviderUserInputAnswers),
+  attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+});
+
+const OrchestrationV2UserInputDismissCommand = Schema.Struct({
+  type: Schema.Literal("thread.user-input.dismiss"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+});
+
+/** What a person decides about work in progress. A device can hold one until it has a connection. */
+export const OrchestrationV2DecisionCommand = Schema.Union([
+  OrchestrationV2RuntimeRequestRespondCommand,
+  OrchestrationV2UserInputDismissCommand,
+  OrchestrationV2ThreadStopCommand,
+  OrchestrationV2RunInterruptCommand,
+]);
+export type OrchestrationV2DecisionCommand = typeof OrchestrationV2DecisionCommand.Type;
+
 export const OrchestrationV2Command = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("thread.stop"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    reason: Schema.optional(Schema.String),
-    /**
-     * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
-     * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
-     */
-    stopDelegatedTasks: Schema.optional(Schema.Boolean),
-  }),
+  OrchestrationV2ThreadStopCommand,
   Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
@@ -3711,14 +3749,7 @@ export const OrchestrationV2Command = Schema.Union([
     runId: RunId,
     subagentId: NodeId,
   }),
-  Schema.Struct({
-    type: Schema.Literal("run.interrupt"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    runId: RunId,
-    reason: Schema.optional(Schema.String),
-    holdQueue: Schema.optional(Schema.Boolean),
-  }),
+  OrchestrationV2RunInterruptCommand,
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),
     commandId: CommandId,
@@ -3761,22 +3792,8 @@ export const OrchestrationV2Command = Schema.Union([
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
-  Schema.Struct({
-    type: Schema.Literal("runtime-request.respond"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-    decision: Schema.optional(ProviderApprovalDecision),
-    feedback: Schema.optional(Schema.String),
-    answers: Schema.optional(ProviderUserInputAnswers),
-    attachmentsByQuestionId: Schema.optional(UserInputAttachments),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.user-input.dismiss"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-  }),
+  OrchestrationV2RuntimeRequestRespondCommand,
+  OrchestrationV2UserInputDismissCommand,
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback"),
     restoreFiles: Schema.optional(Schema.Boolean),
