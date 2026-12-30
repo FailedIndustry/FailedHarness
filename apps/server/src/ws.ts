@@ -270,7 +270,9 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
+import packageJson from "../package.json" with { type: "json" };
 import * as ConnectionLog from "./observability/ConnectionLog.ts";
+import * as ConnectionTimeline from "./observability/ConnectionTimeline.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -4088,9 +4090,10 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
+        const device = session.proofKeyThumbprint ?? session.sessionId;
         const connectionLog = yield* ConnectionLog.ConnectionLog;
         const followed = yield* connectionLog.follow({
-          device: session.proofKeyThumbprint ?? session.sessionId,
+          device,
           client: { ...clientAnalyticsProps, sessionId: session.sessionId },
           compressed:
             compactWire ||
@@ -4101,6 +4104,19 @@ export const layer = Layer.unwrap(
           }),
           roundTrips: link.roundTrips,
         });
+        const connectionTimeline = yield* ConnectionTimeline.ConnectionTimeline;
+        const timed =
+          clientAnalyticsProps.surface === "mobile"
+            ? yield* connectionTimeline.follow({
+                describe: {
+                  device,
+                  serverVersion: packageJson.version,
+                  appVersion: clientAnalyticsProps.appVersion,
+                  compact: compactWire,
+                },
+                bytesWritten: () => incoming.socket.bytesWritten,
+              })
+            : (socket: Socket.Socket) => socket;
         const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
         const framed = (socket: Socket.Socket) => {
           if (compactWire) return writeCompactFrames(followed(socket));
@@ -4114,7 +4130,7 @@ export const layer = Layer.unwrap(
             Object.create(request, {
               upgrade: {
                 value: Effect.map(request.upgrade, (socket) =>
-                  batchSocketWrites(withSocketHeartbeat(framed(socket)), link.gather),
+                  batchSocketWrites(withSocketHeartbeat(timed(framed(socket))), link.gather),
                 ),
               },
             }),

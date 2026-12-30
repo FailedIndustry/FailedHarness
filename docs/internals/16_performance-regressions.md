@@ -52,7 +52,8 @@ netem (`--profile slow-3g`, `edge`, `lte` or `lan`), in a private network namesp
 root. It counts IP packets each way for an idle client, one watching a working thread, a blackout
 and a reconnect, and how stale the client gets.
 
-- Compare checkouts by running it in each at the same time, so machine load hits both.
+- Compare checkouts with `ab <checkoutA> <checkoutB>`, which runs both at the same time, so machine
+  load hits both. Server and client come from each checkout, whose dependencies must be installed.
 - Run `--answer long` too. The default short messages repeat so much that compression hides what a
   real answer costs.
 - Run `--compression off` for a client behind a proxy that drops WebSocket compression.
@@ -62,6 +63,31 @@ and a reconnect, and how stale the client gets.
   backoff stood when the link returned.
 - Fewer packets with worse staleness is not a win. Read both.
 - `lan` and `lte` should barely move when a change targets slow links.
+
+### Replaying a recorded link
+
+A profile is a guess. A trace is what one phone's link did, together with what the server sent then:
+
+```sh
+vp run report:link convert --timeline client-timeline-<day>.ndjson --pcap <capture> --out phone.json
+vp run report:link validate phone.json <checkout that was live then>
+vp run report:link ab <checkoutA> <checkoutB> --trace phone.json
+```
+
+The server writes the timeline (see [observability](../operations/04_observability.md)). The capture
+comes from [`gateway/`](../../scripts/metrics/link/gateway), run where the phone's own TCP connection
+ends; without it, loss and usually the rate stay unknown.
+
+- **Validate first; `ab` refuses a trace that failed or was never tried.** The replay has to
+  reproduce the bytes, update ages and disconnects of the version that made the recording.
+- **A quiet recording does not know the link's rate**, only that it was at least what got through. The
+  replay then borrows the nearest measured rate, or needs `--assume-kbit`. Cellular links also behave
+  differently under heavier load ([CellReplay](https://williamsentosa.github.io/files/cellreplay-nsdi25.pdf)),
+  so do not trust a trace for a version that sends much more than the recorded one.
+- **The replay offers random text of the recorded sizes.** It shows what timing, merging and envelopes
+  cost. A change that compresses real content better needs the transfer budgets instead.
+- To check the converter, record a simulated link: `T3_LINK_METRICS_KEEP_LOGS=<dir>` keeps the
+  server's timeline of a run whose settings you know.
 
 ## Server process metrics
 
