@@ -85,6 +85,8 @@ const REPLAY_AGENT = new URL("../../../apps/server/scripts/dev-replay-agent.ts",
 const WORKLOAD_AGENT = new URL("./workload-agent.ts", import.meta.url);
 // The loopback device counts an Ethernet header that no real access link charges this way.
 const LOOPBACK_HEADER_BYTES = 14;
+// As the connection supervisor of the clients gives up.
+const CONNECT_TIMEOUT = Duration.seconds(15);
 const ACTIVITY_REPORT_EVERY = Duration.seconds(25);
 
 const JsonObject = Schema.Record(Schema.String, Schema.Unknown);
@@ -397,7 +399,7 @@ const attach = Effect.fn("linkMetrics.attach")(function* (
   watch: ThreadWatch,
   surface: Surface,
 ) {
-  const session = yield* connect(server, surface);
+  const session = yield* connect(server, surface).pipe(Effect.timeout(CONNECT_TIMEOUT));
   const { client } = session;
   const synchronized = yield* Deferred.make<void>();
   const shellSynchronized = yield* Deferred.make<void>();
