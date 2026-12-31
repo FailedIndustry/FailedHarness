@@ -5957,5 +5957,15 @@
   "247beefec4954a45": "Ditt beslut",
   "ebcf0196f467c507": "Stängd utan svar",
   "5bdb74ae2ceb4057": "Dina svar",
-  "a302edef32f79775": "Sparat på den här enheten. Skickas när du är ansluten."
+  "a302edef32f79775": "Sparat på den här enheten. Skickas när du är ansluten.",
+  "61b060156dd4e0bb": "Staplarna visar hur snabbt varje miljö svarar den här telefonen. Bra signal betyder inte alltid en bra anslutning.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} meddelande eller svar väntar på att skickas} other {{count} meddelanden eller svar väntar på att skickas}}",
+  "7a6c889066ca939d": "Ingen miljö är påslagen.",
+  "0c7078d736de38c9": "Visar anslutningsinformation",
+  "55c2cd21b4a77279": "Bra anslutning",
+  "0d90555ccc0199e3": "Långsam anslutning",
+  "2e69db28d0951be1": "Mycket långsam anslutning",
+  "02b39e5e51625e55": "Inget svar på några sekunder",
+  "3644e3c0eb77ebdf": "Svarar på {milliseconds} ms",
+  "eab6c06782160c61": "Svarar på {seconds} s"
 }

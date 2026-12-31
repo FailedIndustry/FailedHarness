@@ -5959,5 +5959,15 @@
   "247beefec4954a45": "Your decision",
   "ebcf0196f467c507": "Dismissed without answering",
   "5bdb74ae2ceb4057": "Your answers",
-  "a302edef32f79775": "Saved on this device. Sends when you're connected."
+  "a302edef32f79775": "Saved on this device. Sends when you're connected.",
+  "61b060156dd4e0bb": "The bars show how fast each environment answers this phone. Good signal does not always mean a good connection.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} message or answer waiting to send} other {{count} messages or answers waiting to send}}",
+  "7a6c889066ca939d": "No environment is switched on.",
+  "0c7078d736de38c9": "Shows connection details",
+  "55c2cd21b4a77279": "Good connection",
+  "0d90555ccc0199e3": "Slow connection",
+  "2e69db28d0951be1": "Very slow connection",
+  "02b39e5e51625e55": "No answer for a few seconds",
+  "3644e3c0eb77ebdf": "Answers in {milliseconds} ms",
+  "eab6c06782160c61": "Answers in {seconds} s"
 }

@@ -21,6 +21,8 @@ export function makeRoundTrips() {
     histogram: (): Readonly<Record<string, number>> => histogram,
     /** Zero until something was measured. */
     fastest,
+    /** Follows a change sooner than `fastest`, at the risk of counting one slow answer. */
+    recent: () => (samples.length === 0 ? 0 : Math.min(...samples.slice(-2))),
     isConstrained: () => fastest() >= CONSTRAINED_ROUND_TRIP_MS,
   };
 }

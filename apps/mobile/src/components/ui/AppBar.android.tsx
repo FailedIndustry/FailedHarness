@@ -188,6 +188,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
     <AndroidScreenHeader
       title={props.title}
       titleContent={props.titleContent}
+      status={props.status}
       subtitle={props.subtitle}
       onBack={props.onClose ? undefined : props.onBack}
       leading={

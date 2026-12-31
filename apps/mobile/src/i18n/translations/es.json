@@ -5951,5 +5951,15 @@
   "247beefec4954a45": "Tu decisión",
   "ebcf0196f467c507": "Descartada sin responder",
   "5bdb74ae2ceb4057": "Tus respuestas",
-  "a302edef32f79775": "Guardado en este dispositivo. Se envía cuando tengas conexión."
+  "a302edef32f79775": "Guardado en este dispositivo. Se envía cuando tengas conexión.",
+  "61b060156dd4e0bb": "Las barras muestran la rapidez con la que cada entorno responde a este teléfono. Tener buena señal no siempre significa tener buena conexión.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} mensaje o respuesta por enviar} other {{count} mensajes o respuestas por enviar}}",
+  "7a6c889066ca939d": "No hay ningún entorno activado.",
+  "0c7078d736de38c9": "Muestra los detalles de la conexión",
+  "55c2cd21b4a77279": "Buena conexión",
+  "0d90555ccc0199e3": "Conexión lenta",
+  "2e69db28d0951be1": "Conexión muy lenta",
+  "02b39e5e51625e55": "Sin respuesta desde hace unos segundos",
+  "3644e3c0eb77ebdf": "Responde en {milliseconds} ms",
+  "eab6c06782160c61": "Responde en {seconds} s"
 }
