@@ -12,6 +12,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  LIVE_SHELL_STATUSES,
   isListedThreadLineage,
   isLiveSubagentShell,
   isOlderSettledThreadShell,
@@ -24,7 +25,6 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "node:crypto";
 import type * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -750,40 +750,60 @@ export function shellStreamItemsFromResumeSnapshot(input: {
 
 const sameThreadShell = Schema.toEquivalence(ThreadShellSchema);
 
-const UNCHANGED_THREAD_SHELL_RESEND_MS = 5_000;
+/**
+ * An unchanged shell still goes out this many events after the last update, so a client that loses
+ * its connection can resume instead of loading everything again.
+ */
+const RESUME_CURSOR_MAX_LAG = SHELL_RESUME_MAX_GAP / 2;
 
-/** Resend unchanged shells after UNCHANGED_THREAD_SHELL_RESEND_MS so skipped deltas cannot leave resume cursors behind. */
+/**
+ * Whether a sidebar shows both the same. While a run streams, only its timestamp, counts and latest
+ * message move, and no client shows those. The update that ends the run carries their final values.
+ */
+function showsTheSame(before: OrchestrationV2ThreadShell, after: OrchestrationV2ThreadShell) {
+  return sameThreadShell(
+    {
+      ...before,
+      updatedAt: after.updatedAt,
+      ...(LIVE_SHELL_STATUSES.has(after.status) &&
+      before.itemCount > 0 === after.itemCount > 0 &&
+      before.visibleItemCount > 0 === after.visibleItemCount > 0
+        ? {
+            itemCount: after.itemCount,
+            visibleItemCount: after.visibleItemCount,
+            latestVisibleMessage: after.latestVisibleMessage,
+          }
+        : {}),
+    },
+    after,
+  );
+}
+
+/** Leaves out updates that change nothing a client shows. */
 export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamItem, E, R>(
   stream: Stream.Stream<A, E, R>,
 ): Stream.Stream<A, E, R> {
   return Stream.suspend(() => {
-    const lastSent = new Map<
-      OrchestrationV2ThreadShell["id"],
-      { readonly thread: OrchestrationV2ThreadShell; readonly sentAt: number }
-    >();
+    const lastSent = new Map<OrchestrationV2ThreadShell["id"], OrchestrationV2ThreadShell>();
+    let cursor: number | undefined;
     return stream.pipe(
-      Stream.filterEffect((item) =>
-        Effect.map(Clock.currentTimeMillis, (now) => {
-          if (item.kind === "thread.removed") {
-            lastSent.delete(item.threadId);
-            return true;
-          }
-          if (item.kind !== "thread.updated") return true;
+      Stream.filter((item) => {
+        if (item.kind === "thread.updated") {
           const previous = lastSent.get(item.thread.id);
           if (
             previous !== undefined &&
-            now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
-            sameThreadShell(
-              { ...item.thread, updatedAt: previous.thread.updatedAt },
-              previous.thread,
-            )
+            item.sequence - (cursor ?? item.sequence) < RESUME_CURSOR_MAX_LAG &&
+            showsTheSame(previous, item.thread)
           ) {
             return false;
           }
-          lastSent.set(item.thread.id, { thread: item.thread, sentAt: now });
-          return true;
-        }),
-      ),
+          lastSent.set(item.thread.id, item.thread);
+        } else if (item.kind === "thread.removed") {
+          lastSent.delete(item.threadId);
+        }
+        if ("sequence" in item) cursor = item.sequence;
+        return true;
+      }),
     );
   });
 }

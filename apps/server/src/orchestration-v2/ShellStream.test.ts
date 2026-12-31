@@ -5,7 +5,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -662,9 +662,7 @@ describe("skipUnchangedThreadShells", () => {
     deletedAt: null,
     ...overrides,
   });
-  type Step =
-    | { readonly advanceMs: number }
-    | Exclude<OrchestrationV2ShellStreamItem, { readonly kind: "snapshot" | "synchronized" }>;
+  type Step = Extract<OrchestrationV2ShellStreamItem, { readonly sequence: number }>;
   const updated = (sequence: number, thread: OrchestrationV2ThreadShell): Step => ({
     kind: "thread.updated",
     sequence,
@@ -673,15 +671,9 @@ describe("skipUnchangedThreadShells", () => {
   });
   const run = (steps: ReadonlyArray<Step>) =>
     Stream.fromIterable(steps).pipe(
-      Stream.mapEffect((step) =>
-        "advanceMs" in step
-          ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
-          : Effect.succeed(step),
-      ),
-      Stream.filter((item) => item !== null),
       skipUnchangedThreadShells,
       Stream.runCollect,
-      Effect.map((items) => Array.from(items, (item) => ("sequence" in item ? item.sequence : -1))),
+      Effect.map((items) => Array.from(items, (item) => item.sequence)),
     );
 
   it.effect("sends the next update after a removal", () =>
@@ -692,6 +684,45 @@ describe("skipUnchangedThreadShells", () => {
         updated(3, shell("a")),
       ]);
       expect(sent).toEqual([1, 2, 3]);
+    }),
+  );
+
+  const message = (text: string): Partial<OrchestrationV2ThreadShell> => ({
+    latestVisibleMessage: {
+      id: MessageId.make("message"),
+      role: "assistant",
+      text,
+      updatedAt: at(0),
+    },
+  });
+
+  it.effect("sends a working thread once until something it shows changes", () =>
+    Effect.gen(function* () {
+      const sent = yield* run([
+        updated(1, shell("a", { itemCount: 0, visibleItemCount: 0 })),
+        // The first item says that the thread has started.
+        updated(2, shell("a")),
+        updated(3, shell("a", { itemCount: 2, visibleItemCount: 2, updatedAt: at(900) })),
+        updated(4, shell("a", { itemCount: 3, ...message("Reading") })),
+        updated(5, shell("a", { itemCount: 3, title: "Renamed" })),
+        updated(6, shell("a", { itemCount: 4, title: "Renamed", ...message("Reading files") })),
+        updated(7, shell("a", { itemCount: 4, title: "Renamed", status: "completed" })),
+        // At rest every field counts again.
+        updated(8, shell("a", { itemCount: 5, title: "Renamed", status: "completed" })),
+      ]);
+      expect(sent).toEqual([1, 2, 5, 7, 8]);
+    }),
+  );
+
+  it.effect("keeps the resume cursor within reach while nothing shown changes", () =>
+    Effect.gen(function* () {
+      const sent = yield* run([
+        updated(1, shell("a")),
+        updated(500, shell("a", { itemCount: 2 })),
+        updated(501, shell("a", { itemCount: 3 })),
+        updated(502, shell("a", { itemCount: 4 })),
+      ]);
+      expect(sent).toEqual([1, 501]);
     }),
   );
 });
