@@ -1,4 +1,5 @@
 import {
+  type DeviceLaunch,
   type DeviceMessage,
   type DeviceExchangeResult,
   DevicePacketReply,
@@ -34,7 +35,7 @@ const unusable = (cause: unknown) => new DevicePacketError({ cause });
 /** Sends a message without a connection. Its command id lets the socket send it again safely. */
 export const sendMessageByPacket = Effect.fn("clientRuntime.state.sendMessageByPacket")(function* (
   environmentId: EnvironmentId,
-  message: DeviceMessage,
+  message: DeviceMessage | DeviceLaunch,
 ) {
   const { results } = yield* exchangeByPacket(environmentId, { decisions: [{ command: message }] });
   return results[0]!;

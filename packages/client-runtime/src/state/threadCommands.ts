@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
   WS_METHODS,
+  type DeviceLaunch,
   type DeviceMessage,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
@@ -578,7 +579,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     send: (
       registry: AtomRegistry.AtomRegistry,
       environmentId: EnvironmentId,
-      message: DeviceMessage,
+      message: DeviceMessage | DeviceLaunch,
     ) => sendMessageByPacket(environmentId, message).pipe(provideAtomRuntime(registry, runtime)),
   };
   const respondToApproval = decisions.keepUntilDelivered(sent.respondToApproval, ({ input }) => ({

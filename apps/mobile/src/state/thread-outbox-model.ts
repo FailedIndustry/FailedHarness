@@ -10,6 +10,7 @@ import type { ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
   EnvironmentId,
   IsoDateTime,
   MessageId,
@@ -25,6 +26,7 @@ import {
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
+  type DeviceLaunch,
   type DeviceMessage,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -234,6 +236,64 @@ export function deviceMessageOf(
       ? {}
       : { modelSelection }),
     ...(message.dispatchMode === undefined ? {} : { mode: message.dispatchMode }),
+  };
+}
+
+/**
+ * The packet that starts the thread this message creates, or null when it needs the socket: a file
+ * to upload, or a pull request to check out first.
+ */
+export function deviceLaunchOf(
+  message: QueuedThreadMessage,
+  providers: Parameters<typeof resolveQueuedThreadSettings>[2],
+): DeviceLaunch | null {
+  const { creation } = message;
+  if (
+    creation === undefined ||
+    creation.pullRequestReference !== undefined ||
+    message.modelSelection === undefined ||
+    message.attachments.length > 0 ||
+    message.context !== undefined
+  ) {
+    return null;
+  }
+  const { modelSelection, runtimeMode, interactionMode } = resolveQueuedThreadSettings(
+    message,
+    {
+      modelSelection: message.modelSelection,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    },
+    providers,
+  );
+  const branch = creation.branch === null ? {} : { branch: creation.branch };
+  const workspace: DeviceLaunch["workspace"] =
+    creation.workspaceMode === "worktree"
+      ? {
+          type: "worktree",
+          // The launch needs a base ref; the server ignores it for a plain project folder.
+          baseRef: creation.branch ?? "HEAD",
+          ...(creation.startFromOrigin ? { startFromOrigin: true } : {}),
+          ...(creation.repositories === undefined
+            ? {}
+            : { repositories: creation.repositories.map((path) => ({ path })) }),
+        }
+      : creation.worktreePath !== null
+        ? { type: "existing_worktree", worktreePath: creation.worktreePath, ...branch }
+        : creation.branch !== null
+          ? { type: "root", ...branch }
+          : undefined;
+  return {
+    type: "thread.launch",
+    commandId: message.commandId,
+    threadId: message.threadId,
+    messageId: message.messageId,
+    projectId: creation.projectId,
+    text: message.text.trim(),
+    modelSelection,
+    ...(runtimeMode === DEFAULT_RUNTIME_MODE ? {} : { runtimeMode }),
+    ...(interactionMode === DEFAULT_PROVIDER_INTERACTION_MODE ? {} : { interactionMode }),
+    ...(workspace === undefined ? {} : { workspace }),
   };
 }
 

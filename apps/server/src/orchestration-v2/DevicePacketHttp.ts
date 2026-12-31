@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
   DEVICE_PACKET_PATH,
   DevicePacketReply,
   DevicePacketRequest,
@@ -21,6 +22,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as SessionStore from "../auth/SessionStore.ts";
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as DeviceExchange from "./DeviceExchange.ts";
 
 const decodeRequest = Schema.decodeUnknownEffect(Schema.toCodecJson(DevicePacketRequest));
@@ -49,7 +51,12 @@ export const layer = HttpRouter.use(
       if (
         request.protocol !== ORCHESTRATION_PROTOCOL_VERSION_TEXT ||
         !scopes.includes(AuthOrchestrationReadScope) ||
-        (request.decisions.length > 0 && !scopes.includes(AuthOrchestrationOperateScope))
+        (request.decisions.length > 0 && !scopes.includes(AuthOrchestrationOperateScope)) ||
+        (!scopes.includes(AuthProvidersManageScope) &&
+          request.decisions.some(
+            ({ command }) =>
+              "text" in command && isProviderSignOutPrompt({ text: command.text, attachments: [] }),
+          ))
       ) {
         return null;
       }

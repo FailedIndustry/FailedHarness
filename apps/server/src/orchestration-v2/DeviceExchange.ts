@@ -1,15 +1,21 @@
-import type {
-  DeviceDecision,
-  DeviceDecisionResult,
-  DeviceMessage,
-  DevicePacketRequest,
-  OrchestrationV2Command,
-  DeviceExchangeResult,
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  type DeviceDecision,
+  type DeviceDecisionResult,
+  type DeviceLaunch,
+  type DeviceMessage,
+  type DevicePacketRequest,
+  type OrchestrationV2Command,
+  type DeviceExchangeResult,
 } from "@t3tools/contracts";
+import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { truncate } from "@t3tools/shared/String";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Predicate from "effect/Predicate";
 
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -30,6 +36,31 @@ const messageCommand = ({ mode, ...message }: DeviceMessage): OrchestrationV2Com
   dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
 });
 
+/** The thread shows this until its title is generated. */
+const launchTitle = (text: string) =>
+  truncate(composerFileLinksToPlainText(text).trim().replace(/\s+/gu, " ")) || "New thread";
+
+const launch = Effect.fn("DeviceExchange.launch")(function* (command: DeviceLaunch) {
+  const launches = yield* ThreadLaunchService.ThreadLaunchService;
+  const { commandId, threadId, projectId, messageId, text, modelSelection } = command;
+  const workspaceStrategy = command.workspace ?? { type: "root" };
+  yield* launches.checkWorktreeBase({ commandId, projectId, workspaceStrategy });
+  yield* ThreadMessageIntake.launchThread({
+    commandId,
+    threadId,
+    projectId,
+    title: launchTitle(text),
+    generateTitle: true,
+    modelSelection,
+    runtimeMode: command.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+    interactionMode: command.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+    workspaceStrategy,
+    initialMessage: { messageId, text, attachments: [] },
+    createdBy: "user",
+    creationSource: "mobile",
+  });
+});
+
 /** Failures that say nothing about the decision; anything else is the thread refusing it. */
 const RETRY_TAGS: ReadonlySet<string> = new Set([
   "OrchestratorProjectionError",
@@ -37,6 +68,12 @@ const RETRY_TAGS: ReadonlySet<string> = new Set([
   "ServerRuntimeStartupError",
   "SqlError",
 ]);
+const saysNothing = (error: { readonly _tag: string; readonly cause?: unknown }) =>
+  RETRY_TAGS.has(error._tag) ||
+  // A launch wraps what stopped it.
+  (error._tag === "ThreadLaunchError" &&
+    Predicate.hasProperty(error.cause, "_tag") &&
+    RETRY_TAGS.has(String(error.cause._tag)));
 
 /** Applies a device's decisions and reads its brief, for whichever transport brought them. */
 export const make = Effect.gen(function* () {
@@ -53,8 +90,14 @@ export const make = Effect.gen(function* () {
   const decide = Effect.fn("DeviceExchange.decide")(function* ({
     command,
     onlyDuringRun,
-  }: DeviceDecision | { readonly command: DeviceMessage; readonly onlyDuringRun?: never }) {
+  }:
+    | DeviceDecision
+    | { readonly command: DeviceMessage | DeviceLaunch; readonly onlyDuringRun?: never }) {
     const exit = yield* Effect.gen(function* () {
+      if (command.type === "thread.launch") {
+        yield* startup.enqueueCommand(launch(command).pipe(Effect.provide(intakeContext)));
+        return null;
+      }
       const thread = yield* threads.getThreadShell(command.threadId);
       // Refused, not retried: the device would send it for as long as it is installed.
       if (thread === null) return "That thread no longer exists.";
@@ -78,7 +121,7 @@ export const make = Effect.gen(function* () {
       ) satisfies DeviceDecisionResult;
     }
     const refusal = exit.cause.reasons.find(Cause.isFailReason);
-    if (refusal === undefined || RETRY_TAGS.has(refusal.error._tag)) {
+    if (refusal === undefined || saysNothing(refusal.error)) {
       yield* Effect.logWarning("A device decision could not be applied yet.", {
         commandId,
         cause: exit.cause,

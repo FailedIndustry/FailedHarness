@@ -77,6 +77,7 @@ vi.mock("expo-file-system", () => {
 
 import {
   decodeQueuedThreadMessage,
+  deviceLaunchOf,
   deviceMessageOf,
   encodeQueuedThreadMessage,
   isQueuedThreadCreationSendable,
@@ -142,6 +143,58 @@ describe("deviceMessageOf", () => {
     ["carries context", { context: { version: 1, items: [] } }, thread],
   ] as const)("leaves a message to the socket when it %s", (_name, change, current) => {
     expect(deviceMessageOf({ ...message, ...change } as QueuedThreadMessage, current)).toBeNull();
+  });
+});
+
+describe("deviceLaunchOf", () => {
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const task = (creation: Partial<NonNullable<QueuedThreadMessage["creation"]>> = {}) => ({
+    ...queuedMessage({ messageId: "task", createdAt: "2026-12-31T12:00:00.000Z" }),
+    modelSelection,
+    creation: {
+      projectId: ProjectId.make("project"),
+      projectCwd: "/repo",
+      workspaceMode: "local" as const,
+      branch: null,
+      worktreePath: null,
+      ...creation,
+    },
+  });
+
+  it("says only what the server cannot fill in", () => {
+    const { commandId, threadId, messageId } = task();
+    const plain = {
+      type: "thread.launch",
+      commandId,
+      threadId,
+      messageId,
+      projectId: "project",
+      text: "task",
+      modelSelection,
+    };
+    expect(deviceLaunchOf(task(), [])).toEqual(plain);
+    expect(deviceLaunchOf({ ...task(), runtimeMode: "full-access" }, [])).toEqual(plain);
+    expect(
+      deviceLaunchOf(
+        {
+          ...task({ workspaceMode: "worktree", branch: "main", startFromOrigin: true }),
+          runtimeMode: "approval-required",
+        },
+        [],
+      ),
+    ).toEqual({
+      ...plain,
+      runtimeMode: "approval-required",
+      workspace: { type: "worktree", baseRef: "main", startFromOrigin: true },
+    });
+    expect(deviceLaunchOf(task({ worktreePath: "/tree", branch: "topic" }), [])).toEqual({
+      ...plain,
+      workspace: { type: "existing_worktree", worktreePath: "/tree", branch: "topic" },
+    });
+  });
+
+  it("leaves a pull request checkout to the socket", () => {
+    expect(deviceLaunchOf(task({ pullRequestReference: "#12" }), [])).toBeNull();
   });
 });
 

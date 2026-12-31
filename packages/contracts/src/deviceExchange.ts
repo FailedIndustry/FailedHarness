@@ -5,13 +5,21 @@ import {
   IsoDateTime,
   MessageId,
   NonNegativeInt,
+  ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { OrchestrationV2DecisionCommand } from "./orchestrationV2.ts";
-import { ProviderApprovalDecision } from "./providerPolicy.ts";
+import {
+  OrchestrationV2DecisionCommand,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "./orchestrationV2.ts";
+import {
+  ProviderApprovalDecision,
+  ProviderInteractionMode,
+  RuntimeMode,
+} from "./providerPolicy.ts";
 
 /**
  * One request and one answer for a device with a short moment of signal: its decisions go up and
@@ -86,7 +94,7 @@ export type DeviceExchangeResult = typeof DeviceExchangeResult.Type;
 
 /**
  * A message for a thread the device knows, with nothing the server can fill in itself. One with
- * files, a new thread or changed settings needs the socket.
+ * files or changed settings needs the socket.
  */
 export const DeviceMessage = Schema.Struct({
   type: Schema.Literal("message.dispatch"),
@@ -101,6 +109,23 @@ export const DeviceMessage = Schema.Struct({
 });
 export type DeviceMessage = typeof DeviceMessage.Type;
 
+/** A new thread with its first message. The server names the thread and its branch. */
+export const DeviceLaunch = Schema.Struct({
+  type: Schema.Literal("thread.launch"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  projectId: ProjectId,
+  text: Schema.String,
+  modelSelection: ModelSelection,
+  /** Absent means the default, here and below. */
+  runtimeMode: Schema.optionalKey(RuntimeMode),
+  interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  /** Absent is the project's own folder. */
+  workspace: Schema.optionalKey(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+});
+export type DeviceLaunch = typeof DeviceLaunch.Type;
+
 /**
  * The same exchange in one sealed packet each way (see `@t3tools/shared/devicePacket`). It leaves out
  * what the other end already knows: results are in the order of the decisions.
@@ -109,7 +134,10 @@ export const DevicePacketRequest = Schema.Struct({
   protocol: Schema.String,
   ...DeviceExchangeInput.fields,
   decisions: Schema.Array(
-    Schema.Union([DeviceDecision, Schema.Struct({ command: DeviceMessage })]),
+    Schema.Union([
+      DeviceDecision,
+      Schema.Struct({ command: Schema.Union([DeviceMessage, DeviceLaunch]) }),
+    ]),
   ).check(Schema.isMaxLength(DEVICE_EXCHANGE_MAX_DECISIONS)),
 });
 export type DevicePacketRequest = typeof DevicePacketRequest.Type;

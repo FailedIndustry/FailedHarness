@@ -5,6 +5,7 @@ import {
   type DeviceBriefWaiting,
   type DeviceExchangeInput,
   DeviceExchangeResult,
+  type DeviceLaunch,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
@@ -16,6 +17,8 @@ import {
   OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
+  ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -386,6 +389,77 @@ describe("device packets", () => {
           brief: { waiting: [] },
         });
       }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("starts a thread, filling in what the phone left out", () =>
+    Effect.gen(function* () {
+      const launched: Array<unknown> = [];
+      const exchange = yield* DeviceExchange.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+              enqueueCommand: (effect) => effect,
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              checkWorktreeBase: () => Effect.void,
+              launch: (input) =>
+                Effect.sync(() => {
+                  launched.push(input);
+                  return {} as ThreadLaunchService.ThreadLaunchResult;
+                }),
+            }),
+            Layer.mock(DocumentText.DocumentText)({}),
+            ServerConfig.layerTest(process.cwd(), { prefix: "device-launch" }).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+      const command: DeviceLaunch = {
+        type: "thread.launch",
+        commandId: CommandId.make("launch"),
+        threadId: ThreadId.make("new"),
+        messageId: MessageId.make("first"),
+        projectId: ProjectId.make("project"),
+        text: "Tidy the\nsettings page",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      };
+      expect((yield* exchange({ decisions: [{ command }] })).results).toEqual([
+        { commandId: "launch", status: "accepted" },
+      ]);
+      expect(launched).toMatchObject([
+        {
+          commandId: "launch",
+          threadId: "new",
+          title: "Tidy the settings page",
+          generateTitle: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          initialMessage: { messageId: "first", text: "Tidy the\nsettings page", attachments: [] },
+          createdBy: "user",
+          creationSource: "mobile",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("signs a provider out only for a device that may manage providers", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const logout = {
+        type: "message.dispatch",
+        commandId: "logout",
+        threadId,
+        messageId: "logout",
+        text: " /logout ",
+      };
+      expect(yield* sendPacket(seal({ decisions: [{ command: logout }] }))).toHaveLength(0);
+      expect(
+        yield* sendPacket(seal({ decisions: [{ command: { ...logout, text: "log out" } }] })),
+      ).not.toHaveLength(0);
     }).pipe(Effect.scoped),
   );
 
