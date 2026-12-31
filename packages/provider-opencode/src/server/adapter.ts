@@ -2104,6 +2104,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             responseCapability: {
               type: "live",
               providerSessionId: inputProviderSessionId,
+              ...(request.type === "permission" ? {} : { readsTextAnswers: true }),
             },
             createdAt: now,
             resolvedAt: null,

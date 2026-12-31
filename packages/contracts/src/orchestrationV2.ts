@@ -457,6 +457,16 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
+/**
+ * What the server does with a question or approval its owner leaves unanswered this long. A thread
+ * without one keeps waiting. No action ever grants a permission.
+ */
+export const OrchestrationV2OwnerTimeout = Schema.Struct({
+  action: Schema.Literals(["suggested", "continue", "stop"]),
+  afterMinutes: Schema.Literals([5, 15, 60, 240]),
+});
+export type OrchestrationV2OwnerTimeout = typeof OrchestrationV2OwnerTimeout.Type;
+
 export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
   runId: RunId,
   resetAt: IsoDateTime,
@@ -549,6 +559,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  ownerTimeout: Schema.optional(Schema.NullOr(OrchestrationV2OwnerTimeout)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -1438,6 +1449,11 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       type: Schema.Literal("live"),
       providerSessionId: ProviderSessionId,
       supportsFeedback: Schema.optional(Schema.Boolean),
+      /**
+       * The agent itself reads a question's typed answer, so a note may stand in for one. Absent
+       * where the answer is data for a form or an extension; such a request can be cancelled.
+       */
+      readsTextAnswers: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
@@ -2490,6 +2506,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  ownerTimeout: Schema.optional(Schema.NullOr(OrchestrationV2OwnerTimeout)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3321,18 +3338,56 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+const OrchestrationV2ThreadStopCommand = Schema.Struct({
+  type: Schema.Literal("thread.stop"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  reason: Schema.optional(Schema.String),
+  /**
+   * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
+   * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
+   */
+  stopDelegatedTasks: Schema.optional(Schema.Boolean),
+});
+
+const OrchestrationV2RunInterruptCommand = Schema.Struct({
+  type: Schema.Literal("run.interrupt"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  runId: RunId,
+  reason: Schema.optional(Schema.String),
+  holdQueue: Schema.optional(Schema.Boolean),
+});
+
+const OrchestrationV2RuntimeRequestRespondCommand = Schema.Struct({
+  type: Schema.Literal("runtime-request.respond"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  decision: Schema.optional(ProviderApprovalDecision),
+  feedback: Schema.optional(Schema.String),
+  answers: Schema.optional(ProviderUserInputAnswers),
+  attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+});
+
+const OrchestrationV2UserInputDismissCommand = Schema.Struct({
+  type: Schema.Literal("thread.user-input.dismiss"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+});
+
+/** What a person decides about work in progress. A device can hold one until it has a connection. */
+export const OrchestrationV2DecisionCommand = Schema.Union([
+  OrchestrationV2RuntimeRequestRespondCommand,
+  OrchestrationV2UserInputDismissCommand,
+  OrchestrationV2ThreadStopCommand,
+  OrchestrationV2RunInterruptCommand,
+]);
+export type OrchestrationV2DecisionCommand = typeof OrchestrationV2DecisionCommand.Type;
+
 export const OrchestrationV2Command = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("thread.stop"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    reason: Schema.optional(Schema.String),
-    /**
-     * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
-     * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
-     */
-    stopDelegatedTasks: Schema.optional(Schema.Boolean),
-  }),
+  OrchestrationV2ThreadStopCommand,
   Schema.Struct({
     type: Schema.Literal("thread.create"),
     ...OrchestrationV2CreationFields,
@@ -3513,6 +3568,7 @@ export const OrchestrationV2Command = Schema.Union([
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
+    ownerTimeout: Schema.optional(Schema.NullOr(OrchestrationV2OwnerTimeout)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   }),
@@ -3711,14 +3767,7 @@ export const OrchestrationV2Command = Schema.Union([
     runId: RunId,
     subagentId: NodeId,
   }),
-  Schema.Struct({
-    type: Schema.Literal("run.interrupt"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    runId: RunId,
-    reason: Schema.optional(Schema.String),
-    holdQueue: Schema.optional(Schema.Boolean),
-  }),
+  OrchestrationV2RunInterruptCommand,
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),
     commandId: CommandId,
@@ -3761,22 +3810,8 @@ export const OrchestrationV2Command = Schema.Union([
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
-  Schema.Struct({
-    type: Schema.Literal("runtime-request.respond"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-    decision: Schema.optional(ProviderApprovalDecision),
-    feedback: Schema.optional(Schema.String),
-    answers: Schema.optional(ProviderUserInputAnswers),
-    attachmentsByQuestionId: Schema.optional(UserInputAttachments),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.user-input.dismiss"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-  }),
+  OrchestrationV2RuntimeRequestRespondCommand,
+  OrchestrationV2UserInputDismissCommand,
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback"),
     restoreFiles: Schema.optional(Schema.Boolean),
@@ -4015,6 +4050,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  }),
+  /** The owner left request `requestId` unanswered; applies the thread's rule if it is still due. */
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.owner-timeout"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,

@@ -9910,9 +9910,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             responseCapability: {
               type: "live",
               providerSessionId,
-              ...(input.questions === undefined && input.requestKind !== "mcp-elicitation"
-                ? { supportsFeedback: true }
-                : {}),
+              ...(input.questions !== undefined
+                ? { readsTextAnswers: true }
+                : input.requestKind !== "mcp-elicitation"
+                  ? { supportsFeedback: true }
+                  : {}),
             },
             createdAt,
             resolvedAt: null,

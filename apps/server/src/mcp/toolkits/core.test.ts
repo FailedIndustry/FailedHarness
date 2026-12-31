@@ -985,7 +985,10 @@ it.effect("a read-only client reads threads and is refused every write before it
       threadId: "other-project-thread",
     });
     expect(configuration.isError).toBe(false);
-    expect(configuration.structuredContent).toMatchObject({ runtimeMode: "auto" });
+    expect(configuration.structuredContent).toMatchObject({
+      runtimeMode: "auto",
+      ownerTimeout: { action: "stop", afterMinutes: 60 },
+    });
 
     const pinned = yield* call("t3_thread_organize", {
       action: "pin",
@@ -999,6 +1002,11 @@ it.effect("a read-only client reads threads and is refused every write before it
       modelSelection: { instanceId: "codex", model: "gpt-5" },
     });
     expect(declaredFailure(configure)).toMatchObject({ code: "capability_denied" });
+    const ownerTimeout = yield* call("t3_thread_configure", {
+      threadId: "other-project-thread",
+      ownerTimeout: null,
+    });
+    expect(declaredFailure(ownerTimeout)).toMatchObject({ code: "capability_denied" });
     expect(dispatched).toEqual([]);
   }).pipe(
     Effect.provide(
@@ -1020,6 +1028,7 @@ it.effect("a read-only client reads threads and is refused every write before it
                   projectId: "other-project",
                   modelSelection: { instanceId: "codex", model: "gpt-5" },
                   runtimeMode: "auto",
+                  ownerTimeout: { action: "stop", afterMinutes: 60 },
                   interactionMode: "default",
                   deletedAt: null,
                 },

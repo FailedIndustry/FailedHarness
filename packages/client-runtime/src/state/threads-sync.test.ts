@@ -2433,33 +2433,34 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  const RUNNING_PROJECTION: OrchestrationV2ThreadProjection = {
+    ...BASE_PROJECTION,
+    runs: [
+      {
+        id: RunId.make("run-running"),
+        threadId: THREAD_ID,
+        ordinal: 1,
+        providerInstanceId: BASE_PROJECTION.thread.providerInstanceId,
+        modelSelection: BASE_PROJECTION.thread.modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message-running"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "running",
+        requestedAt: v2Now,
+        startedAt: v2Now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    ],
+  };
+
   it.effect("caches a running thread once when its view closes, not on each update", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
       const harness = yield* makeHarness().pipe(Effect.provideService(Scope.Scope, scope));
-      const running: OrchestrationV2ThreadProjection = {
-        ...BASE_PROJECTION,
-        runs: [
-          {
-            id: RunId.make("run-running"),
-            threadId: THREAD_ID,
-            ordinal: 1,
-            providerInstanceId: BASE_PROJECTION.thread.providerInstanceId,
-            modelSelection: BASE_PROJECTION.thread.modelSelection,
-            providerThreadId: null,
-            userMessageId: MessageId.make("message-running"),
-            rootNodeId: null,
-            activeAttemptId: null,
-            status: "running",
-            requestedAt: v2Now,
-            startedAt: v2Now,
-            completedAt: null,
-            checkpointId: null,
-            contextHandoffId: null,
-          },
-        ],
-      };
-      yield* Queue.offer(harness.inputs, snapshot(running, 4));
+      yield* Queue.offer(harness.inputs, snapshot(RUNNING_PROJECTION, 4));
       yield* Queue.offer(harness.inputs, titleUpdated("Streaming update", 5));
       yield* awaitThreadState(
         harness.observed,
@@ -2475,6 +2476,24 @@ describe("EnvironmentThreads", () => {
       expect(saved[0]?.snapshotSequence).toBe(5);
       expect(saved[0]?.projection.thread.title).toBe("Streaming update");
       expect(saved[0]?.projection.runs[0]?.status).toBe("running");
+    }),
+  );
+
+  it.effect("caches a running thread while it waits for the user's answer", () =>
+    Effect.gen(function* () {
+      const written = yield* Deferred.make<OrchestrationV2ThreadDetailSnapshot>();
+      const harness = yield* makeHarness({
+        saveThread: (_environmentId, thread) => Deferred.succeed(written, thread),
+      });
+      yield* Queue.offer(
+        harness.inputs,
+        snapshot({ ...RUNNING_PROJECTION, runtimeRequests: [PENDING_QUESTION] }, 4),
+      );
+      yield* awaitThreadState(harness.observed, (value) => Option.isSome(value.data));
+      yield* TestClock.adjust("500 millis");
+      expect((yield* Deferred.await(written)).projection.runtimeRequests).toEqual([
+        PENDING_QUESTION,
+      ]);
     }),
   );
 

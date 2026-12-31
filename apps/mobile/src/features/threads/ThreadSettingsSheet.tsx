@@ -2,11 +2,25 @@ import {
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
-import { T, useGT, useLocale, useMessages } from "gt-react-native";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  OWNER_TIMEOUT_CHOICES,
+  OWNER_TIMEOUT_TIMES,
+  ownerTimeoutWithAction,
+} from "@t3tools/client-runtime/state/owner-timeout";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
@@ -14,6 +28,7 @@ import {
 import type {
   EnvironmentId,
   ModelSelection,
+  OrchestrationV2OwnerTimeout,
   ProjectId,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
@@ -99,6 +114,8 @@ import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -125,7 +142,7 @@ import {
   visibleCatalogModels,
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
-import type { MessageResolver } from "../../i18n/messages";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
@@ -284,7 +301,15 @@ function SwitchRow(props: {
 
 type ThreadSettingsSubmenuPage =
   | { readonly kind: "descriptor"; readonly id: string }
-  | { readonly kind: "runtime" };
+  | { readonly kind: "runtime" }
+  | { readonly kind: "ownerTimeout" }
+  | { readonly kind: "ownerTimeoutTime" };
+
+/** The thread's rule for an unanswered question or approval, saved as soon as it is picked. */
+type OwnerTimeoutSetting = {
+  readonly value: OrchestrationV2OwnerTimeout | null;
+  readonly onChange: (value: OrchestrationV2OwnerTimeout | null) => void;
+};
 
 type ThreadSettingsSessionProps = {
   readonly environmentId: EnvironmentId | null;
@@ -303,6 +328,8 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  /** Absent for a new task, and when the server or this connection cannot change the rule. */
+  readonly ownerTimeout?: OwnerTimeoutSetting | undefined;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -326,6 +353,7 @@ type ThreadSettingsSessionValue = {
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly ownerTimeout: OwnerTimeoutSetting | undefined;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -661,6 +689,7 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    ownerTimeout: props.ownerTimeout,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: pendingModel?.selection ?? props.selectedModel,
@@ -986,6 +1015,13 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
+  const { ownerTimeout } = session;
+  const ownerTimeoutChoice = OWNER_TIMEOUT_CHOICES.find(
+    (choice) => choice.action === (ownerTimeout?.value?.action ?? "wait"),
+  );
+  const ownerTimeoutTime = OWNER_TIMEOUT_TIMES.find(
+    (time) => time.minutes === ownerTimeout?.value?.afterMinutes,
+  );
 
   return (
     <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
@@ -1042,7 +1078,7 @@ function ThreadSettingsOptionsItem(props: {
         })}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <DisclosureRow
-            isLast
+            isLast={!ownerTimeout}
             label={gt("Runtime", { $context: "agent permission mode setting" })}
             value={(() => {
               const label = session.runtimeModeChoices.find(
@@ -1052,6 +1088,22 @@ function ThreadSettingsOptionsItem(props: {
             })()}
             onPress={() => props.onOpenSubmenu({ kind: "runtime" })}
           />
+          {ownerTimeout ? (
+            <DisclosureRow
+              isLast={!ownerTimeout.value}
+              label={gt("If you don't answer")}
+              value={ownerTimeoutChoice ? m(ownerTimeoutChoice.label) : undefined}
+              onPress={() => props.onOpenSubmenu({ kind: "ownerTimeout" })}
+            />
+          ) : null}
+          {ownerTimeout?.value ? (
+            <DisclosureRow
+              isLast
+              label={gt("Wait time")}
+              value={ownerTimeoutTime ? m(ownerTimeoutTime.label) : undefined}
+              onPress={() => props.onOpenSubmenu({ kind: "ownerTimeoutTime" })}
+            />
+          ) : null}
         </Animated.View>
       </Animated.View>
 
@@ -1225,6 +1277,7 @@ function ThreadSettingsChoiceContent(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const { ownerTimeout } = session;
   const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
 
   const activeDescriptor =
@@ -1250,43 +1303,75 @@ function ThreadSettingsChoiceContent(props: {
             },
           })),
         }
-      : activeDescriptor?.type === "select"
+      : props.submenu.kind === "ownerTimeout" && ownerTimeout
         ? {
-            rows: selectableChoices(activeDescriptor).map((choice) => ({
-              id: choice.id,
-              label: choice.label,
-              description: choice.description,
+            rows: OWNER_TIMEOUT_CHOICES.map((choice) => ({
+              id: choice.action,
+              label: m(choice.label),
+              description: m(choice.description),
               disabled: false,
-              selected:
-                choice.id ===
-                (session.promptTraits.ultrathinkPromptControlled &&
-                activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                  ? "ultrathink"
-                  : getProviderOptionCurrentValue(
-                      activeDescriptor,
-                      session.displayedModelSelection,
-                      session.reportedModelSelection,
-                    )),
+              selected: choice.action === (ownerTimeout.value?.action ?? "wait"),
               onPress: () => {
                 void Haptics.selectionAsync();
-                if (
-                  session.promptTraits.ultrathinkInBodyText &&
-                  activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                ) {
-                  Dialog.alert(
-                    gt("Reasoning controlled by prompt"),
-                    gt(
-                      'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
-                    ),
-                  );
-                  return;
-                }
-                session.applyOptionChange(activeDescriptor.id, choice.id);
+                ownerTimeout.onChange(ownerTimeoutWithAction(ownerTimeout.value, choice.action));
                 props.onSelected();
               },
             })),
           }
-        : null;
+        : props.submenu.kind === "ownerTimeoutTime" && ownerTimeout?.value
+          ? {
+              rows: OWNER_TIMEOUT_TIMES.map((time) => ({
+                id: String(time.minutes),
+                label: m(time.label),
+                description: undefined,
+                disabled: false,
+                selected: time.minutes === ownerTimeout.value?.afterMinutes,
+                onPress: () => {
+                  void Haptics.selectionAsync();
+                  if (ownerTimeout.value) {
+                    ownerTimeout.onChange({ ...ownerTimeout.value, afterMinutes: time.minutes });
+                  }
+                  props.onSelected();
+                },
+              })),
+            }
+          : activeDescriptor?.type === "select"
+            ? {
+                rows: selectableChoices(activeDescriptor).map((choice) => ({
+                  id: choice.id,
+                  label: choice.label,
+                  description: choice.description,
+                  disabled: false,
+                  selected:
+                    choice.id ===
+                    (session.promptTraits.ultrathinkPromptControlled &&
+                    activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
+                      ? "ultrathink"
+                      : getProviderOptionCurrentValue(
+                          activeDescriptor,
+                          session.displayedModelSelection,
+                          session.reportedModelSelection,
+                        )),
+                  onPress: () => {
+                    void Haptics.selectionAsync();
+                    if (
+                      session.promptTraits.ultrathinkInBodyText &&
+                      activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
+                    ) {
+                      Dialog.alert(
+                        gt("Reasoning controlled by prompt"),
+                        gt(
+                          'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
+                        ),
+                      );
+                      return;
+                    }
+                    session.applyOptionChange(activeDescriptor.id, choice.id);
+                    props.onSelected();
+                  },
+                })),
+              }
+            : null;
 
   if (!submenuContent) {
     return <View className="flex-1 bg-sheet" />;
@@ -1438,9 +1523,14 @@ function ThreadSettingsModelsScreen() {
             const title =
               submenu.kind === "runtime"
                 ? gt("Runtime", { $context: "agent permission mode setting" })
-                : (session.displayedDescriptors.find(
-                    (descriptor) => descriptor.type === "select" && descriptor.id === submenu.id,
-                  )?.label ?? gt("Option"));
+                : submenu.kind === "ownerTimeout"
+                  ? gt("If you don't answer")
+                  : submenu.kind === "ownerTimeoutTime"
+                    ? gt("Wait time")
+                    : (session.displayedDescriptors.find(
+                        (descriptor) =>
+                          descriptor.type === "select" && descriptor.id === submenu.id,
+                      )?.label ?? gt("Option"));
             navigation.navigate("ThreadSettingsChoice", { ...submenu, title });
           }}
         />
@@ -1522,6 +1612,13 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
+  const canOperateThread = useEnvironmentScope(
+    route.params.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
@@ -1552,6 +1649,17 @@ export function ExistingThreadSettingsRouteScreen({
     ) ?? null;
   const updateModelSelection = (selection: ModelSelection) =>
     selectThreadModel(route.params, selection);
+  const updateOwnerTimeout = async (ownerTimeout: OrchestrationV2OwnerTimeout | null) => {
+    const result = await updateMetadata({
+      environmentId: selectedThread.environmentId,
+      input: { threadId: selectedThread.id, ownerTimeout },
+    });
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    Dialog.alert(
+      m(msg("Could not change what happens without your answer")),
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+    );
+  };
 
   return (
     <ThreadSettingsPickerScreen
@@ -1584,6 +1692,16 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      ownerTimeout={
+        canOperateThread &&
+        selectedEnvironmentRuntime?.serverConfig?.environment.capabilities.threadOwnerTimeout ===
+          true
+          ? {
+              value: selectedThread.ownerTimeout ?? null,
+              onChange: (ownerTimeout) => void updateOwnerTimeout(ownerTimeout),
+            }
+          : undefined
+      }
       onClose={() => navigation.goBack()}
     />
   );

@@ -689,6 +689,11 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  /** Pending requests on threads that have an owner timeout. */
+  readonly getOwnerTimeoutRequests: Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly requestId: RuntimeRequestId }>,
+    ProjectionStoreV2Error
+  >;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
@@ -2052,6 +2057,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    ownerTimeout: projection.thread.ownerTimeout ?? null,
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2359,6 +2365,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    ownerTimeout: input.state.thread.ownerTimeout ?? null,
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -5199,6 +5206,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           (value): value is number => value != null,
         );
         return wakes.length === 0 ? null : Math.round(Math.min(...wakes));
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getOwnerTimeoutRequests = Effect.fn("ProjectionStore.getOwnerTimeoutRequests")(
+      function* () {
+        const rows = yield* sql<{ readonly thread_id: string; readonly request_id: string }>`
+          SELECT request.thread_id, request.runtime_request_id AS request_id
+          -- The few pending requests outermost: threads have no index on the rule.
+          FROM orchestration_v2_projection_runtime_requests request
+          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = request.thread_id
+          WHERE request.status = 'pending'
+            AND t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND json_type(t.payload_json, '$.ownerTimeout') = 'object'
+          ORDER BY request.created_at ASC, request.runtime_request_id ASC
+        `;
+        return rows.map((row) => ({
+          threadId: ThreadId.make(row.thread_id),
+          requestId: RuntimeRequestId.make(row.request_id),
+        }));
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -10087,6 +10115,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
+      getOwnerTimeoutRequests: readOnReader(getOwnerTimeoutRequests)(),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
       getThreadSnapshot: readOnReader(getThreadSnapshot),

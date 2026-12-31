@@ -7,4 +7,6 @@ export * from "./shellCacheEncoding.ts";
 export * from "./threadCacheEncoding.ts";
 export * as PlatformConnectionSource from "./source.ts";
 export * from "./storageDocument.ts";
+export * from "./decisionOutboxStore.ts";
+export { type DeviceOutboxModify, DeviceOutboxStorageError } from "./deviceOutboxStore.ts";
 export * from "./threadTriageOutboxStore.ts";

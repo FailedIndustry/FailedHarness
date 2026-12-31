@@ -1,5 +1,6 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
+import * as OwnerTimeoutWorker from "./OwnerTimeoutWorker.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
@@ -464,6 +465,9 @@ export const layerProduction = Layer.mergeAll(
   layerFeedbackStoreProvided,
   GuestShareService.layer.pipe(
     Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandOutputHubProvided)),
+  ),
+  OwnerTimeoutWorker.layer.pipe(
+    Layer.provide(Layer.merge(ProjectionStore.layer, layerOrchestratorProvided)),
   ),
   UsageLimitRecoveryWorker.layer.pipe(
     Layer.provide(

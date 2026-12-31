@@ -293,6 +293,8 @@ export interface AcpAdapterV2UserInputRequest {
   readonly nativeItemId: string;
   readonly nativeRequestId: string;
   readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  /** Set when the agent reads typed answers itself; an elicitation form's are field values. */
+  readonly readsTextAnswers?: boolean;
 }
 
 export interface AcpAdapterV2ExtensionContext {
@@ -7458,6 +7460,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             responseCapability: {
               type: "live",
               providerSessionId: input.providerSessionId,
+              ...(request.readsTextAnswers === true ? { readsTextAnswers: true } : {}),
             },
             createdAt: now,
             resolvedAt: null,

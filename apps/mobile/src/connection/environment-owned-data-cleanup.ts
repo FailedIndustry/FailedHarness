@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import { clearThreadComposerErrorsForEnvironment } from "../state/thread-composer-error";
 import { clearThreadOutboxEnvironment } from "../state/thread-outbox-removal";
 import { clearComposerDraftsEnvironment } from "../state/use-composer-drafts";
+import { mobileDecisionOutboxStore } from "../state/decision-outbox-storage";
 import { mobileThreadTriageOutboxStore } from "../state/thread-triage-outbox-storage";
 
 class EnvironmentOwnedDataClearError extends Schema.TaggedError<EnvironmentOwnedDataClearError>()(
@@ -42,6 +43,7 @@ export const layer = Layer.succeed(
           settle("drafts", clearComposerDraftsEnvironment),
           Effect.sync(() => clearThreadComposerErrorsForEnvironment(environmentId)),
           Effect.ignore(mobileThreadTriageOutboxStore.clearEnvironment(environmentId)),
+          Effect.ignore(mobileDecisionOutboxStore.clearEnvironment(environmentId)),
         ],
         { concurrency: "unbounded", discard: true },
       );

@@ -25,9 +25,11 @@ import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
 import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
+import { connectionsHeldInBackground, onHeldConnectionsReleased } from "./background-launch";
 import * as ConnectionStorage from "./storage";
 
 function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "online" {
+  if (connectionsHeldInBackground()) return "offline";
   if (state.isConnected === false) {
     return "offline";
   }
@@ -54,10 +56,7 @@ const layerConnectivity = Connectivity.layer({
         const networkSubscription = Network.addNetworkStateListener((state) => {
           Queue.offerUnsafe(queue, networkStatus(state));
         });
-        const appStateSubscription = AppState.addEventListener("change", (state) => {
-          if (state !== "active") {
-            return;
-          }
+        const refresh = () => {
           void Network.getNetworkStateAsync()
             .then((current) => {
               if (active) {
@@ -65,12 +64,17 @@ const layerConnectivity = Connectivity.layer({
               }
             })
             .catch(() => undefined);
+        };
+        const appStateSubscription = AppState.addEventListener("change", (state) => {
+          if (state === "active") refresh();
         });
+        const stopWaitingForRelease = onHeldConnectionsReleased(refresh);
         return {
           close: () => {
             active = false;
             networkSubscription.remove();
             appStateSubscription.remove();
+            stopWaitingForRelease();
           },
         };
       }),

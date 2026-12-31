@@ -32,6 +32,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   grantedEnvironments: new Set<string>(),
+  permissionsUnknown: false,
+  decided: new Set<string>(),
   connectionState: "connected",
   draft: {
     text: "Keep my draft",
@@ -153,6 +155,11 @@ vi.mock("./entities", () => ({ useServerConfigs: () => new Map() }));
 vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  readEnvironmentScopeDenied: (environmentId: string) =>
+    !state.permissionsUnknown && !state.grantedEnvironments.has(environmentId),
+}));
+vi.mock("./pending-decisions", () => ({
+  usePendingDecisions: () => new Map([...state.decided].map((id) => [id, {}])),
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
@@ -284,8 +291,10 @@ beforeEach(() => {
     userInputs: [],
   };
   vi.clearAllMocks();
-  state.approve.mockResolvedValue(AsyncResult.success(undefined));
-  state.answer.mockResolvedValue(AsyncResult.success(undefined));
+  state.permissionsUnknown = false;
+  state.decided = new Set();
+  state.approve.mockResolvedValue(AsyncResult.success({ sequence: 1 }));
+  state.answer.mockResolvedValue(AsyncResult.success({ sequence: 1 }));
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
 });
 
@@ -606,6 +615,50 @@ describe("mobile task permissions", () => {
       environmentId: "secondary",
       input: { threadId: "thread", requestId: "approval", decision: "accept" },
     });
+  });
+
+  it("takes a decision before the first connection has reported permissions", async () => {
+    state.permissionsUnknown = true;
+    await useSelectedThreadRequests().onRespondToApproval(
+      RuntimeRequestId.make("approval"),
+      "accept",
+    );
+    expect(state.approve).toHaveBeenCalledOnce();
+  });
+
+  it("shows the next approval while a decided one waits for a connection", () => {
+    const [first] = state.pendingRequests.approvals;
+    const second = { ...first!, requestId: RuntimeRequestId.make("approval-2") };
+    state.pendingRequests = { approvals: [first!, second], userInputs: [] };
+    expect(useSelectedThreadRequests().activePendingApproval).toBe(first);
+    state.decided = new Set([first!.requestId]);
+    expect(useSelectedThreadRequests().activePendingApproval).toBe(second);
+    state.decided = new Set([first!.requestId, second.requestId]);
+    expect(useSelectedThreadRequests().activePendingApproval).toBe(first);
+  });
+
+  it("keeps the answers of a queued response, so undoing it loses nothing", async () => {
+    const requestId = RuntimeRequestId.make("input");
+    state.grantedEnvironments.add("secondary");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId,
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "live",
+          dismissible: false,
+          questions: [state.question],
+        },
+      ],
+    };
+    useSelectedThreadRequests().onSelectUserInputOption(requestId, state.question, "TypeScript");
+    const answers = () => useSelectedThreadRequests().activePendingUserInputAnswers;
+    state.answer.mockResolvedValueOnce(AsyncResult.success({ sequence: 0, queued: true }));
+    await useSelectedThreadRequests().onSubmitUserInput();
+    expect(answers()).toEqual({ language: "TypeScript" });
+    await useSelectedThreadRequests().onSubmitUserInput();
+    expect(answers()).toBeNull();
   });
 
   it("keeps answer drafts editable after revocation while blocking their submission", async () => {

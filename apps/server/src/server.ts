@@ -177,6 +177,7 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as Observability from "./observability/Observability.ts";
 import * as HeapSnapshot from "./observability/HeapSnapshot.ts";
 import * as ConnectionLog from "./observability/ConnectionLog.ts";
+import * as ConnectionTimeline from "./observability/ConnectionTimeline.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -254,6 +255,7 @@ import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
+import * as DeviceExchangeHttp from "./orchestration-v2/DeviceExchangeHttp.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as ReviewPacketHttp from "./review/http.ts";
@@ -284,10 +286,11 @@ const HTTP_ROUTER_CONFIG = {
 // Skip Effect's default 20 s grace; WebSocket scope finalizers already close connections gracefully.
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
-const layerApplicationObservability = Layer.merge(EventLoopMonitor.layer, ConnectionLog.layer).pipe(
-  Layer.provideMerge(Observability.layer),
-  Layer.provideMerge(layerResourceAttribution),
-);
+const layerApplicationObservability = Layer.mergeAll(
+  EventLoopMonitor.layer,
+  ConnectionLog.layer,
+  ConnectionTimeline.layer,
+).pipe(Layer.provideMerge(Observability.layer), Layer.provideMerge(layerResourceAttribution));
 
 // Share rotation state so driver loggers cannot race.
 const layerProviderEventLoggers = Layer.effect(
@@ -933,6 +936,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
       Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(DeviceExchangeHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
       Layer.provide(ReviewPacketHttp.layer),

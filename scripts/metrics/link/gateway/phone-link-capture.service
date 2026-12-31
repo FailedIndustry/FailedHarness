@@ -1,0 +1,25 @@
+# Install on the gateway:
+#   install -m 755 phone-link-capture.sh /usr/local/bin/
+#   install -m 644 phone-link-capture.service /etc/systemd/system/
+#   systemctl enable --now phone-link-capture
+# The recordings land in /var/lib/phone-link-capture, readable by root only.
+[Unit]
+Description=Headers-only capture of phone connections
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/phone-link-capture.sh /var/lib/phone-link-capture 443
+DynamicUser=yes
+StateDirectory=phone-link-capture
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectHome=yes
+Nice=10
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

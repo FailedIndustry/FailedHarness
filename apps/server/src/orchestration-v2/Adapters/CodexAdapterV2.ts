@@ -5282,7 +5282,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             responseCapability:
               input.responseMode === "message"
                 ? { type: "message" }
-                : { type: "live", providerSessionId },
+                : { type: "live", providerSessionId, readsTextAnswers: true },
             createdAt,
             resolvedAt: null,
           };

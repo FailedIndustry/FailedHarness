@@ -242,6 +242,7 @@ const registerGrokAskUserQuestionExtensions = ({
             nativeItemId: `${identity.sessionId}:xai-question:${identity.toolCallId}`,
             nativeRequestId: identity.toolCallId,
             questions,
+            readsTextAnswers: true,
           },
           requestContext,
         ).pipe(

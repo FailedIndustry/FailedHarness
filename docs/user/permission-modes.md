@@ -13,6 +13,19 @@ Configure the default for new threads in **Settings → Threads → New threads 
 
 Permission modes never stop an agent from asking clarifying questions. Subagent approval requests appear in the parent conversation with the subagent's name so you can approve without switching threads.
 
+## When you don't answer
+
+By default a thread waits for you, however long that takes. To keep an agent working while you are away or offline, open the model picker (**Thread settings** on mobile), choose a rule under **If you don't answer**, and pick how long to wait first. The rule runs on the server, so it applies even when none of your devices are connected.
+
+| Rule                         | Questions                                                                | Approvals      |
+| ---------------------------- | ------------------------------------------------------------------------ | -------------- |
+| **Keep waiting**             | Wait for you.                                                            | Wait for you.  |
+| **Use the suggested answer** | Takes the answer the agent suggested; without one, the agent continues.  | Wait for you.  |
+| **Continue without me**      | Tells the agent you can't be reached, so it does what it can without it. | Declined.      |
+| **Stop the run**             | Stops the run.                                                           | Stops the run. |
+
+No rule ever grants an approval. The conversation shows when a rule answered in your place, and you can't change that answer afterwards. A suggested answer is one the agent filled in, or the single option it labeled "(Recommended)". A question an agent asked without stopping to wait for it stays open, as does one that was open when the server restarted.
+
 ## Git push hooks below Full access
 
 When an agent below **Full access** opens a PR using T3 Code's built-in pull request tool and the push would execute local Git hooks (`pre-push`, `reference-transaction`, or `hook.<name>.command`), T3 Code prompts you every time—naming the branch and hook files/commands—before pushing.

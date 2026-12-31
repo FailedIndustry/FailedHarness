@@ -231,6 +231,7 @@ export function ComposerControlsBar(props: {
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
+          {...(routeKind === "server" ? { threadRef: routeThreadRef } : {})}
         />
       }
       terminalOpen={terminalOpen}

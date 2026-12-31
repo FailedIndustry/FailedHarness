@@ -451,6 +451,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
           check === "answered" ? "ready" : check,
         ),
       ),
+    prepare: () => Effect.die("unused"),
     checkHost: () => Effect.succeed<ConnectionDriver.RouteCheck>("unchecked"),
   });
 

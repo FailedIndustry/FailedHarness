@@ -5,12 +5,10 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
@@ -19,22 +17,11 @@ import {
   type PendingThreadTriages,
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
-import { EnvironmentRpcUnavailableError, isRpcClientError } from "../rpc/client.ts";
+import { isEnvironmentUnavailable, saysNothingAboutTheChange } from "../rpc/client.ts";
 import type { EnvironmentShellStatus } from "./shell.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
-
-const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
-
-/** Failures that say nothing about whether the server would accept the change. */
-const isTransient = (cause: Cause.Cause<unknown>) =>
-  cause.reasons.some(
-    (reason) =>
-      Cause.isInterruptReason(reason) ||
-      (Cause.isFailReason(reason) &&
-        (isUnavailable(reason.error) || isRpcClientError(reason.error))),
-  );
 
 /**
  * What the user acted on: the thread's work and every triage decision with its time. A rename,
@@ -141,7 +128,7 @@ export function createThreadTriageOutbox<R, E, SendError>(input: {
         input.apply(thread, entry.action, DateTime.nowUnsafe()) !== thread
       ) {
         const sent = yield* Effect.exit(input.send(registry, entry));
-        if (Exit.isFailure(sent) && isTransient(sent.cause)) continue;
+        if (Exit.isFailure(sent) && saysNothingAboutTheChange(sent.cause)) continue;
       }
       yield* forget(registry, entry.commandId);
     }
@@ -234,7 +221,7 @@ export function createThreadTriageOutbox<R, E, SendError>(input: {
             Effect.tap(() =>
               forget(registry, pendingFor(registry, environmentId, threadId)?.commandId),
             ),
-            Effect.catchIf(isUnavailable, (unavailable) => {
+            Effect.catchIf(isEnvironmentUnavailable, (unavailable) => {
               const action = toAction(target.input);
               const queuedAt = DateTime.nowUnsafe();
               if (
@@ -293,7 +280,7 @@ export function createThreadTriageOutbox<R, E, SendError>(input: {
               forget(registry, pendingFor(registry, environmentId, threadId)?.commandId),
             ),
             // The connection dropped before the shell noticed, so nothing was sent.
-            Effect.catchIf(isUnavailable, (unavailable) =>
+            Effect.catchIf(isEnvironmentUnavailable, (unavailable) =>
               removed ? Effect.succeed(cancelled) : Effect.fail(unavailable),
             ),
           );

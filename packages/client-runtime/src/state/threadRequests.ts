@@ -12,6 +12,7 @@ import type {
   ProviderRequestKind,
   RuntimeRequestId,
 } from "@t3tools/contracts";
+import { suggestedUserInputAnswer } from "@t3tools/shared/suggestedAnswers";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -358,13 +359,12 @@ export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?
   drafts: Record<string, Draft>,
 ): Record<string, Draft | { customAnswer: string }> {
   // Entries, not assignment, so an id such as `__proto__` becomes an own draft.
-  const seeds = questions.flatMap((question) =>
-    question.initialAnswer === undefined ||
-    question.allowCustomAnswer === false ||
-    Object.hasOwn(drafts, question.id)
+  const seeds = questions.flatMap((question) => {
+    const customAnswer = suggestedUserInputAnswer(question);
+    return customAnswer === undefined || Object.hasOwn(drafts, question.id)
       ? []
-      : [[question.id, { customAnswer: question.initialAnswer }] as const],
-  );
+      : [[question.id, { customAnswer }] as const];
+  });
   return seeds.length === 0 ? drafts : { ...drafts, ...Object.fromEntries(seeds) };
 }
 

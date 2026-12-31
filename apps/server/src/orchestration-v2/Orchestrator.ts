@@ -95,6 +95,12 @@ import {
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
+import {
+  OWNER_UNREACHABLE_APPROVAL_NOTE,
+  OWNER_UNREACHABLE_QUESTION_NOTE,
+  ownerTimeoutNotice,
+  ownerTimeoutPlan,
+} from "./ownerTimeout.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -700,6 +706,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.edit":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
+    case "runtime-request.owner-timeout":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
@@ -5275,6 +5282,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
+            ...(command.ownerTimeout === undefined ? {} : { ownerTimeout: command.ownerTimeout }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
             Date.parse(limitRecovery.resetAt) > DateTime.toEpochMillis(now)
@@ -11694,11 +11702,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Steers the running turn where its provider can take a steer, else waits for the turn to end. */
+  const steerOrQueueMode = Effect.fn("Orchestrator.steerOrQueueMode")(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "runtime-request.respond" | "runtime-request.owner-timeout" }
+    >,
+  ): Effect.fn.Return<
+    Extract<OrchestrationV2Command, { type: "message.dispatch" }>["dispatchMode"],
+    OrchestratorDispatchError
+  > {
+    const { run, providerThread, providerTurn } = yield* projectionStore
+      .getRunningTurnContext(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (run && providerTurn && providerThread?.providerSessionId) {
+      const session = yield* providerSessions
+        .get(providerThread.providerSessionId)
+        .pipe(mapDispatchError(command));
+      if (
+        Option.isSome(session) &&
+        session.value.providerSession.capabilities.turns.supportsActiveSteering
+      ) {
+        return { type: "steer_active", targetRunId: run.id };
+      }
+    }
+    return { type: "queue_after_active" };
+  });
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      /** Set when the thread's rule responds; `undelivered` leaves the provider to a Stop. */
+      ownerTimeout?: "deliver" | "undelivered",
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -11879,7 +11916,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
-      if (command.feedback !== undefined) {
+      if (command.feedback !== undefined && ownerTimeout === undefined) {
         const messageId = MessageId.make(`approval-feedback:${command.requestId}`);
         // Record the reply for every client without dispatching a prompt to the parent agent.
         yield* emitEvent({
@@ -12014,39 +12051,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
-        let dispatchMode: Extract<
-          OrchestrationV2Command,
-          { type: "message.dispatch" }
-        >["dispatchMode"] = {
-          type: "queue_after_active",
-        };
-        const {
-          run: activeRun,
-          providerThread: activeProviderThread,
-          providerTurn: activeProviderTurn,
-        } = yield* projectionStore
-          .getRunningTurnContext(command.threadId)
-          .pipe(mapDispatchError(command));
-        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
-          const activeSession = yield* providerSessions
-            .get(activeProviderThread.providerSessionId)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
-          if (
-            Option.isSome(activeSession) &&
-            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
-          ) {
-            dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
-          }
-        }
         const answer = {
           type: "message.dispatch" as const,
           commandId: command.commandId,
@@ -12056,12 +12060,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,
           creationSource: "server" as const,
-          dispatchMode,
+          dispatchMode: yield* steerOrQueueMode(command),
         };
         yield* dispatchMessage(answer, events, effects);
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
       }
-      if (providerSessionId === null) return;
+      if (providerSessionId === null || ownerTimeout === "undelivered") return;
       if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
         const thread = yield* projectionStore
           .getThread(command.threadId)
@@ -12152,6 +12156,137 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       },
     });
+  });
+
+  /**
+   * Applies the thread's rule to a request its owner left unanswered. The scheduler only says when;
+   * this decides under the thread's lock, so an answer that landed first leaves nothing to do.
+   */
+  const dispatchRuntimeRequestOwnerTimeout = Effect.fn(
+    "Orchestrator.dispatchRuntimeRequestOwnerTimeout",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "runtime-request.owner-timeout" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    const context = yield* projectionStore
+      .getRuntimeResponseContext(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    const due = ownerTimeoutPlan(thread.ownerTimeout, context);
+    const now = yield* DateTime.now;
+    if (
+      due === null ||
+      due.atMs > DateTime.toEpochMillis(now) ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Runtime request ${command.requestId} is answered, or its thread's rule is not due.`,
+      });
+    }
+    const { plan } = due;
+    const runId = context.node?.runId ?? null;
+    const stops = plan.type === "stop" && runId !== null;
+    const feedback =
+      plan.type === "decline" &&
+      due.request.kind !== "user_input" &&
+      due.request.responseCapability.supportsFeedback === true;
+    yield* dispatchRuntimeRequestRespond(
+      {
+        type: "runtime-request.respond",
+        commandId: command.commandId,
+        threadId: command.threadId,
+        requestId: command.requestId,
+        ...(plan.type === "answer"
+          ? { answers: plan.answers }
+          : plan.type === "decline" && due.request.kind !== "user_input"
+            ? { decision: "decline" as const }
+            : { decision: "cancel" as const }),
+        ...(feedback ? { feedback: OWNER_UNREACHABLE_APPROVAL_NOTE } : {}),
+      },
+      events,
+      effects,
+      stops ? "undelivered" : "deliver",
+    );
+    const notice = ownerTimeoutNotice(due.rule, plan, due.request.kind);
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(runId === null ? {} : { runId }),
+      nodeId: due.request.nodeId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make(`turn-item:owner-timeout:${command.requestId}`),
+        threadId: command.threadId,
+        runId,
+        nodeId: due.request.nodeId,
+        providerThreadId: context.node?.providerThreadId ?? null,
+        providerTurnId: due.request.providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread }),
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "system_notice",
+        level: "info",
+        message: notice,
+      },
+    });
+    if (stops) {
+      return yield* dispatchRunStop(
+        {
+          type: "run.interrupt",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          runId,
+          reason: notice,
+          holdQueue: true,
+        },
+        events,
+        effects,
+      );
+    }
+    // The refusal carried no words, so the agent would take it for the owner's own.
+    if (plan.type === "decline" && !feedback && !isProviderNativeSubagentThread(thread)) {
+      const text =
+        due.request.kind === "user_input"
+          ? OWNER_UNREACHABLE_QUESTION_NOTE
+          : OWNER_UNREACHABLE_APPROVAL_NOTE;
+      const message = {
+        type: "message.dispatch" as const,
+        commandId: command.commandId,
+        threadId: command.threadId,
+        messageId: MessageId.make(`message:owner-timeout:${command.requestId}`),
+        text,
+        notification: {
+          source: { kind: "system" as const },
+          outcome: "updated" as const,
+          summary: "Told the agent its owner could not be reached",
+          detail: text,
+        },
+        attachments: [],
+        dispatchMode: yield* steerOrQueueMode(command),
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+      };
+      yield* dispatchMessage(message, events, effects);
+      yield* recordSubagentFollowup(message, events).pipe(mapDispatchError(command));
+    }
   });
 
   const dispatchThreadUserInputDismiss = Effect.fn("Orchestrator.dispatchThreadUserInputDismiss")(
@@ -16116,6 +16251,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
+  /** An interrupt as the Stop button sends it: `holdQueue` also ends the run's delegated work. */
+  const dispatchRunStop = Effect.fn("Orchestrator.dispatchRunStop")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const cancelUnsettledEffects = yield* dispatchRunInterrupt(command, events, effects);
+    if (command.holdQueue === true) {
+      // Stop must still commit when a child can't be read, so a failed repair's
+      // partial events are dropped.
+      const repairEvents = yield* Ref.make(yield* Ref.get(events));
+      const repaired = yield* Effect.exit(
+        loadProjectionForCommand(command, ["subagents", "turnItems"], {
+          turnItemTypes: ["subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+        }).pipe(
+          Effect.flatMap((projection) =>
+            cancelIdleOrphans({ command, events: repairEvents, projection }),
+          ),
+        ),
+      );
+      if (Exit.isSuccess(repaired)) yield* Ref.set(events, yield* Ref.get(repairEvents));
+      else
+        yield* Effect.logWarning("Stop could not cancel orphaned delegated follow-ups", {
+          threadId: command.threadId,
+          cause: repaired.cause,
+        });
+      yield* Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
+    }
+    return cancelUnsettledEffects;
+  });
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
@@ -16405,32 +16572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchSubagentStop(command, events, effects);
         break;
       case "run.interrupt":
-        cancelUnsettledEffects = yield* dispatchRunInterrupt(command, events, effects);
-        if (command.holdQueue === true) {
-          // Stop must still commit when a child can't be read, so a failed repair's
-          // partial events are dropped.
-          const repairEvents = yield* Ref.make(yield* Ref.get(events));
-          const repaired = yield* Effect.exit(
-            loadProjectionForCommand(command, ["subagents", "turnItems"], {
-              turnItemTypes: ["subagent"],
-              turnItemStatuses: ["pending", "running", "waiting"],
-            }).pipe(
-              Effect.flatMap((projection) =>
-                cancelIdleOrphans({ command, events: repairEvents, projection }),
-              ),
-            ),
-          );
-          if (Exit.isSuccess(repaired)) yield* Ref.set(events, yield* Ref.get(repairEvents));
-          else
-            yield* Effect.logWarning("Stop could not cancel orphaned delegated follow-ups", {
-              threadId: command.threadId,
-              cause: repaired.cause,
-            });
-          yield* Ref.update(effects, (existing) => [
-            ...existing,
-            delegatedTasksStopEffect(command),
-          ]);
-        }
+        cancelUnsettledEffects = yield* dispatchRunStop(command, events, effects);
         break;
       case "thread.stop":
         cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
@@ -16549,6 +16691,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
+        break;
+      case "runtime-request.owner-timeout":
+        cancelUnsettledEffects = yield* dispatchRuntimeRequestOwnerTimeout(
+          command,
+          events,
+          effects,
+        );
         break;
       case "thread.background-work.settle":
         yield* dispatchBackgroundWorkSettle(command, events, effects);
@@ -17016,8 +17165,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
-    // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
+    // Answering a message-mode question, or applying an owner timeout, can also start a follow-up.
+    return yield* command.type === "runtime-request.respond" ||
+    command.type === "runtime-request.owner-timeout"
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });
