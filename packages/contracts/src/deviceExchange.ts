@@ -3,11 +3,13 @@ import * as Schema from "effect/Schema";
 import {
   CommandId,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2DecisionCommand } from "./orchestrationV2.ts";
 import { ProviderApprovalDecision } from "./providerPolicy.ts";
 
@@ -81,3 +83,46 @@ export const DeviceExchangeResult = Schema.Struct({
   brief: Schema.optionalKey(DeviceBrief),
 });
 export type DeviceExchangeResult = typeof DeviceExchangeResult.Type;
+
+/**
+ * A message for a thread the device knows, with nothing the server can fill in itself. One with
+ * files, a new thread or changed settings needs the socket.
+ */
+export const DeviceMessage = Schema.Struct({
+  type: Schema.Literal("message.dispatch"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  text: Schema.String,
+  /** Only when it differs from what the thread uses. */
+  modelSelection: Schema.optionalKey(ModelSelection),
+  /** Absent starts at once. */
+  mode: Schema.optionalKey(Schema.Literals(["auto", "queue", "steer", "restart"])),
+});
+export type DeviceMessage = typeof DeviceMessage.Type;
+
+/**
+ * The same exchange in one sealed packet each way (see `@t3tools/shared/devicePacket`). It leaves out
+ * what the other end already knows: results are in the order of the decisions.
+ */
+export const DevicePacketRequest = Schema.Struct({
+  protocol: Schema.String,
+  ...DeviceExchangeInput.fields,
+  decisions: Schema.Array(
+    Schema.Union([DeviceDecision, Schema.Struct({ command: DeviceMessage })]),
+  ).check(Schema.isMaxLength(DEVICE_EXCHANGE_MAX_DECISIONS)),
+});
+export type DevicePacketRequest = typeof DevicePacketRequest.Type;
+
+export const DevicePacketReply = Schema.Struct({
+  results: Schema.Array(
+    Schema.Union([DeviceDecisionResult.fields.status, Schema.Struct({ refused: Schema.String })]),
+  ),
+  brief: Schema.optionalKey(DeviceBrief),
+});
+export type DevicePacketReply = typeof DevicePacketReply.Type;
+
+/** Set by a proxy that forwards packets to this server, on every request it passes on. */
+export const DEVICE_PACKET_PROXY_HEADER = "x-t3-device-packets";
+/** Where such a proxy posts each packet it receives. An empty answer means it answers nothing. */
+export const DEVICE_PACKET_PATH = "/api/device/packet";

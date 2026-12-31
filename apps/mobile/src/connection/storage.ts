@@ -7,7 +7,10 @@ import {
   removeCatalogValue,
   replaceCatalogValue,
   Persistence,
+  type DevicePacketRoute,
   DecisionOutboxStore,
+  DevicePacketError,
+  DevicePackets,
   ThreadTriageOutboxStore,
 } from "@t3tools/client-runtime/platform";
 import { TokenStore } from "@t3tools/client-runtime/authorization";
@@ -18,6 +21,7 @@ import {
   PullRequestRoutingPermissions,
   makePullRequestRoutingPermissions,
 } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -25,6 +29,7 @@ import * as Option from "effect/Option";
 
 import { mobileDecisionOutboxStore } from "../state/decision-outbox-storage";
 import { mobileThreadTriageOutboxStore } from "../state/thread-triage-outbox-storage";
+import { sendDevicePacket } from "../lib/device-packet";
 import * as CatalogStore from "./catalog-store";
 
 function targetPersistenceError(
@@ -162,6 +167,35 @@ export const layer = Layer.effectContext(
           ),
         })),
     });
+    const packetError = (cause: unknown) => new DevicePacketError({ cause });
+    const devicePackets =
+      sendDevicePacket === null
+        ? null
+        : {
+            routeTo: (environmentId: EnvironmentId) =>
+              catalog.read.pipe(
+                Effect.map((document) =>
+                  Option.fromUndefinedOr(
+                    document.devicePacketRoutes?.find(
+                      (route) => route.environmentId === environmentId,
+                    ),
+                  ),
+                ),
+                Effect.mapError(packetError),
+              ),
+            saveRoute: (route: DevicePacketRoute) =>
+              catalog
+                .update((document) => ({
+                  ...document,
+                  devicePacketRoutes: replaceCatalogValue(
+                    document.devicePacketRoutes ?? [],
+                    (value) => value.environmentId,
+                    route,
+                  ),
+                }))
+                .pipe(Effect.mapError(packetError)),
+            exchange: sendDevicePacket,
+          };
     return Context.make(Persistence.ConnectionTargetStore, targetStore).pipe(
       Context.add(PullRequestRoutingPermissions, githubRoutingPermissions),
       Context.add(Persistence.ConnectionRegistrationStore, registrationStore),
@@ -170,6 +204,7 @@ export const layer = Layer.effectContext(
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
       Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
       Context.add(DecisionOutboxStore, mobileDecisionOutboxStore),
+      Context.add(DevicePackets, devicePackets),
     );
   }),
 );

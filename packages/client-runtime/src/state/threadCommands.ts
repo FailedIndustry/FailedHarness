@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
   WS_METHODS,
+  type DeviceMessage,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
@@ -13,6 +14,8 @@ import {
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import type { EnvironmentShellStatus } from "./shell.ts";
 import { createDecisionOutbox } from "./decisionOutbox.ts";
+import { hasDevicePacketRoute } from "../platform/devicePackets.ts";
+import { sendMessageByPacket } from "./devicePacketExchange.ts";
 import { createThreadTriageOutbox } from "./threadTriageOutbox.ts";
 import * as DateTime from "effect/DateTime";
 
@@ -22,6 +25,7 @@ import {
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
   environmentConnectionAtom,
+  provideAtomRuntime,
 } from "./runtime.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
@@ -566,6 +570,17 @@ export function createThreadEnvironmentAtoms<R, E>(
           }),
   });
   const decisions = createDecisionOutbox({ runtime, exchangeSupportedAtom });
+  const messagePackets = {
+    /** Read again each time something starts waiting, since a connect can add a route. */
+    routeAtom: Atom.family((environmentId: EnvironmentId) =>
+      runtime.atom(hasDevicePacketRoute(environmentId)),
+    ),
+    send: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      message: DeviceMessage,
+    ) => sendMessageByPacket(environmentId, message).pipe(provideAtomRuntime(registry, runtime)),
+  };
   const respondToApproval = decisions.keepUntilDelivered(sent.respondToApproval, ({ input }) => ({
     command: {
       type: "runtime-request.respond",
@@ -675,6 +690,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     dismissUserInput,
     interruptTurn: queuedInterruptTurn,
     decisions,
+    messagePackets,
     // Queued inside the optimistic update, so it stays shown until the queued entry replaces it.
     settle: optimistic.wrap(
       triage.queueWhenOffline(commands.settle, () => ({ type: "settle" as const })),

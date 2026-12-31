@@ -34,6 +34,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -634,7 +635,11 @@ export class EnvironmentAuth extends Context.Service<
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
     readonly issueWebSocketTicket: (
       session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
-      input?: { readonly use?: AuthWebSocketTicketUse },
+      input?: {
+        readonly use?: AuthWebSocketTicketUse;
+        /** The request came through a proxy that forwards device packets. */
+        readonly devicePackets?: boolean;
+      },
     ) => Effect.Effect<AuthWebSocketTicketResult, ServerAuthInternalError>;
     readonly issueStartupPairingUrl: (
       baseUrl: string,
@@ -1566,11 +1571,23 @@ export const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause })),
-        Effect.map(
-          (issued) =>
+        Effect.zipWith(
+          (input?.devicePackets === true
+            ? sessions.devicePacketAccess(session.sessionId)
+            : Effect.succeedNone
+          ).pipe(Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause }))),
+          (issued, packets) =>
             ({
               ticket: Redacted.make(issued.token),
               expiresAt: DateTime.toUtc(issued.expiresAt),
+              ...(Option.isSome(packets)
+                ? {
+                    devicePacket: {
+                      sessionId: session.sessionId,
+                      key: Redacted.make(Base64Url.encode(packets.value.key)),
+                    },
+                  }
+                : {}),
             }) satisfies AuthWebSocketTicketResult,
         ),
         Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),

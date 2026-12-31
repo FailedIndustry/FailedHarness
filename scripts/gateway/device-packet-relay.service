@@ -1,0 +1,20 @@
+# See docs/operations/06_phone-gateway.md.
+[Unit]
+Description=Hands the packets of phones to the T3 server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/device-packet-relay.py 443 http://127.0.0.1:3774
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=128M
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -21,8 +21,10 @@ import type { PreparedConnection } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { DecisionOutboxStore, type PendingDecision } from "../platform/decisionOutboxStore.ts";
+import { hasDevicePacketRoute } from "../platform/devicePackets.ts";
 import { saysNothingAboutTheChange } from "../rpc/client.ts";
 import { exchangeWithEnvironment } from "./deviceExchangeHttp.ts";
+import { exchangeByPacket } from "./devicePacketExchange.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000] as const;
@@ -41,10 +43,9 @@ const sameSubject = (a: PendingDecision, b: PendingDecision) =>
   a.environmentId === b.environmentId && subjectOf(a.decision) === subjectOf(b.decision);
 
 /**
- * Approvals, answers and Stop. Each is stored on the device before it is sent, and stays there
- * until the environment has accepted or refused it. Whatever a tap could not deliver goes out as
- * one request as soon as a route to the environment is known, before its socket opens. The server
- * applies a command id once and refuses decisions about closed requests, so sending again is safe.
+ * Approvals, answers and Stop, stored on the device until the environment accepted or refused them.
+ * What a tap could not deliver goes out as one packet at once, or as one request as soon as a route
+ * is prepared. The server applies a command id once, so sending again is safe.
  */
 export function createDecisionOutbox<R, E>(input: {
   readonly runtime: Atom.AtomRuntime<
@@ -129,18 +130,26 @@ export function createDecisionOutbox<R, E>(input: {
 
   const flush = Effect.fn("DecisionOutbox.flush")(function* (
     registry: AtomRegistry.AtomRegistry,
-    prepared: PreparedConnection,
+    environmentId: EnvironmentId,
+    prepared: Option.Option<PreparedConnection>,
   ) {
+    // Without either, the next route starts this again.
+    if (Option.isNone(prepared) && !(yield* hasDevicePacketRoute(environmentId))) return;
     for (let failures = 0; ;) {
       const batch = deliverable(
         yield* update(registry, (stored) => stored),
         registry.get(sendingAtom),
-        prepared.environmentId,
+        environmentId,
       ).slice(0, DEVICE_EXCHANGE_MAX_DECISIONS);
       if (batch.length === 0) return;
-      const settledAll = yield* exchangeWithEnvironment(prepared, {
-        decisions: batch.map((entry) => entry.decision),
-      }).pipe(
+      const payload = { decisions: batch.map((entry) => entry.decision) };
+      const settledAll = yield* exchangeByPacket(environmentId, payload).pipe(
+        Effect.catch(
+          Effect.fnUntraced(function* (error) {
+            if (Option.isNone(prepared)) return yield* error;
+            return yield* exchangeWithEnvironment(prepared.value, payload);
+          }),
+        ),
         Effect.flatMap(({ results }) => settle(registry, batch, results)),
         Effect.catch((error) =>
           Effect.logDebug("Decisions are still waiting to be sent.", { error }).pipe(
@@ -173,11 +182,17 @@ export function createDecisionOutbox<R, E>(input: {
       DEVICE_EXCHANGE_MAX_DECISIONS,
     );
     if (batch.length === 0 && brief === undefined) return undefined;
-    const prepared = yield* prepare;
-    const answer = yield* exchangeWithEnvironment(prepared, {
+    const payload = {
       decisions: batch.map((entry) => entry.decision),
       ...(brief === undefined ? {} : { brief }),
-    });
+    };
+    const answer = yield* exchangeByPacket(environmentId, payload).pipe(
+      Effect.catch(
+        Effect.fnUntraced(function* () {
+          return yield* exchangeWithEnvironment(yield* prepare, payload);
+        }),
+      ),
+    );
     yield* settle(registry, batch, answer.results);
     return answer.brief;
   });
@@ -202,9 +217,7 @@ export function createDecisionOutbox<R, E>(input: {
               Effect.flatMap((supervisor) =>
                 SubscriptionRef.changes(supervisor.prepared).pipe(
                   Stream.switchMap((prepared) =>
-                    Option.isNone(prepared)
-                      ? Stream.empty
-                      : Stream.fromEffect(flush(registry, prepared.value)),
+                    Stream.fromEffect(flush(registry, environmentId, prepared)),
                   ),
                   Stream.runDrain,
                 ),

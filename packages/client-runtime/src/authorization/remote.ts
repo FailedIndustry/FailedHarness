@@ -7,6 +7,7 @@ import {
   type AuthEnvironmentScope,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  type DevicePacketPass,
 } from "@t3tools/contracts";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
@@ -276,6 +277,14 @@ function rpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
+type OnDevicePacketPass = (pass: DevicePacketPass) => Effect.Effect<void>;
+
+/** The ticket is the one answer every connect waits for anyway, so the pass costs no request. */
+const handPass = (
+  { devicePacket }: AuthWebSocketTicketResult,
+  onPass: OnDevicePacketPass | undefined,
+) => (devicePacket === undefined || onPass === undefined ? Effect.void : onPass(devicePacket));
+
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
 )(function* (input: {
@@ -285,6 +294,7 @@ export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly connectionMethod?: ClientConnectionMethod;
   readonly timeoutMs?: number;
+  readonly onDevicePacketPass?: OnDevicePacketPass;
 }) {
   const issued = yield* issueRemoteWebSocketTicket({
     httpBaseUrl: input.httpBaseUrl,
@@ -293,6 +303,7 @@ export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
 
+  yield* handPass(issued, input.onDevicePacketPass);
   const url = rpcSocketUrl(input.wsBaseUrl);
   url.searchParams.set("wsTicket", Redacted.value(issued.ticket));
   appendClientConnectionParams(
@@ -323,6 +334,7 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly connectionMethod?: ClientConnectionMethod;
   readonly timeoutMs?: number;
+  readonly onDevicePacketPass?: OnDevicePacketPass;
 }) {
   const ticketProof = yield* input.createProof({
     method: "POST",
@@ -343,6 +355,7 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     ),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
+  yield* handPass(issued, input.onDevicePacketPass);
   const url = rpcSocketUrl(input.wsBaseUrl);
   const upgradeProof = yield* input.createProof({
     method: "GET",

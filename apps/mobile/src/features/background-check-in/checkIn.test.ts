@@ -3,6 +3,7 @@ import { type DeviceBrief, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { beforeEach, vi } from "vite-plus/test";
 
@@ -85,6 +86,10 @@ const run = (options: { readonly brief: boolean }) =>
           SubscriptionRef.make(
             new Map([[environmentId, { enabled: true, target: { environmentId } }]]),
           ).pipe(Effect.map((entries) => ({ entries }) as never)),
+        ),
+        Layer.succeed(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size)),
         ),
         Layer.succeed(ConnectionDriver.ConnectionDriver, { prepare: () => Effect.void } as never),
       ),

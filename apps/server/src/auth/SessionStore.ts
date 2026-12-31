@@ -21,6 +21,9 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Base64Url from "effect/encoding/Base64Url";
+import { isDevicePacketSession } from "@t3tools/shared/devicePacket";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -483,12 +486,24 @@ export class SessionStore extends Context.Service<
     readonly revokeByProofKey: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<number, SessionCredentialInternalError>;
+    /**
+     * The key a session seals its device packets with, and what it may do. None when it is revoked,
+     * expired, missing or cannot be named in a packet. Derived, so nothing is stored per device.
+     */
+    readonly devicePacketAccess: (sessionId: string) => Effect.Effect<
+      Option.Option<{
+        readonly key: Uint8Array;
+        readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+      }>,
+      SessionCredentialInternalError
+    >;
     readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
     readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   }
 >()("t3/auth/SessionStore") {}
 
 const SIGNING_SECRET_NAME = "server-signing-key";
+const DEVICE_PACKET_SECRET_NAME = "device-packet-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
 
@@ -563,6 +578,9 @@ const make = Effect.gen(function* () {
   const authSessions = yield* AuthSessions.AuthSessionRepository;
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
+  );
+  const devicePacketKeys = yield* PayloadSigner.fromSecret(
+    yield* secretStore.getOrCreateRandom(DEVICE_PACKET_SECRET_NAME, 32),
   );
   const connectedSessionsRef = yield* Ref.make(new Map<AuthSessionId, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
@@ -1181,6 +1199,28 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ActiveSessionsListError({ cause })),
   );
 
+  const devicePacketAccess: SessionStore["Service"]["devicePacketAccess"] = Effect.fn(
+    "SessionStore.devicePacketAccess",
+  )(function* (id) {
+    if (!isDevicePacketSession(id)) return Option.none();
+    const sessionId = AuthSessionId.make(id);
+    const row = yield* authSessions
+      .getById({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    const now = yield* DateTime.now;
+    if (
+      Option.isNone(row) ||
+      row.value.revokedAt !== null ||
+      row.value.expiresAt.epochMilliseconds <= now.epochMilliseconds
+    ) {
+      return Option.none();
+    }
+    const key = Result.getOrThrow(Base64Url.decode(yield* devicePacketKeys.sign(id)));
+    return Option.some({ key, scopes: row.value.scopes });
+  });
+
   const revoke: SessionStore["Service"]["revoke"] = Effect.fn("SessionStore.revoke")(
     function* (sessionId) {
       const revokedAt = yield* DateTime.now;
@@ -1356,6 +1396,7 @@ const make = Effect.gen(function* () {
     revokeAllExcept,
     proofKeyThumbprintOf,
     revokeByProofKey,
+    devicePacketAccess,
     markConnected,
     markDisconnected,
   });

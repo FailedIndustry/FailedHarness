@@ -4,6 +4,7 @@ import {
   AuthAccessTokenType,
   connectDeviceVerificationCode,
   type ClientConnectionMethod,
+  type DevicePacketPass,
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
@@ -35,6 +36,7 @@ import { isNearbyAddress } from "../connection/routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { DevicePackets } from "../platform/devicePackets.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as TokenStore from "./tokenStore.ts";
 import * as Clock from "effect/Clock";
@@ -43,6 +45,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -184,6 +187,7 @@ export const make = Effect.gen(function* () {
   const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const httpClient = yield* HttpClient.HttpClient;
+  const devicePackets = yield* DevicePackets;
   const tokenLock = yield* Semaphore.make(1);
   const directTokenLocks = yield* KeyedLock.make<string>();
   const tokenOwners = new Map<
@@ -244,6 +248,28 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** Packets go to the address the client just reached, so it needs no setting of its own. */
+  const saveDevicePacketRoute =
+    (address: { readonly expectedEnvironmentId: EnvironmentId; readonly httpBaseUrl: string }) =>
+    ({ sessionId, key }: DevicePacketPass) => {
+      if (devicePackets === null) return Effect.void;
+      const url = new URL(address.httpBaseUrl);
+      return devicePackets
+        .saveRoute({
+          environmentId: address.expectedEnvironmentId,
+          // An IPv6 address comes in brackets, which only a URL needs.
+          host: url.hostname.replace(/^\[|\]$/g, ""),
+          port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
+          sessionId,
+          key: Redacted.value(key),
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not save the device packet route.", { error }),
+          ),
+        );
+    };
+
   const authorizeBearer = Effect.fn("clientRuntime.connection.remote.authorizeBearer")(
     function* (input: {
       readonly expectedEnvironmentId: Parameters<
@@ -261,6 +287,7 @@ export const make = Effect.gen(function* () {
         bearerToken: input.bearerToken,
         clientMetadata: presentation.metadata,
         connectionMethod: input.connectionMethod,
+        onDevicePacketPass: saveDevicePacketRoute(input),
       }).pipe(
         Effect.mapError(mapRemoteEnvironmentError),
         Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -641,6 +668,7 @@ export const make = Effect.gen(function* () {
               ),
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
+          onDevicePacketPass: saveDevicePacketRoute(input),
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
       let credential = yield* directDpopToken(connection);
       let socket = yield* openSocket(credential);

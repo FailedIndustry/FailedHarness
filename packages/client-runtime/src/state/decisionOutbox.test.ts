@@ -7,10 +7,12 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import { readDeviceRequest, sealDeviceReply } from "@t3tools/shared/devicePacket";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -26,6 +28,11 @@ import { type PreparedConnection, PrimaryConnectionTarget } from "../connection/
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { DecisionOutboxStore, makeDecisionOutboxStore } from "../platform/decisionOutboxStore.ts";
+import {
+  DevicePacketError,
+  DevicePackets,
+  type DevicePacketsShape,
+} from "../platform/devicePackets.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import { createDecisionOutbox } from "./decisionOutbox.ts";
@@ -48,6 +55,14 @@ const PREPARED: PreparedConnection = {
   httpAuthorization: null,
   target,
 };
+const PACKET_KEY = new Uint8Array(32).fill(3);
+const ROUTE = {
+  environmentId,
+  host: "home.example.test",
+  port: 443,
+  sessionId: "0f8a2c54-9d1e-4b7a-8c3d-5e6f70819203",
+  key: Base64Url.encode(PACKET_KEY),
+};
 const decodeInput = Schema.decodeUnknownSync(DeviceExchangeInput);
 
 type Reply = "unreachable" | ReadonlyArray<Omit<DeviceDecisionResult, "commandId">>;
@@ -65,6 +80,8 @@ let randomCalls = 0;
 const makeHarness = Effect.fn("TestDecisionOutbox.make")(function* (options?: {
   readonly storage?: { value: string | null };
   readonly supported?: boolean | null;
+  /** Answers a sealed packet; undefined is silence. */
+  readonly packet?: (body: unknown) => unknown;
   readonly direct?: (input: Respond) => Effect.Effect<{ readonly sequence: number }, Refused>;
 }) {
   const storage = options?.storage ?? { value: null };
@@ -100,6 +117,21 @@ const makeHarness = Effect.fn("TestDecisionOutbox.make")(function* (options?: {
         });
       });
     })) as typeof globalThis.fetch;
+  const packets: Array<unknown> = [];
+  const devicePackets: DevicePacketsShape = {
+    routeTo: () => Effect.succeedSome(ROUTE),
+    saveRoute: () => Effect.void,
+    exchange: ({ packet }) =>
+      Effect.suspend(() => {
+        const request = readDeviceRequest(packet)!;
+        const { body } = request.open(PACKET_KEY)!;
+        packets.push(body);
+        const answer = options?.packet?.(body);
+        return answer === undefined
+          ? Effect.fail(new DevicePacketError({ cause: "silence" }))
+          : Effect.succeed(sealDeviceReply(PACKET_KEY, request.nonce, new Uint8Array(24), answer)!);
+      }),
+  };
   const runtime = Atom.runtime(
     Layer.mergeAll(
       Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
@@ -114,6 +146,7 @@ const makeHarness = Effect.fn("TestDecisionOutbox.make")(function* (options?: {
         SecureRandom.make((size) => new Uint8Array(size).fill(++randomCalls % 256)),
       ),
       Layer.succeed(DecisionOutboxStore, store),
+      Layer.succeed(DevicePackets, options?.packet ? devicePackets : null),
       Layer.succeed(Clock.Clock, {
         currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
         currentTimeMillis: clock.currentTimeMillis,
@@ -159,6 +192,7 @@ const makeHarness = Effect.fn("TestDecisionOutbox.make")(function* (options?: {
     pendingAtom,
     prepared,
     exchanges,
+    packets,
     stored: store.update((entries) => entries),
     /** Ends the next wait of this length; the request timeout sleeps on the same clock. */
     passBackoff: (ms: number) =>
@@ -312,6 +346,53 @@ it.effect("checks in once from the background with what waits, and reads the bri
     sent.reply([{ status: "accepted" }]);
     yield* Fiber.join(checkIn);
     expect(yield* h.stored).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends by packet at once, before any route is prepared", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({ packet: () => ({ results: ["accepted"] }) });
+    yield* h.respond("accept");
+    yield* h.nothingPending;
+    expect(h.packets).toMatchObject([{ decisions: [{ command: { requestId } }] }]);
+    expect([...h.registry.get(h.outbox.acceptedAtom)]).toEqual([requestId]);
+    expect(yield* Queue.size(h.exchanges)).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("hands back a decision refused by packet, with its reason", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({
+      packet: () => ({ results: [{ refused: "Already answered." }] }),
+    });
+    yield* h.respond("accept");
+    yield* h.nothingPending;
+    expect(h.outbox.takeRefused(h.registry)).toMatchObject([{ reason: "Already answered." }]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("uses HTTPS when packets get no answer, and keeps the decision until then", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({ packet: () => undefined });
+    yield* h.respond("accept");
+    yield* h.passBackoff(1_000);
+    expect(yield* h.stored).toHaveLength(1);
+    yield* h.connect;
+    const sent = yield* Queue.take(h.exchanges);
+    expect(sent.input.decisions).toMatchObject([{ command: { requestId } }]);
+    sent.reply([{ status: "accepted" }]);
+    yield* h.nothingPending;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("checks in by packet without preparing a connection", () =>
+  Effect.gen(function* () {
+    const brief = { asOf: "2026-12-31T00:00:00.000Z", waiting: [], finished: [] };
+    const h = yield* makeHarness({ packet: () => ({ results: [], brief }) });
+    const answer = yield* h.outbox
+      .checkIn(h.registry, environmentId, Effect.die("prepared a connection"), {})
+      .pipe(provideAtomRuntime(h.registry, h.runtime));
+    expect(answer).toEqual(brief);
   }).pipe(Effect.scoped),
 );
 

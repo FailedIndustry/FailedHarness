@@ -1,8 +1,10 @@
 import { ConnectionDriver, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { hasDevicePacketRoute } from "@t3tools/client-runtime/platform";
 import { provideAtomRuntime, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { DeviceBrief, DeviceBriefChoice, EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Hash from "effect/Hash";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Notifications from "expo-notifications";
@@ -217,12 +219,14 @@ const alertAbout = Effect.fn("BackgroundCheckIn.alertAbout")(function* (
   }
 });
 
-/** Messages use their own queue, which delivers over the socket. */
+/** One message by packet, resends included. */
+const PACKET_PATIENCE = "16 seconds";
+
+/** Messages use their own queue, which sends what fits in a packet and the rest over the socket. */
 const deliverQueuedMessages = Effect.fn("BackgroundCheckIn.deliverQueuedMessages")(function* () {
   const { messages } = yield* onDevice(() => expoThreadOutboxStorage.load());
   if (messages.length === 0) return;
-  releaseHeldConnections();
-  yield* Effect.callback<void>((resume) => {
+  const allSent = Effect.callback<void>((resume) => {
     let seen = false;
     const settle = (threads: Readonly<Record<string, ReadonlyArray<unknown>>>) => {
       const waiting = Object.values(threads).some((queue) => queue.length > 0);
@@ -239,6 +243,16 @@ const deliverQueuedMessages = Effect.fn("BackgroundCheckIn.deliverQueuedMessages
     settle(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom));
     return Effect.sync(unsubscribe);
   });
+  // Opening sockets costs hundreds of times more, so they wait until packets had their chance.
+  const byPacket = yield* Effect.forEach(messages, ({ environmentId }) =>
+    hasDevicePacketRoute(environmentId),
+  );
+  if (byPacket.includes(true)) {
+    const sent = yield* Effect.timeoutOption(allSent, PACKET_PATIENCE);
+    if (Option.isSome(sent)) return;
+  }
+  releaseHeldConnections();
+  yield* allSent;
 });
 
 export const runBackgroundCheckIn = (options: { readonly brief: boolean }): Promise<void> =>

@@ -17,6 +17,7 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import {
   AuthOrchestrationOperateScope,
   CommandId,
+  type DeviceMessage,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   MessageId,
@@ -71,6 +72,7 @@ import {
 import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import {
   isQueuedThreadCreationSendable,
+  deviceMessageOf,
   resolveThreadOutboxDeliveryAction,
   resolveThreadOutboxDispatchStep,
   resolveThreadOutboxFailureAction,
@@ -677,15 +679,27 @@ const deliveryInputsAtom = Atom.make((get) => {
       operableEnvironments.add(environmentId);
     }
   }
+  const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  const packetEnvironments = new Set(
+    Object.values(queuedMessagesByThreadKey)
+      .flatMap((messages) => messages[0]?.environmentId ?? [])
+      .filter((environmentId) =>
+        AsyncResult.getOrElse(
+          get(threadEnvironment.messagePackets.routeAtom(environmentId)),
+          () => false,
+        ),
+      ),
+  );
   return {
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
-    queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    queuedMessagesByThreadKey,
     shellStatuses: get(threadOutboxShellStatusesAtom),
     threads: get(environmentThreadShells.threadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
     serverConfigs: get(environmentServerConfigsAtom),
     connectedEnvironments,
     operableEnvironments,
+    packetEnvironments,
   };
 }).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
 
@@ -1044,14 +1058,42 @@ export function createThreadOutboxDelivery(): {
     if (failure?.action === "restore") {
       return yield* restoreQueuedMessage(persistedMessage, failure.message);
     }
-    acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
-    const outcome = yield* completeQueuedMessageDelivery(
+    yield* finishExistingThreadMessage(
       persistedMessage,
       deliveryRevision,
       deliveredSequence(deliveryResult),
     );
+  });
+
+  const finishExistingThreadMessage = Effect.fnUntraced(function* (
+    message: QueuedThreadMessage,
+    deliveryRevision: number,
+    sequence?: number,
+  ) {
+    acknowledgedExistingThreadMessageIds.add(message.messageId);
+    const outcome = yield* completeQueuedMessageDelivery(message, deliveryRevision, sequence);
     if (outcome !== "removed") return yield* retryDelivery;
-    acknowledgedExistingThreadMessageIds.delete(persistedMessage.messageId);
+    acknowledgedExistingThreadMessageIds.delete(message.messageId);
+  });
+
+  /** For a message that waits without a connection. The socket sends it again if this fails. */
+  const sendByPacket = Effect.fn("ThreadOutbox.sendByPacket")(function* (
+    message: QueuedThreadMessage,
+    packet: DeviceMessage,
+  ) {
+    if (!(yield* confirmQueued(message)) || isEditingQueuedMessage(message.messageId)) return;
+    const deliveryRevision = threadOutboxRevision(message.messageId);
+    const result = yield* threadEnvironment.messagePackets
+      .send(appAtomRegistry, message.environmentId, packet)
+      .pipe(Effect.catch(() => retryDelivery));
+    if (result.status === "retry") return yield* retryDelivery;
+    if (result.status === "refused") {
+      return yield* restoreQueuedMessage(
+        message,
+        result.reason ?? m(msg("The message could not be sent.")),
+      );
+    }
+    yield* finishExistingThreadMessage(message, deliveryRevision);
   });
 
   const sendQueuedCreation = Effect.fn("ThreadOutbox.sendQueuedCreation")(function* (
@@ -1248,6 +1290,7 @@ export function createThreadOutboxDelivery(): {
       serverConfigs,
       connectedEnvironments,
       operableEnvironments,
+      packetEnvironments,
     } = inputs;
     const nextQueuedMessage = queuedMessages[0];
     if (!nextQueuedMessage) {
@@ -1369,7 +1412,15 @@ export function createThreadOutboxDelivery(): {
         : null,
     });
     if (dispatchStep.step === "wait") {
-      return { _tag: "Wait" };
+      const packet =
+        thread !== undefined &&
+        environment?.connectionState !== "connected" &&
+        packetEnvironments.has(nextQueuedMessage.environmentId)
+          ? deviceMessageOf(nextQueuedMessage, thread)
+          : null;
+      return packet === null
+        ? { _tag: "Wait" }
+        : { _tag: "Dispatch", messageId, run: sendByPacket(nextQueuedMessage, packet) };
     }
     if (dispatchStep.step === "retry") {
       return { _tag: "Backoff", messageId };

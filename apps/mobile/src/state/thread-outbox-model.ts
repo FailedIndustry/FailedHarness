@@ -25,6 +25,7 @@ import {
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
+  type DeviceMessage,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -200,6 +201,40 @@ export function flattenQueuedThreadMessages(
 
 export function threadOutboxRetryDelayMs(attempt: number): number {
   return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), THREAD_OUTBOX_MAX_RETRY_DELAY_MS);
+}
+
+/**
+ * The message as one packet can carry it, or null when it needs the socket: files, context, a new
+ * thread, a first message that names its thread, or settings to change before it.
+ */
+export function deviceMessageOf(
+  message: QueuedThreadMessage,
+  thread: ThreadSettingsSnapshot & { readonly latestRun: unknown },
+): DeviceMessage | null {
+  if (
+    message.creation !== undefined ||
+    message.attachments.length > 0 ||
+    message.context !== undefined ||
+    message.compactBeforeSend === true ||
+    message.freshContext === true ||
+    thread.latestRun === null ||
+    (message.runtimeMode ?? thread.runtimeMode) !== thread.runtimeMode ||
+    (message.interactionMode ?? thread.interactionMode) !== thread.interactionMode
+  ) {
+    return null;
+  }
+  const { modelSelection } = message;
+  return {
+    type: "message.dispatch",
+    commandId: message.commandId,
+    threadId: message.threadId,
+    messageId: message.messageId,
+    text: message.text,
+    ...(modelSelection === undefined || modelSelectionsEqual(modelSelection, thread.modelSelection)
+      ? {}
+      : { modelSelection }),
+    ...(message.dispatchMode === undefined ? {} : { mode: message.dispatchMode }),
+  };
 }
 
 export type ThreadOutboxDeliveryAction = "wait" | "remove" | "send";

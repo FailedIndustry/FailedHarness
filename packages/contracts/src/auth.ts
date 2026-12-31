@@ -250,9 +250,19 @@ export const AuthAccessTokenResult = Schema.Struct({
 });
 export type AuthAccessTokenResult = typeof AuthAccessTokenResult.Type;
 
+/** What a device needs to send packets for its session, see `deviceExchange.ts`. */
+export const DevicePacketPass = Schema.Struct({
+  sessionId: Schema.String,
+  /** Unpadded base64url. */
+  key: Schema.RedactedFromValue(Schema.String),
+});
+export type DevicePacketPass = typeof DevicePacketPass.Type;
+
 export const AuthWebSocketTicketResult = Schema.Struct({
   ticket: Schema.RedactedFromValue(TrimmedNonEmptyString),
   expiresAt: Schema.DateTimeUtc,
+  /** Present when the client reached this server through a proxy that forwards device packets. */
+  devicePacket: Schema.optionalKey(DevicePacketPass),
 });
 export type AuthWebSocketTicketResult = typeof AuthWebSocketTicketResult.Type;
 
