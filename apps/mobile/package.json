@@ -186,6 +186,7 @@
         "expo-audio",
         "expo-video",
         "expo-network",
+        "expo-background-task",
         "expo-sharing"
       ],
       "ios": {

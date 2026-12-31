@@ -161,8 +161,12 @@ function shouldPersistThread(
   if (history.expanded) {
     return false;
   }
-  return !thread.runs.some(
-    (run) => run.status === "preparing" || run.status === "starting" || run.status === "running",
+  // A run waiting for the user streams nothing, and its question must still open without a connection.
+  return (
+    thread.runtimeRequests.some((request) => request.status === "pending") ||
+    !thread.runs.some(
+      (run) => run.status === "preparing" || run.status === "starting" || run.status === "running",
+    )
   );
 }
 
