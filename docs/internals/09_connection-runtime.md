@@ -107,7 +107,12 @@ repeated byte is paid for. The `compressed` field of the
   that derivable. Only the server can seal the answer, so it also proves the address; the command id
   makes a resend safe, so nothing else acknowledges; a wrong packet gets silence, and HTTPS says why.
   The server derives the key from the session id and stores nothing. It checks the session for every
-  packet, so revoking the session is what revokes the key. The cost is no forward secrecy: a
+  packet, so revoking the session is what revokes the key. The nonce carries the send time, and an
+  old packet gets silence: a command id stops a second delivery, not a first one that someone held
+  back until its owner gave up. The gateway reads the HTTPS it forwards, so the server
+  [seals the key](../../packages/shared/src/devicePacketPass.ts) to one the phone names in its signed
+  DPoP proof. A bearer session therefore gets none, and neither does a browser, because a script in
+  the page could keep the key after the page is gone. The cost is no forward secrecy: a
   recording can be opened by whoever later steals the phone's key or the server's secret. Keep the
   format to one request and one answer. Anything that needs a second packet belongs on the socket.
 - **The operating system runs the app's code to send; it is not handed a prepared request.** DPoP

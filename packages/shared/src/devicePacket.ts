@@ -44,6 +44,22 @@ const join = (...parts: ReadonlyArray<Uint8Array>) => {
   return joined;
 };
 
+/** Random bytes a request's nonce needs; the rest is when it was sent. */
+export const DEVICE_REQUEST_RANDOM_BYTES = 20;
+
+/** Longer than a satellite holds a packet and than a phone's clock is off. */
+export const DEVICE_REQUEST_MAX_AGE_MS = 5 * 60_000;
+
+/**
+ * The seal covers the time, so whoever holds a packet back cannot deliver it after its owner gave
+ * up on it. It takes the place of random bytes and costs none.
+ */
+export function deviceRequestNonce(random: Uint8Array, sentAtMs: number): Uint8Array {
+  const time = new Uint8Array(4);
+  new DataView(time.buffer).setUint32(0, Math.floor(sentAtMs / 1_000));
+  return join(time, random);
+}
+
 /** Only such a session can be named in a packet. */
 export const isDevicePacketSession = (sessionId: string) => UUID.test(sessionId);
 
@@ -67,6 +83,8 @@ export interface SealedDeviceRequest {
   /** Claimed until the packet opens with that session's key. */
   readonly sessionId: string;
   readonly nonce: Uint8Array;
+  /** Claimed until the packet opens. */
+  readonly sentAtMs: number;
   /** Null when the packet was not sealed with this key. */
   readonly open: (key: Uint8Array) => { readonly body: unknown } | null;
 }
@@ -86,6 +104,7 @@ export function readDeviceRequest(packet: Uint8Array): SealedDeviceRequest | nul
   return {
     sessionId: bytesToUuid(header.slice(1)),
     nonce,
+    sentAtMs: new DataView(nonce.buffer, nonce.byteOffset).getUint32(0) * 1_000,
     open: (key) => openWith(key, nonce, header, packet.slice(bodyAt)),
   };
 }

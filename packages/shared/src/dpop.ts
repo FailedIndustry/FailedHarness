@@ -56,6 +56,8 @@ const DpopJwtPayloadJson = Schema.fromJsonString(
     jti: Schema.String.check(Schema.isNonEmpty()),
     iat: Schema.Int,
     ath: Schema.optionalKey(Schema.String),
+    /** The key a device wants its packet key sealed to, see `devicePacketPass.ts`. */
+    pkt: Schema.optionalKey(Schema.String),
   }),
 );
 const decodeDpopJwtPayloadJson = Schema.decodeUnknownOption(DpopJwtPayloadJson);
@@ -66,6 +68,7 @@ export type DpopVerificationResult =
       readonly thumbprint: string;
       readonly jti: string;
       readonly iat: number;
+      readonly devicePassKey?: string;
     }
   | {
       readonly ok: false;
@@ -199,6 +202,7 @@ export function verifyDpopProof(input: {
       thumbprint,
       jti: payload.value.jti,
       iat: payload.value.iat,
+      ...(payload.value.pkt === undefined ? {} : { devicePassKey: payload.value.pkt }),
     };
   } catch {
     return { ok: false, code: "invalid_proof", reason: "Invalid DPoP proof." };

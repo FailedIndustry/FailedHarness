@@ -55,6 +55,8 @@ export interface ManagedRelayDpopProofInput {
   readonly method: HttpMethod.HttpMethod;
   readonly url: string;
   readonly accessToken?: string;
+  /** Signed into the proof, so nothing on the way can swap it. */
+  readonly devicePassKey?: string;
 }
 
 export class ManagedRelayDpopKeyLoadError extends Schema.TaggedError<ManagedRelayDpopKeyLoadError>()(

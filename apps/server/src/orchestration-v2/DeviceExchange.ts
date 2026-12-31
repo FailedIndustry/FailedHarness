@@ -101,7 +101,12 @@ export const make = Effect.gen(function* () {
       const thread = yield* threads.getThreadShell(command.threadId);
       // Refused, not retried: the device would send it for as long as it is installed.
       if (thread === null) return "That thread no longer exists.";
-      if (onlyDuringRun !== undefined && thread.latestRunId !== onlyDuringRun) {
+      if (
+        onlyDuringRun !== undefined &&
+        thread.latestRunId !== onlyDuringRun &&
+        // A Stop that worked keeps saying so when its answer was lost and another run has begun.
+        !(yield* threads.hasReceipt(command.commandId))
+      ) {
         return "That run had already ended.";
       }
       yield* startup.enqueueCommand(

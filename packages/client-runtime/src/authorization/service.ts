@@ -45,7 +45,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -249,26 +248,36 @@ export const make = Effect.gen(function* () {
   );
 
   /** Packets go to the address the client just reached, so it needs no setting of its own. */
-  const saveDevicePacketRoute =
-    (address: { readonly expectedEnvironmentId: EnvironmentId; readonly httpBaseUrl: string }) =>
-    ({ sessionId, key }: DevicePacketPass) => {
-      if (devicePackets === null) return Effect.void;
-      const url = new URL(address.httpBaseUrl);
-      return devicePackets
-        .saveRoute({
-          environmentId: address.expectedEnvironmentId,
-          // An IPv6 address comes in brackets, which only a URL needs.
-          host: url.hostname.replace(/^\[|\]$/g, ""),
-          port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
-          sessionId,
-          key: Redacted.value(key),
-        })
-        .pipe(
+  const devicePassFor = (address: {
+    readonly expectedEnvironmentId: EnvironmentId;
+    readonly httpBaseUrl: string;
+  }) => {
+    if (devicePackets === null) return {};
+    const url = new URL(address.httpBaseUrl);
+    return {
+      devicePass: {
+        publicKey: devicePackets.passKey.pipe(
           Effect.catch((error) =>
-            Effect.logWarning("Could not save the device packet route.", { error }),
+            Effect.as(Effect.logWarning("Could not read the device pass key.", { error }), null),
           ),
-        );
+        ),
+        onPass: (pass: DevicePacketPass) =>
+          devicePackets
+            .acceptPass({
+              environmentId: address.expectedEnvironmentId,
+              // An IPv6 address comes in brackets, which only a URL needs.
+              host: url.hostname.replace(/^\[|\]$/g, ""),
+              port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
+              ...pass,
+            })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not save the device packet route.", { error }),
+              ),
+            ),
+      },
     };
+  };
 
   const authorizeBearer = Effect.fn("clientRuntime.connection.remote.authorizeBearer")(
     function* (input: {
@@ -287,7 +296,6 @@ export const make = Effect.gen(function* () {
         bearerToken: input.bearerToken,
         clientMetadata: presentation.metadata,
         connectionMethod: input.connectionMethod,
-        onDevicePacketPass: saveDevicePacketRoute(input),
       }).pipe(
         Effect.mapError(mapRemoteEnvironmentError),
         Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -668,7 +676,7 @@ export const make = Effect.gen(function* () {
               ),
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
-          onDevicePacketPass: saveDevicePacketRoute(input),
+          ...devicePassFor(input),
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
       let credential = yield* directDpopToken(connection);
       let socket = yield* openSocket(credential);

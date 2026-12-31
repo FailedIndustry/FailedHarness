@@ -10,10 +10,12 @@ import {
 import {
   DEVICE_PACKET_MAX_BYTES,
   DEVICE_PACKET_NONCE_BYTES,
+  DEVICE_REQUEST_MAX_AGE_MS,
   readDeviceRequest,
   sealDeviceReply,
 } from "@t3tools/shared/devicePacket";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -26,6 +28,9 @@ import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as DeviceExchange from "./DeviceExchange.ts";
 
 const decodeRequest = Schema.decodeUnknownEffect(Schema.toCodecJson(DevicePacketRequest));
+/** More than a phone sends one packet. Stops a recorded one from being used to flood someone. */
+const MAX_ANSWERS = 8;
+
 const encodeReply = Schema.encodeEffect(Schema.toCodecJson(DevicePacketReply));
 
 /**
@@ -38,15 +43,28 @@ export const layer = HttpRouter.use(
     const sessions = yield* SessionStore.SessionStore;
     const random = yield* SecureRandom.SecureRandom;
     const exchange = yield* DeviceExchange.make;
+    // Only packets that opened are counted, so strangers cannot fill it.
+    const answered = new Map<string, { count: number; readonly sentAtMs: number }>();
 
     const answer = Effect.fn("DevicePacket.answer")(function* (packet: Uint8Array) {
       const sealed = readDeviceRequest(packet);
       if (sealed === null) return null;
+      const age = (yield* Clock.currentTimeMillis) - sealed.sentAtMs;
+      if (Math.abs(age) > DEVICE_REQUEST_MAX_AGE_MS) return null;
       const access = yield* sessions.devicePacketAccess(sealed.sessionId);
       if (Option.isNone(access)) return null;
       const { key, scopes } = access.value;
       const opened = sealed.open(key);
       if (opened === null) return null;
+      const now = yield* Clock.currentTimeMillis;
+      for (const [id, { sentAtMs }] of answered) {
+        if (now - sentAtMs > DEVICE_REQUEST_MAX_AGE_MS) answered.delete(id);
+      }
+      const id = `${sealed.sessionId}:${sealed.nonce.join()}`;
+      const seen = answered.get(id) ?? { count: 0, sentAtMs: sealed.sentAtMs };
+      if (seen.count >= MAX_ANSWERS) return null;
+      seen.count += 1;
+      answered.set(id, seen);
       const request = yield* decodeRequest(opened.body);
       if (
         request.protocol !== ORCHESTRATION_PROTOCOL_VERSION_TEXT ||

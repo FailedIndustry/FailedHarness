@@ -2,6 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEVICE_PACKET_MAX_BYTES,
+  DEVICE_PACKET_NONCE_BYTES,
+  DEVICE_REQUEST_RANDOM_BYTES,
+  deviceRequestNonce,
   isDevicePacketSession,
   openDeviceReply,
   readDeviceRequest,
@@ -33,6 +36,19 @@ describe("devicePacket", () => {
       changed[index]! ^= 1;
       expect(readDeviceRequest(changed)?.open(key) ?? null).toBeNull();
     }
+  });
+
+  it("says when it was sent, under the seal", () => {
+    const sentAtMs = Date.UTC(2027, 0, 6, 12, 30, 15);
+    const random = new Uint8Array(DEVICE_REQUEST_RANDOM_BYTES).fill(3);
+    const timed = deviceRequestNonce(random, sentAtMs + 999);
+    expect(timed).toHaveLength(DEVICE_PACKET_NONCE_BYTES);
+    const packet = sealDeviceRequest({ sessionId, key }, timed, body)!;
+    expect(packet).toHaveLength(sealed.length);
+    // A server may hand over a view into a larger buffer.
+    const viewed = Buffer.concat([Buffer.alloc(7), packet]).subarray(7);
+    expect(readDeviceRequest(viewed)).toMatchObject({ sentAtMs });
+    expect(readDeviceRequest(viewed)?.open(key)).toEqual({ body });
   });
 
   it("refuses another session's key", () => {

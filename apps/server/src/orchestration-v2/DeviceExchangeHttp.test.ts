@@ -23,16 +23,24 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
-import { openDeviceReply, sealDeviceRequest } from "@t3tools/shared/devicePacket";
+import {
+  DEVICE_REQUEST_MAX_AGE_MS,
+  DEVICE_REQUEST_RANDOM_BYTES,
+  deviceRequestNonce,
+  openDeviceReply,
+  sealDeviceRequest,
+} from "@t3tools/shared/devicePacket";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Etag from "effect/http/Etag";
@@ -214,6 +222,8 @@ const serveBoth = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnviron
   );
   const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(dispose));
+  yield* TestClock.setTime(DateTime.toEpochMillis(now));
+  const clock = Context.make(Clock.Clock, yield* Clock.Clock);
   const sendPacket = (packet: Uint8Array) =>
     Effect.promise(async () => {
       const response = await handler(
@@ -222,6 +232,7 @@ const serveBoth = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnviron
           headers: { "content-length": `${packet.length}` },
           body: Uint8Array.from(packet),
         }),
+        clock,
       );
       return new Uint8Array(await response.arrayBuffer());
     });
@@ -322,6 +333,37 @@ it.effect("refuses to stop a run its owner never saw", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("still reports a Stop as done when its answer was lost and a new run has begun", () =>
+  Effect.gen(function* () {
+    const exchange = yield* DeviceExchange.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({ latestRunId: RunId.make("new-run") } as OrchestrationV2ThreadShell),
+            hasReceipt: (commandId) => Effect.succeed(commandId === "delivered"),
+            dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+          }),
+          Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+            enqueueCommand: (effect) => effect,
+          }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(DocumentText.DocumentText)({}),
+          ServerConfig.layerTest(process.cwd(), { prefix: "device-stop" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+    );
+    const stop = (commandId: string) => ({
+      command: { type: "thread.stop" as const, commandId: CommandId.make(commandId), threadId },
+      onlyDuringRun: RunId.make("old-run"),
+    });
+    const { results } = yield* exchange({ decisions: [stop("delivered"), stop("late")] });
+    expect(results).toMatchObject([{ status: "accepted" }, { status: "refused" }]);
+  }),
+);
+
 it.effect("refuses a decision for a deleted thread, so the device stops sending it", () =>
   Effect.gen(function* () {
     const exchange = yield* serve(operator);
@@ -360,9 +402,14 @@ it.effect("lets a read-only device read the brief but not decide", () =>
 );
 
 describe("device packets", () => {
-  const nonce = new Uint8Array(24).fill(1);
-  const seal = (body: object, session = { sessionId: SESSION, key: KEY }) =>
-    sealDeviceRequest(session, nonce, {
+  const sentAt = (offsetMs: number) =>
+    deviceRequestNonce(
+      new Uint8Array(DEVICE_REQUEST_RANDOM_BYTES).fill(1),
+      DateTime.toEpochMillis(now) + offsetMs,
+    );
+  const nonce = sentAt(0);
+  const seal = (body: object, session = { sessionId: SESSION, key: KEY }, sentWith = nonce) =>
+    sealDeviceRequest(session, sentWith, {
       protocol: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
       decisions: [],
       ...body,
@@ -507,6 +554,39 @@ describe("device packets", () => {
         { ...message, createdBy: "user", creationSource: "mobile", attachments: [], ...expected },
       ]);
       expect(dispatched[0]).not.toHaveProperty("mode");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("ignores a packet someone held back, or one from a clock far ahead", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const session = { sessionId: SESSION, key: KEY };
+      const send = (offsetMs: number) => sendPacket(seal({ brief: {} }, session, sentAt(offsetMs)));
+      const margin = 60_000;
+      for (const side of [-1, 1]) {
+        expect(yield* send(side * (DEVICE_REQUEST_MAX_AGE_MS + margin))).toHaveLength(0);
+        expect(yield* send(side * (DEVICE_REQUEST_MAX_AGE_MS - margin))).not.toHaveLength(0);
+      }
+      yield* sendPacket(
+        seal({ decisions: [dismiss] }, session, sentAt(-DEVICE_REQUEST_MAX_AGE_MS - margin)),
+      );
+      const reply = yield* sendPacket(seal({ brief: {} }));
+      expect(openDeviceReply(KEY, nonce, reply)?.body).toMatchObject({
+        brief: { waiting: [{ requestId }] },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("answers a phone's resends but not someone replaying its packet all day", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const packet = seal({ brief: {} });
+      const answers: Array<number> = [];
+      for (let index = 0; index < 20; index += 1) answers.push((yield* sendPacket(packet)).length);
+      expect(answers.slice(0, 5)).not.toContain(0);
+      expect(answers.filter((length) => length > 0)).toHaveLength(8);
+      const next = seal({ brief: {} }, { sessionId: SESSION, key: KEY }, sentAt(5_000));
+      expect(yield* sendPacket(next)).not.toHaveLength(0);
     }).pipe(Effect.scoped),
   );
 

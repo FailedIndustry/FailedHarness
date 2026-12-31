@@ -32,15 +32,27 @@ import {
 import { EnvironmentRpcUnavailableError, layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { createDecisionOutbox } from "@t3tools/client-runtime/state/decision-outbox";
 import { provideAtomRuntime } from "@t3tools/client-runtime/state/runtime";
+import { DpopProof } from "@t3tools/client-runtime/relay";
 import {
+  AuthAccessTokenType,
+  AuthEnvironmentBootstrapTokenType,
+  AuthTokenExchangeGrantType,
   CommandId,
   DEVICE_PACKET_PROXY_HEADER,
+  type DevicePacketPass,
   EnvironmentId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  DEVICE_PASS_RANDOM_BYTES,
+  makeDevicePassKeys,
+  openDevicePass,
+} from "@t3tools/shared/devicePacketPass";
+import type { DpopPublicJwk } from "@t3tools/shared/dpopCommon";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
@@ -141,7 +153,8 @@ const makeDecisionTrial = (target: Target, mode: Mode) => {
   const packets: DevicePacketsShape = {
     routeTo: () =>
       Effect.succeedSome({ environmentId, host: GATEWAY, port: GATEWAY_PORT, ...target.pass }),
-    saveRoute: () => Effect.void,
+    passKey: Effect.succeed("unused"),
+    acceptPass: () => Effect.void,
     exchange: sendPacket,
   };
   return async (sleepRadio: () => void): Promise<Trial> => {
@@ -311,12 +324,64 @@ async function startServer(home: string): Promise<Target> {
   )
     .toString()
     .trim();
-  const ticket = await fetch(`${origin}/api/auth/websocket-ticket/rpc`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, [DEVICE_PACKET_PROXY_HEADER]: "1" },
+  const pairing = NodeChildProcess.execFileSync(
+    process.execPath,
+    ["src/bin.ts", "auth", "pairing", "create", ...base],
+    { cwd, env },
+  )
+    .toString()
+    .match(/^Token: (\S+)$/m)![1]!;
+  return { environmentId, token, pass: await pairForPackets(origin, pairing) };
+}
+
+/** Pairs as the phone does, since only a session with a proof key gets a packet key. */
+async function pairForPackets(origin: string, pairing: string): Promise<Target["pass"]> {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const proofKey = {
+    publicJwk: pair.publicKey.export({ format: "jwk" }) as DpopPublicJwk,
+    sign: (data: Uint8Array) =>
+      Effect.sync(
+        () =>
+          new Uint8Array(
+            NodeCrypto.sign("sha256", data, { key: pair.privateKey, dsaEncoding: "ieee-p1363" }),
+          ),
+      ),
+  };
+  const post = async <Answer>(
+    path: string,
+    init: RequestInit,
+    claims?: { readonly accessToken: string; readonly devicePassKey: string },
+  ) => {
+    const url = `${origin}${path}`;
+    const dpop = await Effect.runPromise(
+      DpopProof.createProof({ method: "POST", url, key: proofKey, ...claims }).pipe(
+        Effect.provide(Layer.merge(Digest.layerWebCrypto, SecureRandom.layerWebCrypto)),
+      ),
+    );
+    const response = await fetch(url, {
+      method: "POST",
+      ...init,
+      headers: { ...init.headers, dpop },
+    });
+    if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+    return (await response.json()) as Answer;
+  };
+  const { access_token: accessToken } = await post<{ access_token: string }>("/oauth/token", {
+    body: new URLSearchParams({
+      grant_type: AuthTokenExchangeGrantType,
+      subject_token: pairing,
+      subject_token_type: AuthEnvironmentBootstrapTokenType,
+      requested_token_type: AuthAccessTokenType,
+    }),
   });
-  const { devicePacket } = (await ticket.json()) as { devicePacket: Target["pass"] };
-  return { environmentId, token, pass: devicePacket };
+  const keys = makeDevicePassKeys(new Uint8Array(NodeCrypto.randomBytes(DEVICE_PASS_RANDOM_BYTES)));
+  const { devicePacket } = await post<{ devicePacket: DevicePacketPass }>(
+    "/api/auth/websocket-ticket/rpc",
+    { headers: { authorization: `DPoP ${accessToken}`, [DEVICE_PACKET_PROXY_HEADER]: "1" } },
+    { accessToken, devicePassKey: keys.publicKey },
+  );
+  const key = openDevicePass({ ...devicePacket, keys })!;
+  return { sessionId: devicePacket.sessionId, key: Buffer.from(key).toString("base64url") };
 }
 
 function startGateway(home: string) {

@@ -39,6 +39,10 @@
       "types": "./src/devicePacket.ts",
       "import": "./src/devicePacket.ts"
     },
+    "./devicePacketPass": {
+      "types": "./src/devicePacketPass.ts",
+      "import": "./src/devicePacketPass.ts"
+    },
     "./compactWire": {
       "types": "./src/compactWire.ts",
       "import": "./src/compactWire.ts"

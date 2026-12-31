@@ -3,9 +3,9 @@
 
   device-packet-relay.py <udp port> <server origin, such as http://127.0.0.1:3774>
 
-It cannot read the packets: only the phone and the server hold the key. The gateway's web proxy must
-set the header "x-t3-device-packets: 1" on what it forwards, which tells the server that packets get
-through this way. See docs/operations/06_phone-gateway.md.
+It cannot read the packets. The web proxy beside it hands out their key, but sealed to each phone. The
+proxy must set the header "x-t3-device-packets: 1" on what it forwards, which tells the server that
+packets get through this way. See docs/operations/06_phone-gateway.md.
 """
 
 import http.client

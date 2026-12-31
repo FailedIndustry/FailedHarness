@@ -29,7 +29,9 @@ On the gateway:
    `/etc/systemd/system`, then `systemctl enable --now device-packet-relay`.
 
 A phone learns its key the next time it connects through the gateway. The port must be the one in the
-phone's saved address, because the phone derives the packet's destination from that.
+phone's saved address, because the phone derives the packet's destination from that. The server
+ignores packets whose time is more than five minutes off, so a phone with a wrong clock always waits
+15 seconds and then uses HTTPS.
 
 To turn it off, remove the header and stop the service. Phones that already have a key try packets for
 15 seconds before each HTTPS request, until they are paired again.

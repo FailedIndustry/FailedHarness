@@ -253,8 +253,8 @@ export type AuthAccessTokenResult = typeof AuthAccessTokenResult.Type;
 /** What a device needs to send packets for its session, see `deviceExchange.ts`. */
 export const DevicePacketPass = Schema.Struct({
   sessionId: Schema.String,
-  /** Unpadded base64url. */
-  key: Schema.RedactedFromValue(Schema.String),
+  /** Only the device that asked can open it, see `@t3tools/shared/devicePacketPass`. */
+  sealedKey: Schema.String,
 });
 export type DevicePacketPass = typeof DevicePacketPass.Type;
 

@@ -441,6 +441,8 @@ export interface EnvironmentSessionPrincipalShape {
   readonly method: ServerAuthSessionMethod;
   readonly scopes: ReadonlySet<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
+  /** From this request's DPoP proof. */
+  readonly devicePassKey?: string;
   readonly expiresAt?: DateTime.DateTime;
 }
 

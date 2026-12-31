@@ -253,9 +253,12 @@ export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope"
   return session;
 });
 
-/** A client gets a packet key only where its packets can arrive. */
+/**
+ * A client gets a packet key only where its packets can arrive. Browsers send an origin with every
+ * POST; a page gets none, because an injected script could keep the key after the page is gone.
+ */
 const devicePacketRoute = Effect.map(HttpServerRequest.HttpServerRequest, ({ headers }) => ({
-  devicePackets: headers[DEVICE_PACKET_PROXY_HEADER] !== undefined,
+  devicePackets: headers[DEVICE_PACKET_PROXY_HEADER] !== undefined && headers.origin === undefined,
 }));
 
 export const layerAuthenticatedAuth = Layer.effect(

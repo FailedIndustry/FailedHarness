@@ -250,6 +250,36 @@ describe("remote environment authorization", () => {
     }),
   );
 
+  it.effect("asks for a packet key inside the signed proof and keeps what comes back", () =>
+    Effect.gen(function* () {
+      const devicePacket = { sessionId: "session", sealedKey: "sealed" };
+      const fetch = recordedFetch(
+        Response.json({
+          ticket: "ws-ticket",
+          expiresAt: "2026-05-01T12:05:00.000Z",
+          devicePacket,
+        }),
+      );
+      const proofs: Array<string | undefined> = [];
+      const passes: Array<unknown> = [];
+      yield* resolveRemoteDpopWebSocketConnectionUrl({
+        wsBaseUrl: "wss://remote.example.com/",
+        httpBaseUrl: "https://remote.example.com/",
+        accessToken: "dpop-access-token",
+        createProof: ({ devicePassKey }) => {
+          proofs.push(devicePassKey);
+          return Effect.succeed("proof");
+        },
+        devicePass: {
+          publicKey: Effect.succeed("public-key"),
+          onPass: (pass) => Effect.sync(() => void passes.push(pass)),
+        },
+      }).pipe(provideRemoteHttp(fetch.fetchFn));
+      expect(proofs).toEqual(["public-key", undefined]);
+      expect(passes).toEqual([devicePacket]);
+    }),
+  );
+
   it.effect("requests the audience route even without a fallback proof", () =>
     Effect.gen(function* () {
       const fetch = recordedFetch(

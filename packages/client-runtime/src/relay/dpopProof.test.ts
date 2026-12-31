@@ -50,6 +50,7 @@ describe("DpopProof", () => {
         method: "post",
         url,
         accessToken: "relay-access-token",
+        devicePassKey: "pass-key",
         key,
       });
 
@@ -62,7 +63,7 @@ describe("DpopProof", () => {
           expectedAccessToken: "relay-access-token",
           nowEpochSeconds: 1_700_000_000,
         }),
-      ).toMatchObject({ ok: true, thumbprint });
+      ).toMatchObject({ ok: true, thumbprint, devicePassKey: "pass-key" });
     }).pipe(Effect.provide(layer)),
   );
 

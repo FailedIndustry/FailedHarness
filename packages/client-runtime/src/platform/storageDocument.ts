@@ -9,7 +9,7 @@ import {
 } from "../connection/catalog.ts";
 import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
 import * as TokenStore from "../authorization/tokenStore.ts";
-import { DevicePacketRoute } from "./devicePackets.ts";
+import { DevicePacketRoute, DevicePassKeyPair } from "./devicePackets.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
 
 export const StoredConnectionCredential = Schema.Struct({
@@ -28,6 +28,7 @@ export const ConnectionCatalogDocument = Schema.Struct({
   // newer clients sharing this document keep reading and revoking the same grants.
   githubRoutingPermissions: Schema.optionalKey(Schema.Array(StoredPullRequestRoutingPermission)),
   devicePacketRoutes: Schema.optionalKey(Schema.Array(DevicePacketRoute)),
+  devicePassKeys: Schema.optionalKey(DevicePassKeyPair),
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),

@@ -277,13 +277,12 @@ function rpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
-type OnDevicePacketPass = (pass: DevicePacketPass) => Effect.Effect<void>;
-
 /** The ticket is the one answer every connect waits for anyway, so the pass costs no request. */
-const handPass = (
-  { devicePacket }: AuthWebSocketTicketResult,
-  onPass: OnDevicePacketPass | undefined,
-) => (devicePacket === undefined || onPass === undefined ? Effect.void : onPass(devicePacket));
+export interface DevicePassRequest {
+  /** Null where this device sends no packets. */
+  readonly publicKey: Effect.Effect<string | null>;
+  readonly onPass: (pass: DevicePacketPass) => Effect.Effect<void>;
+}
 
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
@@ -294,7 +293,6 @@ export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly connectionMethod?: ClientConnectionMethod;
   readonly timeoutMs?: number;
-  readonly onDevicePacketPass?: OnDevicePacketPass;
 }) {
   const issued = yield* issueRemoteWebSocketTicket({
     httpBaseUrl: input.httpBaseUrl,
@@ -303,7 +301,6 @@ export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
 
-  yield* handPass(issued, input.onDevicePacketPass);
   const url = rpcSocketUrl(input.wsBaseUrl);
   url.searchParams.set("wsTicket", Redacted.value(issued.ticket));
   appendClientConnectionParams(
@@ -330,16 +327,19 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     readonly method: "GET" | "POST";
     readonly url: string;
     readonly accessToken: string;
+    readonly devicePassKey?: string;
   }) => Effect.Effect<string, E>;
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly connectionMethod?: ClientConnectionMethod;
   readonly timeoutMs?: number;
-  readonly onDevicePacketPass?: OnDevicePacketPass;
+  readonly devicePass?: DevicePassRequest;
 }) {
+  const devicePassKey = input.devicePass ? yield* input.devicePass.publicKey : null;
   const ticketProof = yield* input.createProof({
     method: "POST",
     url: environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath("rpc")),
     accessToken: input.accessToken,
+    ...(devicePassKey === null ? {} : { devicePassKey }),
   });
   const issued = yield* issueRemoteDpopWebSocketTicket({
     httpBaseUrl: input.httpBaseUrl,
@@ -355,7 +355,7 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     ),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
-  yield* handPass(issued, input.onDevicePacketPass);
+  if (input.devicePass && issued.devicePacket) yield* input.devicePass.onPass(issued.devicePacket);
   const url = rpcSocketUrl(input.wsBaseUrl);
   const upgradeProof = yield* input.createProof({
     method: "GET",

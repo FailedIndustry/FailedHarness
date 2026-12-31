@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { type DevicePacketPass, EnvironmentId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -24,7 +24,12 @@ export interface DevicePacketsShape {
   readonly routeTo: (
     environmentId: EnvironmentId,
   ) => Effect.Effect<Option.Option<DevicePacketRoute>, DevicePacketError>;
-  readonly saveRoute: (route: DevicePacketRoute) => Effect.Effect<void, DevicePacketError>;
+  /** The public key environments seal this device's packet keys to. */
+  readonly passKey: Effect.Effect<string, DevicePacketError>;
+  /** Opens the pass and keeps the route. */
+  readonly acceptPass: (
+    pass: Omit<DevicePacketRoute, "key"> & DevicePacketPass,
+  ) => Effect.Effect<void, DevicePacketError>;
   /**
    * Sends one UDP packet at each of `sendAtMs` until a packet comes back, and fails at `giveUpMs`.
    */
@@ -36,6 +41,12 @@ export interface DevicePacketsShape {
     readonly giveUpMs: number;
   }) => Effect.Effect<Uint8Array, DevicePacketError>;
 }
+
+/** Opens passes. The secret half never leaves the device's secure storage. */
+export const DevicePassKeyPair = Schema.Struct({
+  secretKey: Schema.String,
+  publicKey: Schema.String,
+});
 
 /** Null where the app cannot send UDP. */
 export class DevicePackets extends Context.Reference<DevicePacketsShape | null>(

@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { isDevicePacketSession } from "@t3tools/shared/devicePacket";
+import { DEVICE_PASS_RANDOM_BYTES, sealDevicePass } from "@t3tools/shared/devicePacketPass";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -497,6 +498,11 @@ export class SessionStore extends Context.Service<
       }>,
       SessionCredentialInternalError
     >;
+    /** The session's packet key, sealed so that only the holder of `devicePublicKey` opens it. */
+    readonly issueDevicePass: (
+      sessionId: AuthSessionId,
+      devicePublicKey: string,
+    ) => Effect.Effect<Option.Option<string>, SessionCredentialInternalError>;
     readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
     readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   }
@@ -1221,6 +1227,16 @@ const make = Effect.gen(function* () {
     return Option.some({ key, scopes: row.value.scopes });
   });
 
+  const issueDevicePass: SessionStore["Service"]["issueDevicePass"] = Effect.fn(
+    "SessionStore.issueDevicePass",
+  )(function* (sessionId, devicePublicKey) {
+    const access = yield* devicePacketAccess(sessionId);
+    const seed = yield* random.randomBytes(DEVICE_PASS_RANDOM_BYTES);
+    return Option.flatMap(access, ({ key }) =>
+      Option.fromNullOr(sealDevicePass({ key, sessionId, devicePublicKey, random: seed })),
+    );
+  });
+
   const revoke: SessionStore["Service"]["revoke"] = Effect.fn("SessionStore.revoke")(
     function* (sessionId) {
       const revokedAt = yield* DateTime.now;
@@ -1397,6 +1413,7 @@ const make = Effect.gen(function* () {
     proofKeyThumbprintOf,
     revokeByProofKey,
     devicePacketAccess,
+    issueDevicePass,
     markConnected,
     markDisconnected,
   });

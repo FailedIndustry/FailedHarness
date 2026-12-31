@@ -120,7 +120,8 @@ const makeHarness = Effect.fn("TestDecisionOutbox.make")(function* (options?: {
   const packets: Array<unknown> = [];
   const devicePackets: DevicePacketsShape = {
     routeTo: () => Effect.succeedSome(ROUTE),
-    saveRoute: () => Effect.void,
+    passKey: Effect.succeed("unused"),
+    acceptPass: () => Effect.void,
     exchange: ({ packet }) =>
       Effect.suspend(() => {
         const request = readDeviceRequest(packet)!;

@@ -34,7 +34,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Base64Url from "effect/encoding/Base64Url";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -119,6 +118,8 @@ export interface AuthenticatedSession {
   readonly method: ServerAuthSessionMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
+  /** From this request's DPoP proof. */
+  readonly devicePassKey?: string;
   readonly expiresAt?: DateTime.DateTime;
 }
 
@@ -634,7 +635,7 @@ export class EnvironmentAuth extends Context.Service<
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
     readonly issueWebSocketTicket: (
-      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
+      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint" | "devicePassKey">,
       input?: {
         readonly use?: AuthWebSocketTicketUse;
         /** The request came through a proxy that forwards device packets. */
@@ -922,7 +923,9 @@ export const make = Effect.gen(function* () {
           }).pipe(
             Effect.provideService(ServerSecretStore.ServerSecretStore, secretStore),
             Effect.provideService(Digest.Digest, digest),
-            Effect.as(session),
+            Effect.map(({ devicePassKey }) =>
+              devicePassKey === undefined ? session : { ...session, devicePassKey },
+            ),
           );
         }
         if (dpopToken) {
@@ -1572,21 +1575,16 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause })),
         Effect.zipWith(
-          (input?.devicePackets === true
-            ? sessions.devicePacketAccess(session.sessionId)
+          (input?.devicePackets === true && session.devicePassKey !== undefined
+            ? sessions.issueDevicePass(session.sessionId, session.devicePassKey)
             : Effect.succeedNone
           ).pipe(Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause }))),
-          (issued, packets) =>
+          (issued, sealedKey) =>
             ({
               ticket: Redacted.make(issued.token),
               expiresAt: DateTime.toUtc(issued.expiresAt),
-              ...(Option.isSome(packets)
-                ? {
-                    devicePacket: {
-                      sessionId: session.sessionId,
-                      key: Redacted.make(Base64Url.encode(packets.value.key)),
-                    },
-                  }
+              ...(Option.isSome(sealedKey)
+                ? { devicePacket: { sessionId: session.sessionId, sealedKey: sealedKey.value } }
                 : {}),
             }) satisfies AuthWebSocketTicketResult,
         ),

@@ -8,11 +8,13 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
 } from "@t3tools/contracts";
 import {
-  DEVICE_PACKET_NONCE_BYTES,
+  DEVICE_REQUEST_RANDOM_BYTES,
+  deviceRequestNonce,
   openDeviceReply,
   sealDeviceRequest,
 } from "@t3tools/shared/devicePacket";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
@@ -56,7 +58,10 @@ export const exchangeByPacket = Effect.fn("clientRuntime.state.exchangeByPacket"
     Effect.mapError(unusable),
   );
   const random = yield* SecureRandom.SecureRandom;
-  const nonce = yield* random.randomBytes(DEVICE_PACKET_NONCE_BYTES);
+  const nonce = deviceRequestNonce(
+    yield* random.randomBytes(DEVICE_REQUEST_RANDOM_BYTES),
+    yield* Clock.currentTimeMillis,
+  );
   const packet = sealDeviceRequest(
     { sessionId, key },
     nonce,
