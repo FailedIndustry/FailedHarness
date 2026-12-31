@@ -116,6 +116,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect("gives each live session its own packet key, and a revoked one none", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const phone = yield* sessions.issue({ scopes: ["orchestration:read"] });
+      const other = yield* sessions.issue();
+      const access = Option.getOrThrow(yield* sessions.devicePacketAccess(phone.sessionId));
+      expect(access.key).toHaveLength(32);
+      expect(access.scopes).toEqual(["orchestration:read"]);
+      expect(yield* sessions.devicePacketAccess(phone.sessionId)).toEqual(Option.some(access));
+      const others = Option.getOrThrow(yield* sessions.devicePacketAccess(other.sessionId));
+      expect(others.key).not.toEqual(access.key);
+
+      yield* sessions.revoke(phone.sessionId);
+      expect(yield* sessions.devicePacketAccess(phone.sessionId)).toEqual(Option.none());
+      expect(yield* sessions.devicePacketAccess("not-a-session")).toEqual(Option.none());
+    }).pipe(Effect.provide(layerSessionStore())),
+  );
+
   it.effect("expires a connected session at its credential deadline", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

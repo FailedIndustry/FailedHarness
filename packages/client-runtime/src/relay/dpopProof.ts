@@ -48,6 +48,7 @@ export const createProof = Effect.fn("DpopProof.createProof")(function* (input: 
   readonly method: string;
   readonly url: string;
   readonly accessToken?: string | undefined;
+  readonly devicePassKey?: string | undefined;
   readonly key: DpopProofKey;
 }) {
   const htu = normalizeDpopHtu(input.url);
@@ -61,6 +62,7 @@ export const createProof = Effect.fn("DpopProof.createProof")(function* (input: 
     jti: yield* random.uuidV4(),
     iat: Math.floor((yield* Clock.currentTimeMillis) / 1_000),
     ...(input.accessToken ? { ath: yield* sha256Base64Url(utf8(input.accessToken)) } : {}),
+    ...(input.devicePassKey ? { pkt: input.devicePassKey } : {}),
   });
   const signature = yield* input.key.sign(utf8(`${header}.${payload}`));
   return `${header}.${payload}.${Base64Url.encode(signature)}`;

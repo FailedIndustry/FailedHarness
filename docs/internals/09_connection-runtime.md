@@ -101,6 +101,20 @@ repeated byte is paid for. The `compressed` field of the
   decisions go up, and a brief of what needs the user comes back, over `/api/device/exchange`. The
   brief describes the current state within one packet, so its cost does not grow with what was
   missed. A choice may only appear in it together with the full text it answers.
+- **Where a gateway relays UDP, the exchange is one sealed packet each way.** Over HTTPS about 32
+  packets cross for a decision that fits in one: they open the connection, check the address, fetch a
+  ticket and close. A [key both ends share](../../packages/shared/src/devicePacket.ts) makes all of
+  that derivable. Only the server can seal the answer, so it also proves the address; the command id
+  makes a resend safe, so nothing else acknowledges; a wrong packet gets silence, and HTTPS says why.
+  The server derives the key from the session id and stores nothing. It checks the session for every
+  packet, so revoking the session is what revokes the key. The nonce carries the send time, and an
+  old packet gets silence: a command id stops a second delivery, not a first one that someone held
+  back until its owner gave up. The gateway reads the HTTPS it forwards, so the server
+  [seals the key](../../packages/shared/src/devicePacketPass.ts) to one the phone names in its signed
+  DPoP proof. A bearer session therefore gets none, and neither does a browser, because a script in
+  the page could keep the key after the page is gone. The cost is no forward secrecy: a
+  recording can be opened by whoever later steals the phone's key or the server's secret. Keep the
+  format to one request and one answer. Anything that needs a second packet belongs on the socket.
 - **The operating system runs the app's code to send; it is not handed a prepared request.** DPoP
   proofs expire within minutes, so a request signed for a later background upload would be refused.
   A launch made for background work holds the sockets until the app is shown or a queued message

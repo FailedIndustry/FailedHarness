@@ -8,6 +8,7 @@ import {
   AuthAccessTokenType,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
+import { makeDevicePassKeys, openDevicePass } from "@t3tools/shared/devicePacketPass";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -270,6 +271,79 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
           expect(written).toEqual([]);
         }),
       (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live("seals a packet key to the app that asks for one, and gives a page none", () =>
+  Effect.gen(function* () {
+    const requestContext = yield* tunnelRequestContext;
+    const key = makeDpopKey();
+    const phone = makeDevicePassKeys(new Uint8Array(32).fill(1));
+    const gateway = makeDevicePassKeys(new Uint8Array(32).fill(2));
+    const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+    const url = "http://127.0.0.1/api/auth/websocket-ticket/rpc";
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      ({ handler }) =>
+        Effect.promise(async () => {
+          const exchange = async (dpop?: string) => {
+            const response = await handler(
+              new Request("http://127.0.0.1/oauth/token", {
+                method: "POST",
+                headers: { host: "127.0.0.1", ...(dpop ? { dpop } : {}) },
+                body: new URLSearchParams({
+                  grant_type: AuthTokenExchangeGrantType,
+                  subject_token: DEV_TOKEN,
+                  subject_token_type: AuthEnvironmentBootstrapTokenType,
+                  requested_token_type: AuthAccessTokenType,
+                }),
+              }),
+              requestContext,
+            );
+            return ((await response.json()) as { access_token: string }).access_token;
+          };
+          const token = await exchange(
+            key.sign({ method: "POST", url: "http://127.0.0.1/oauth/token", token: "", iat }),
+          );
+          const ticket = async (headers: Readonly<Record<string, string>>) => {
+            const response = await handler(
+              new Request(url, { method: "POST", headers: { host: "127.0.0.1", ...headers } }),
+              requestContext,
+            );
+            expect(response.status).toBe(200);
+            const body = (await response.json()) as {
+              devicePacket?: { sessionId: string; sealedKey: string };
+            };
+            return body.devicePacket;
+          };
+          const signed = (devicePassKey?: string) => ({
+            authorization: `DPoP ${token}`,
+            dpop: key.sign({
+              method: "POST",
+              url,
+              token,
+              iat,
+              ...(devicePassKey === undefined ? {} : { devicePassKey }),
+            }),
+          });
+          const relayed = { "x-t3-device-packets": "1" };
+
+          const pass = (await ticket({ ...relayed, ...signed(phone.publicKey) }))!;
+          expect(openDevicePass({ ...pass, keys: phone })).toHaveLength(32);
+          expect(openDevicePass({ ...pass, keys: gateway })).toBeNull();
+
+          const page = { origin: "https://app.example.test" };
+          const none = [
+            { ...relayed, ...page, ...signed(phone.publicKey) },
+            { ...relayed, ...signed() },
+            { ...relayed, ...signed("not a key") },
+            signed(phone.publicKey),
+            { ...relayed, authorization: `Bearer ${await exchange()}` },
+          ];
+          for (const headers of none) expect(await ticket(headers)).toBeUndefined();
+        }),
+      ({ dispose }) => Effect.promise(dispose),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

@@ -7,6 +7,7 @@ import {
   type AuthEnvironmentScope,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  type DevicePacketPass,
 } from "@t3tools/contracts";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
@@ -276,6 +277,13 @@ function rpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
+/** The ticket is the one answer every connect waits for anyway, so the pass costs no request. */
+export interface DevicePassRequest {
+  /** Null where this device sends no packets. */
+  readonly publicKey: Effect.Effect<string | null>;
+  readonly onPass: (pass: DevicePacketPass) => Effect.Effect<void>;
+}
+
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
 )(function* (input: {
@@ -319,15 +327,19 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     readonly method: "GET" | "POST";
     readonly url: string;
     readonly accessToken: string;
+    readonly devicePassKey?: string;
   }) => Effect.Effect<string, E>;
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly connectionMethod?: ClientConnectionMethod;
   readonly timeoutMs?: number;
+  readonly devicePass?: DevicePassRequest;
 }) {
+  const devicePassKey = input.devicePass ? yield* input.devicePass.publicKey : null;
   const ticketProof = yield* input.createProof({
     method: "POST",
     url: environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath("rpc")),
     accessToken: input.accessToken,
+    ...(devicePassKey === null ? {} : { devicePassKey }),
   });
   const issued = yield* issueRemoteDpopWebSocketTicket({
     httpBaseUrl: input.httpBaseUrl,
@@ -343,6 +355,7 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
     ),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
+  if (input.devicePass && issued.devicePacket) yield* input.devicePass.onPass(issued.devicePacket);
   const url = rpcSocketUrl(input.wsBaseUrl);
   const upgradeProof = yield* input.createProof({
     method: "GET",

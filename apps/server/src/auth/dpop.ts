@@ -127,7 +127,7 @@ export const checkRequestDpopProof = Effect.fn("dpop.checkRequestDpopProof")(fun
           ),
         );
     });
-  return { thumbprint: result.thumbprint, consume };
+  return { ...result, consume };
 });
 
 export const verifyRequestDpopProof = Effect.fn("dpop.verifyRequestDpopProof")(function* (
@@ -135,5 +135,5 @@ export const verifyRequestDpopProof = Effect.fn("dpop.verifyRequestDpopProof")(f
 ) {
   const proof = yield* checkRequestDpopProof(input);
   yield* proof.consume;
-  return proof.thumbprint;
+  return proof;
 });

@@ -64,6 +64,19 @@ and a reconnect, and how stale the client gets.
 - Fewer packets with worse staleness is not a win. Read both.
 - `lan` and `lte` should barely move when a change targets slow links.
 
+### Decisions on different radios
+
+`vp run report:decision` measures an approval tapped without a connection, over HTTPS and by packet,
+with [`radio.py`](../../scripts/metrics/link/radio.py) between the outbox and the server. netem's
+independent loss and delay are wrong for a radio: it sleeps and must wake, resends lost blocks
+itself and delivers in order, and a satellite phone changes beams every 15 seconds. So a small packet
+is cheaper than a large one there, and a wait that is shorter than the wake-up resends for nothing.
+
+`--mode check --radio satellite-phone` repeats a published drive test, whose median was 922 ms for
+30 KB. That is one checkpoint for speed and none for reliability: 60% of those tests succeeded
+fully, and the profile is kinder than that. `satellite-phone-trees` loses the sky for most of the
+time. Trust comparisons between two versions, not the times themselves.
+
 ### Replaying a recorded link
 
 A profile is a guess. A trace is what one phone's link did, together with what the server sent then:

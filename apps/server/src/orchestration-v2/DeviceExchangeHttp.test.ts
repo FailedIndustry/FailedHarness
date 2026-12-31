@@ -5,26 +5,42 @@ import {
   type DeviceBriefWaiting,
   type DeviceExchangeInput,
   DeviceExchangeResult,
+  type DeviceLaunch,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   EventId,
+  MessageId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
   OrchestrationV2RuntimeRequest,
+  type OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
+  ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  DEVICE_REQUEST_MAX_AGE_MS,
+  DEVICE_REQUEST_RANDOM_BYTES,
+  deviceRequestNonce,
+  openDeviceReply,
+  sealDeviceRequest,
+} from "@t3tools/shared/devicePacket";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Etag from "effect/http/Etag";
@@ -32,6 +48,7 @@ import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as NodeZlib from "node:zlib";
 
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -39,7 +56,9 @@ import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { describeWaitingRequest, DEVICE_BRIEF_MAX_BYTES, fitDeviceBrief } from "./DeviceBrief.ts";
+import * as DeviceExchange from "./DeviceExchange.ts";
 import * as DeviceExchangeHttp from "./DeviceExchangeHttp.ts";
+import * as DevicePacketHttp from "./DevicePacketHttp.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -123,7 +142,10 @@ const questionItem = decodeItem({
 
 const decodeResult = Schema.decodeUnknownEffect(Schema.toCodecJson(DeviceExchangeResult));
 
-const serve = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+const SESSION = "0f8a2c54-9d1e-4b7a-8c3d-5e6f70819203";
+const KEY = new Uint8Array(32).fill(5);
+
+const serveBoth = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
   const runtime = ProviderReplayHarness.layerWithRegistry(
     { name: "device-exchange" },
     ProviderAdapterRegistry.layerFromAdapters([]),
@@ -164,8 +186,19 @@ const serve = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironment
       },
     ],
   });
-  const routes = HttpApiBuilder.layer(ExchangeTestApi).pipe(
-    Layer.provide(DeviceExchangeHttp.layer),
+  const routes = Layer.mergeAll(
+    HttpApiBuilder.layer(ExchangeTestApi).pipe(Layer.provide(DeviceExchangeHttp.layer)),
+    DevicePacketHttp.layer.pipe(
+      Layer.provide(
+        Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          devicePacketAccess: (id) =>
+            Effect.succeed(id === SESSION ? Option.some({ key: KEY, scopes }) : Option.none()),
+        }),
+      ),
+    ),
+  ).pipe(
     Layer.provide(
       Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
         Effect.provideService(effect, EnvironmentAuthenticatedPrincipal, {
@@ -185,11 +218,25 @@ const serve = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironment
     Layer.provide(Layer.succeedContext(services)),
     Layer.provide(HttpPlatform.layer),
     Layer.provide(Etag.layerWeak),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
   );
   const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(dispose));
-  return (input: DeviceExchangeInput) =>
+  yield* TestClock.setTime(DateTime.toEpochMillis(now));
+  const clock = Context.make(Clock.Clock, yield* Clock.Clock);
+  const sendPacket = (packet: Uint8Array) =>
+    Effect.promise(async () => {
+      const response = await handler(
+        new Request("http://localhost/api/device/packet", {
+          method: "POST",
+          headers: { "content-length": `${packet.length}` },
+          body: Uint8Array.from(packet),
+        }),
+        clock,
+      );
+      return new Uint8Array(await response.arrayBuffer());
+    });
+  const exchange = (input: DeviceExchangeInput) =>
     Effect.promise(() =>
       handler(
         new Request("http://localhost/api/device/exchange", {
@@ -202,7 +249,10 @@ const serve = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironment
         }),
       ),
     );
+  return { exchange, sendPacket };
 });
+const serve = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+  Effect.map(serveBoth(scopes), ({ exchange }) => exchange);
 
 const operator = ["orchestration:read", "orchestration:operate"] as const;
 const json = (response: Response) =>
@@ -283,6 +333,37 @@ it.effect("refuses to stop a run its owner never saw", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("still reports a Stop as done when its answer was lost and a new run has begun", () =>
+  Effect.gen(function* () {
+    const exchange = yield* DeviceExchange.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({ latestRunId: RunId.make("new-run") } as OrchestrationV2ThreadShell),
+            hasReceipt: (commandId) => Effect.succeed(commandId === "delivered"),
+            dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+          }),
+          Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+            enqueueCommand: (effect) => effect,
+          }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(DocumentText.DocumentText)({}),
+          ServerConfig.layerTest(process.cwd(), { prefix: "device-stop" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+    );
+    const stop = (commandId: string) => ({
+      command: { type: "thread.stop" as const, commandId: CommandId.make(commandId), threadId },
+      onlyDuringRun: RunId.make("old-run"),
+    });
+    const { results } = yield* exchange({ decisions: [stop("delivered"), stop("late")] });
+    expect(results).toMatchObject([{ status: "accepted" }, { status: "refused" }]);
+  }),
+);
+
 it.effect("refuses a decision for a deleted thread, so the device stops sending it", () =>
   Effect.gen(function* () {
     const exchange = yield* serve(operator);
@@ -319,6 +400,211 @@ it.effect("lets a read-only device read the brief but not decide", () =>
     expect(refused.status).toBe(403);
   }).pipe(Effect.scoped),
 );
+
+describe("device packets", () => {
+  const sentAt = (offsetMs: number) =>
+    deviceRequestNonce(
+      new Uint8Array(DEVICE_REQUEST_RANDOM_BYTES).fill(1),
+      DateTime.toEpochMillis(now) + offsetMs,
+    );
+  const nonce = sentAt(0);
+  const seal = (body: object, session = { sessionId: SESSION, key: KEY }, sentWith = nonce) =>
+    sealDeviceRequest(session, sentWith, {
+      protocol: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+      decisions: [],
+      ...body,
+    })!;
+  const dismiss = {
+    command: {
+      type: "thread.user-input.dismiss",
+      commandId: "dismiss",
+      threadId,
+      requestId,
+    },
+  };
+
+  it.effect("applies a decision once and brings the brief, in one packet each way", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const asked = openDeviceReply(KEY, nonce, yield* sendPacket(seal({ brief: {} })));
+      expect(asked?.body).toMatchObject({ results: [], brief: { waiting: [{ requestId }] } });
+      const packet = seal({ decisions: [dismiss], brief: {} });
+      for (const _send of ["first", "resent"]) {
+        const reply = yield* sendPacket(packet);
+        expect(openDeviceReply(KEY, nonce, reply)?.body).toMatchObject({
+          results: ["accepted"],
+          brief: { waiting: [] },
+        });
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("starts a thread, filling in what the phone left out", () =>
+    Effect.gen(function* () {
+      const launched: Array<unknown> = [];
+      const exchange = yield* DeviceExchange.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+              enqueueCommand: (effect) => effect,
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              checkWorktreeBase: () => Effect.void,
+              launch: (input) =>
+                Effect.sync(() => {
+                  launched.push(input);
+                  return {} as ThreadLaunchService.ThreadLaunchResult;
+                }),
+            }),
+            Layer.mock(DocumentText.DocumentText)({}),
+            ServerConfig.layerTest(process.cwd(), { prefix: "device-launch" }).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+      const command: DeviceLaunch = {
+        type: "thread.launch",
+        commandId: CommandId.make("launch"),
+        threadId: ThreadId.make("new"),
+        messageId: MessageId.make("first"),
+        projectId: ProjectId.make("project"),
+        text: "Tidy the\nsettings page",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      };
+      expect((yield* exchange({ decisions: [{ command }] })).results).toEqual([
+        { commandId: "launch", status: "accepted" },
+      ]);
+      expect(launched).toMatchObject([
+        {
+          commandId: "launch",
+          threadId: "new",
+          title: "Tidy the settings page",
+          generateTitle: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          initialMessage: { messageId: "first", text: "Tidy the\nsettings page", attachments: [] },
+          createdBy: "user",
+          creationSource: "mobile",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("signs a provider out only for a device that may manage providers", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const logout = {
+        type: "message.dispatch",
+        commandId: "logout",
+        threadId,
+        messageId: "logout",
+        text: " /logout ",
+      };
+      expect(yield* sendPacket(seal({ decisions: [{ command: logout }] }))).toHaveLength(0);
+      expect(
+        yield* sendPacket(seal({ decisions: [{ command: { ...logout, text: "log out" } }] })),
+      ).not.toHaveLength(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    [undefined, { dispatchMode: { type: "start_immediately" } }],
+    ["steer", { dispatchMode: { type: "start_immediately" }, deliveryIntent: "steer" }],
+    ["queue", { dispatchMode: { type: "queue_after_active" } }],
+  ] as const)("fills in what a message sent as %s left out", ([mode, expected]) =>
+    Effect.gen(function* () {
+      const dispatched: Array<unknown> = [];
+      const exchange = yield* DeviceExchange.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed({} as OrchestrationV2ThreadShell),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command);
+                  return { sequence: 1, storedEvents: [] };
+                }),
+            }),
+            Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+              enqueueCommand: (effect) => effect,
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(DocumentText.DocumentText)({}),
+            ServerConfig.layerTest(process.cwd(), { prefix: "device-message" }).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+      const message = {
+        type: "message.dispatch" as const,
+        commandId: CommandId.make("send"),
+        threadId,
+        messageId: MessageId.make("message"),
+        text: "Use the second one.",
+      };
+      const { results } = yield* exchange({
+        decisions: [{ command: { ...message, ...(mode === undefined ? {} : { mode }) } }],
+      });
+      expect(results).toEqual([{ commandId: "send", status: "accepted" }]);
+      expect(dispatched).toMatchObject([
+        { ...message, createdBy: "user", creationSource: "mobile", attachments: [], ...expected },
+      ]);
+      expect(dispatched[0]).not.toHaveProperty("mode");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("ignores a packet someone held back, or one from a clock far ahead", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const session = { sessionId: SESSION, key: KEY };
+      const send = (offsetMs: number) => sendPacket(seal({ brief: {} }, session, sentAt(offsetMs)));
+      const margin = 60_000;
+      for (const side of [-1, 1]) {
+        expect(yield* send(side * (DEVICE_REQUEST_MAX_AGE_MS + margin))).toHaveLength(0);
+        expect(yield* send(side * (DEVICE_REQUEST_MAX_AGE_MS - margin))).not.toHaveLength(0);
+      }
+      yield* sendPacket(
+        seal({ decisions: [dismiss] }, session, sentAt(-DEVICE_REQUEST_MAX_AGE_MS - margin)),
+      );
+      const reply = yield* sendPacket(seal({ brief: {} }));
+      expect(openDeviceReply(KEY, nonce, reply)?.body).toMatchObject({
+        brief: { waiting: [{ requestId }] },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("answers a phone's resends but not someone replaying its packet all day", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(operator);
+      const packet = seal({ brief: {} });
+      const answers: Array<number> = [];
+      for (let index = 0; index < 20; index += 1) answers.push((yield* sendPacket(packet)).length);
+      expect(answers.slice(0, 5)).not.toContain(0);
+      expect(answers.filter((length) => length > 0)).toHaveLength(8);
+      const next = seal({ brief: {} }, { sessionId: SESSION, key: KEY }, sentAt(5_000));
+      expect(yield* sendPacket(next)).not.toHaveLength(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("says nothing to a stranger, an unknown session or a device without the scope", () =>
+    Effect.gen(function* () {
+      const { sendPacket } = yield* serveBoth(["orchestration:read"]);
+      const packets = [
+        new Uint8Array(100).fill(1),
+        seal({}, { sessionId: SESSION, key: new Uint8Array(32) }),
+        seal({}, { sessionId: SESSION.replace("0", "1"), key: KEY }),
+        seal({ decisions: [dismiss] }),
+        seal({ protocol: "0" }),
+      ];
+      for (const packet of packets) expect((yield* sendPacket(packet)).length).toBe(0);
+      expect((yield* sendPacket(seal({ brief: {} }))).length).toBeGreaterThan(0);
+    }).pipe(Effect.scoped),
+  );
+});
 
 describe("fitDeviceBrief", () => {
   // Words from a fixed generator, so the text compresses like prose and not like repetition.

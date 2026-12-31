@@ -118,6 +118,8 @@ export interface AuthenticatedSession {
   readonly method: ServerAuthSessionMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
+  /** From this request's DPoP proof. */
+  readonly devicePassKey?: string;
   readonly expiresAt?: DateTime.DateTime;
 }
 
@@ -633,8 +635,12 @@ export class EnvironmentAuth extends Context.Service<
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
     readonly issueWebSocketTicket: (
-      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
-      input?: { readonly use?: AuthWebSocketTicketUse },
+      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint" | "devicePassKey">,
+      input?: {
+        readonly use?: AuthWebSocketTicketUse;
+        /** The request came through a proxy that forwards device packets. */
+        readonly devicePackets?: boolean;
+      },
     ) => Effect.Effect<AuthWebSocketTicketResult, ServerAuthInternalError>;
     readonly issueStartupPairingUrl: (
       baseUrl: string,
@@ -917,7 +923,9 @@ export const make = Effect.gen(function* () {
           }).pipe(
             Effect.provideService(ServerSecretStore.ServerSecretStore, secretStore),
             Effect.provideService(Digest.Digest, digest),
-            Effect.as(session),
+            Effect.map(({ devicePassKey }) =>
+              devicePassKey === undefined ? session : { ...session, devicePassKey },
+            ),
           );
         }
         if (dpopToken) {
@@ -1566,11 +1574,18 @@ export const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause })),
-        Effect.map(
-          (issued) =>
+        Effect.zipWith(
+          (input?.devicePackets === true && session.devicePassKey !== undefined
+            ? sessions.issueDevicePass(session.sessionId, session.devicePassKey)
+            : Effect.succeedNone
+          ).pipe(Effect.mapError((cause) => new ServerAuthWebSocketTokenIssueError({ cause }))),
+          (issued, sealedKey) =>
             ({
               ticket: Redacted.make(issued.token),
               expiresAt: DateTime.toUtc(issued.expiresAt),
+              ...(Option.isSome(sealedKey)
+                ? { devicePacket: { sessionId: session.sessionId, sealedKey: sealedKey.value } }
+                : {}),
             }) satisfies AuthWebSocketTicketResult,
         ),
         Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),

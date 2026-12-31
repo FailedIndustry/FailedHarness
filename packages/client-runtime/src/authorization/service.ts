@@ -4,6 +4,7 @@ import {
   AuthAccessTokenType,
   connectDeviceVerificationCode,
   type ClientConnectionMethod,
+  type DevicePacketPass,
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
@@ -35,6 +36,7 @@ import { isNearbyAddress } from "../connection/routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { DevicePackets } from "../platform/devicePackets.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as TokenStore from "./tokenStore.ts";
 import * as Clock from "effect/Clock";
@@ -184,6 +186,7 @@ export const make = Effect.gen(function* () {
   const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const httpClient = yield* HttpClient.HttpClient;
+  const devicePackets = yield* DevicePackets;
   const tokenLock = yield* Semaphore.make(1);
   const directTokenLocks = yield* KeyedLock.make<string>();
   const tokenOwners = new Map<
@@ -243,6 +246,38 @@ export const make = Effect.gen(function* () {
       return descriptor;
     },
   );
+
+  /** Packets go to the address the client just reached, so it needs no setting of its own. */
+  const devicePassFor = (address: {
+    readonly expectedEnvironmentId: EnvironmentId;
+    readonly httpBaseUrl: string;
+  }) => {
+    if (devicePackets === null) return {};
+    const url = new URL(address.httpBaseUrl);
+    return {
+      devicePass: {
+        publicKey: devicePackets.passKey.pipe(
+          Effect.catch((error) =>
+            Effect.as(Effect.logWarning("Could not read the device pass key.", { error }), null),
+          ),
+        ),
+        onPass: (pass: DevicePacketPass) =>
+          devicePackets
+            .acceptPass({
+              environmentId: address.expectedEnvironmentId,
+              // An IPv6 address comes in brackets, which only a URL needs.
+              host: url.hostname.replace(/^\[|\]$/g, ""),
+              port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
+              ...pass,
+            })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not save the device packet route.", { error }),
+              ),
+            ),
+      },
+    };
+  };
 
   const authorizeBearer = Effect.fn("clientRuntime.connection.remote.authorizeBearer")(
     function* (input: {
@@ -641,6 +676,7 @@ export const make = Effect.gen(function* () {
               ),
           clientMetadata: presentation.metadata,
           connectionMethod: "direct",
+          ...devicePassFor(input),
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.result);
       let credential = yield* directDpopToken(connection);
       let socket = yield* openSocket(credential);

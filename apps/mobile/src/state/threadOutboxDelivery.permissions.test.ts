@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
     readonly dispose: () => void;
   } | null,
   start: vi.fn(),
+  packet: vi.fn(),
+  packetRoute: null as unknown as Atom.Writable<AsyncResult.AsyncResult<boolean>>,
   metadata: vi.fn(),
   runtime: vi.fn(),
   interaction: vi.fn(),
@@ -100,12 +102,20 @@ vi.mock("./threads", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   const Effect = await import("effect/Effect");
   state.threadShells = Atom.make<ReadonlyArray<unknown>>([state.thread]).pipe(Atom.keepAlive);
+  state.packetRoute = Atom.make<AsyncResult.AsyncResult<boolean>>(AsyncResult.success(false)).pipe(
+    Atom.keepAlive,
+  );
   return {
     threadEnvironment: {
       startTurn: state.command(Effect, state.start),
       updateMetadata: state.command(Effect, state.metadata),
       setRuntimeMode: state.command(Effect, state.runtime),
       setInteractionMode: state.command(Effect, state.interaction),
+      messagePackets: {
+        routeAtom: () => state.packetRoute,
+        send: (_registry: unknown, _environmentId: string, message: unknown) =>
+          Effect.sync(() => state.packet(message)),
+      },
     },
     environmentThreadShells: { threadShellsAtom: state.threadShells },
     threadFamilies: {
@@ -174,12 +184,13 @@ vi.mock("./use-composer-drafts", async () => {
     replaceComposerDraftAttachments: vi.fn(),
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
-    updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    updateComposerDraftSettings: vi.fn(async () => {}),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
 import { appAtomRegistry } from "./atom-registry";
+import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { environmentSession } from "./session";
 import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 
@@ -238,6 +249,7 @@ beforeEach(() => {
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
   appAtomRegistry.set(state.manager.queuedMessagesByThreadKeyAtom, {});
+  appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
   appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(editingQueuedMessageIdsAtom, {});
   for (const command of [
@@ -790,5 +802,76 @@ describe("queued delivery timing", () => {
     await deliveryAfter(() => appAtomRegistry.set(environments, connected));
     expect(state.start).toHaveBeenCalledTimes(2);
     expect(remaining()).toEqual([]);
+  });
+
+  function disconnectWithPacketRoute() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<{ environmentId: string; connectionState: string }>
+    >;
+    state.cleanups.push(() => {
+      appAtomRegistry.set(environments, [
+        { environmentId: "secondary", connectionState: "connected" },
+      ]);
+      appAtomRegistry.set(state.packetRoute, AsyncResult.success(false));
+    });
+    appAtomRegistry.set(environments, [
+      { environmentId: "secondary", connectionState: "disconnected" },
+    ]);
+    appAtomRegistry.set(state.packetRoute, AsyncResult.success(true));
+  }
+
+  it.each([
+    { reply: { status: "accepted" }, left: 0, draft: "Keep this draft separate" },
+    { reply: { status: "retry" }, left: 1, draft: "Keep this draft separate" },
+    {
+      reply: { status: "refused", reason: "The thread is gone." },
+      left: 0,
+      draft: "Keep this draft separate\nKeep this queued",
+    },
+  ])("sends by packet without a connection: $reply.status", async ({ reply, left, draft }) => {
+    disconnectWithPacketRoute();
+    state.packet.mockReset().mockReturnValue(reply);
+    await state.manager.enqueue(message());
+    await runDrain();
+    expect(state.packet).toHaveBeenCalledOnce();
+    expect(state.packet.mock.calls[0]![0]).toMatchObject({
+      messageId: "message",
+      text: "Keep this queued",
+    });
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toHaveLength(left);
+    expect(state.draftText).toBe(draft);
+  });
+
+  it("starts a new thread by packet and keeps showing it until the server does", async () => {
+    disconnectWithPacketRoute();
+    state.packet.mockReset().mockReturnValue({ status: "accepted" });
+    await state.manager.enqueue(
+      message({
+        threadId: ThreadId.make("new-thread"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        creation: {
+          projectId: ProjectId.make("project"),
+          projectCwd: "/repo",
+          workspaceMode: "local",
+          branch: null,
+          worktreePath: null,
+        },
+      }),
+    );
+    await runDrain();
+    expect(state.packet.mock.calls[0]![0]).toMatchObject({
+      type: "thread.launch",
+      threadId: "new-thread",
+    });
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+    expect(
+      Object.values(appAtomRegistry.get(pendingThreadCreationOutcomesAtom)).map(
+        ({ kind, message }) => [kind, message.threadId],
+      ),
+    ).toEqual([["delivered", "new-thread"]]);
   });
 });

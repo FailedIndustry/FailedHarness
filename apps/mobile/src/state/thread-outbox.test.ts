@@ -77,6 +77,8 @@ vi.mock("expo-file-system", () => {
 
 import {
   decodeQueuedThreadMessage,
+  deviceLaunchOf,
+  deviceMessageOf,
   encodeQueuedThreadMessage,
   isQueuedThreadCreationSendable,
   resolveThreadOutboxDeliveryAction,
@@ -110,6 +112,91 @@ function queuedMessage(input: {
     createdAt: input.createdAt,
   };
 }
+
+describe("deviceMessageOf", () => {
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const thread = {
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    latestRun: {},
+  } as const;
+  const message = queuedMessage({ messageId: "plain", createdAt: "2026-12-31T12:00:00.000Z" });
+
+  it("leaves out what the thread already says", () => {
+    const { commandId, threadId, messageId } = message;
+    const plain = { type: "message.dispatch", commandId, threadId, messageId, text: "plain" };
+    expect(
+      deviceMessageOf({ ...message, modelSelection, runtimeMode: "full-access" }, thread),
+    ).toEqual(plain);
+    const other = { ...modelSelection, model: "other" };
+    expect(
+      deviceMessageOf({ ...message, modelSelection: other, dispatchMode: "steer" }, thread),
+    ).toEqual({ ...plain, modelSelection: other, mode: "steer" });
+  });
+
+  it.each([
+    ["changes a setting first", { runtimeMode: "approval-required" }, thread],
+    ["compacts first", { compactBeforeSend: true }, thread],
+    ["starts over", { freshContext: true }, thread],
+    ["is the first of its thread", {}, { ...thread, latestRun: null }],
+    ["carries context", { context: { version: 1, items: [] } }, thread],
+  ] as const)("leaves a message to the socket when it %s", (_name, change, current) => {
+    expect(deviceMessageOf({ ...message, ...change } as QueuedThreadMessage, current)).toBeNull();
+  });
+});
+
+describe("deviceLaunchOf", () => {
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const task = (creation: Partial<NonNullable<QueuedThreadMessage["creation"]>> = {}) => ({
+    ...queuedMessage({ messageId: "task", createdAt: "2026-12-31T12:00:00.000Z" }),
+    modelSelection,
+    creation: {
+      projectId: ProjectId.make("project"),
+      projectCwd: "/repo",
+      workspaceMode: "local" as const,
+      branch: null,
+      worktreePath: null,
+      ...creation,
+    },
+  });
+
+  it("says only what the server cannot fill in", () => {
+    const { commandId, threadId, messageId } = task();
+    const plain = {
+      type: "thread.launch",
+      commandId,
+      threadId,
+      messageId,
+      projectId: "project",
+      text: "task",
+      modelSelection,
+    };
+    expect(deviceLaunchOf(task(), [])).toEqual(plain);
+    expect(deviceLaunchOf({ ...task(), runtimeMode: "full-access" }, [])).toEqual(plain);
+    expect(
+      deviceLaunchOf(
+        {
+          ...task({ workspaceMode: "worktree", branch: "main", startFromOrigin: true }),
+          runtimeMode: "approval-required",
+        },
+        [],
+      ),
+    ).toEqual({
+      ...plain,
+      runtimeMode: "approval-required",
+      workspace: { type: "worktree", baseRef: "main", startFromOrigin: true },
+    });
+    expect(deviceLaunchOf(task({ worktreePath: "/tree", branch: "topic" }), [])).toEqual({
+      ...plain,
+      workspace: { type: "existing_worktree", worktreePath: "/tree", branch: "topic" },
+    });
+  });
+
+  it("leaves a pull request checkout to the socket", () => {
+    expect(deviceLaunchOf(task({ pullRequestReference: "#12" }), [])).toBeNull();
+  });
+});
 
 describe("thread outbox", () => {
   it("retains structured context through a persisted offline queue round trip", () => {
