@@ -56,7 +56,7 @@ import {
 } from "../state/serverConfigProjection.ts";
 import { environmentMismatchError } from "../connection/errors.ts";
 import { recordServerClock } from "../clock.ts";
-import { registerEnvironmentLink } from "../environmentLink.ts";
+import { notifyEnvironmentLinks, registerEnvironmentLink } from "../environmentLink.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
 
@@ -267,9 +267,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       onTimeout: Effect.sync(() => {
         pingTimedOut = true;
       }),
+      onHealthChange: notifyEnvironmentLinks,
     });
     yield* registerEnvironmentLink(connection.environmentId, {
       isConstrained: socketLink.isConstrained,
+      health: socketLink.health,
     });
     const layerSocket = Layer.effect(
       Socket.Socket,

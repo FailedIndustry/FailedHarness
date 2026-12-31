@@ -5951,5 +5951,15 @@
   "247beefec4954a45": "Sua decisão",
   "ebcf0196f467c507": "Dispensada sem responder",
   "5bdb74ae2ceb4057": "Suas respostas",
-  "a302edef32f79775": "Salvo neste dispositivo. Será enviado quando você estiver conectado."
+  "a302edef32f79775": "Salvo neste dispositivo. Será enviado quando você estiver conectado.",
+  "61b060156dd4e0bb": "As barras mostram a rapidez com que cada ambiente responde a este telefone. Um bom sinal nem sempre significa uma boa conexão.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} mensagem ou resposta aguardando envio} other {{count} mensagens ou respostas aguardando envio}}",
+  "7a6c889066ca939d": "Nenhum ambiente está ativado.",
+  "0c7078d736de38c9": "Mostra os detalhes da conexão",
+  "55c2cd21b4a77279": "Boa conexão",
+  "0d90555ccc0199e3": "Conexão lenta",
+  "2e69db28d0951be1": "Conexão muito lenta",
+  "02b39e5e51625e55": "Sem resposta há alguns segundos",
+  "3644e3c0eb77ebdf": "Responde em {milliseconds} ms",
+  "eab6c06782160c61": "Responde em {seconds} s"
 }

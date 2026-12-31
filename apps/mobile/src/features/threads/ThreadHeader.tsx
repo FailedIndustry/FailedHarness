@@ -1,7 +1,9 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import { EnvironmentConnectionIndicator } from "../connection/ConnectionIndicator";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -63,6 +65,11 @@ export function ThreadHeader(props: {
       }
       actions={actions}
       menus={menus}
+      status={
+        <EnvironmentConnectionIndicator
+          environmentId={EnvironmentId.make(props.gitControls.environmentId)}
+        />
+      }
       hideBottomBorder
     />
   );

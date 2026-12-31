@@ -87,4 +87,32 @@ describe("makeSocketLink", () => {
       assert.strictEqual(error.reason._tag, "SocketReadError");
     }),
   );
+
+  it.effect("reports a stall soon after an unanswered ping, and the recovery at once", () =>
+    Effect.gen(function* () {
+      const socket = yield* open;
+      yield* socket.roundTrip(50);
+      yield* TestClock.adjust("6 seconds");
+      assert.deepStrictEqual(socket.link.health(), { roundTripMs: 50, stalled: false });
+      yield* TestClock.adjust("1 second");
+      assert.isTrue(socket.link.health().stalled);
+      yield* socket.answer;
+      assert.isFalse(socket.link.health().stalled);
+      assert.isFalse(socket.timedOut());
+    }),
+  );
+
+  it.effect("notices from its pings that an idle link became slow", () =>
+    Effect.gen(function* () {
+      const socket = yield* open;
+      yield* socket.roundTrip(50);
+      for (let index = 0; index < 4; index++) {
+        while (socket.written.length <= index) yield* TestClock.adjust(100);
+        yield* TestClock.adjust(600);
+        yield* socket.answer;
+      }
+      assert.isTrue(socket.link.isConstrained());
+      assert.strictEqual(socket.link.health().roundTripMs, 600);
+    }),
+  );
 });

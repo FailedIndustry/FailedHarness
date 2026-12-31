@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { ColorValue } from "react-native";
 import type { AppSymbolName } from "./AppSymbol";
 
@@ -126,6 +126,8 @@ export interface AppBarProps {
   };
   readonly hideBottomBorder?: boolean;
   readonly trailing?: ReactNode;
+  /** A small live mark, such as the connection's quality, before the actions. */
+  readonly status?: ReactElement;
   readonly matchSearchSurface?: boolean;
   readonly optionsVersion?: unknown;
 }

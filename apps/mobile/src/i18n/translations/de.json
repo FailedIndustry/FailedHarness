@@ -5957,5 +5957,15 @@
   "247beefec4954a45": "Deine Entscheidung",
   "ebcf0196f467c507": "Ohne Antwort geschlossen",
   "5bdb74ae2ceb4057": "Deine Antworten",
-  "a302edef32f79775": "Auf diesem Gerät gespeichert. Wird gesendet, sobald du verbunden bist."
+  "a302edef32f79775": "Auf diesem Gerät gespeichert. Wird gesendet, sobald du verbunden bist.",
+  "61b060156dd4e0bb": "Die Balken zeigen, wie schnell jede Umgebung diesem Telefon antwortet. Guter Empfang bedeutet nicht immer eine gute Verbindung.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} Nachricht oder Antwort wartet auf das Senden} other {{count} Nachrichten oder Antworten warten auf das Senden}}",
+  "7a6c889066ca939d": "Keine Umgebung ist eingeschaltet.",
+  "0c7078d736de38c9": "Zeigt Verbindungsdetails",
+  "55c2cd21b4a77279": "Gute Verbindung",
+  "0d90555ccc0199e3": "Langsame Verbindung",
+  "2e69db28d0951be1": "Sehr langsame Verbindung",
+  "02b39e5e51625e55": "Seit einigen Sekunden keine Antwort",
+  "3644e3c0eb77ebdf": "Antwortet in {milliseconds} ms",
+  "eab6c06782160c61": "Antwortet in {seconds} s"
 }

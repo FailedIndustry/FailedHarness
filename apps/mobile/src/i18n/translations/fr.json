@@ -5951,5 +5951,15 @@
   "247beefec4954a45": "Votre décision",
   "ebcf0196f467c507": "Ignoré sans réponse",
   "5bdb74ae2ceb4057": "Vos réponses",
-  "a302edef32f79775": "Enregistré sur cet appareil. Envoi dès que vous êtes connecté."
+  "a302edef32f79775": "Enregistré sur cet appareil. Envoi dès que vous êtes connecté.",
+  "61b060156dd4e0bb": "Les barres indiquent à quelle vitesse chaque environnement répond à ce téléphone. Un bon signal ne signifie pas toujours une bonne connexion.",
+  "74f0efbe1aa571e2": "{count, plural, one {{count} message ou réponse en attente d’envoi} other {{count} messages ou réponses en attente d’envoi}}",
+  "7a6c889066ca939d": "Aucun environnement n’est activé.",
+  "0c7078d736de38c9": "Affiche les détails de la connexion",
+  "55c2cd21b4a77279": "Bonne connexion",
+  "0d90555ccc0199e3": "Connexion lente",
+  "2e69db28d0951be1": "Connexion très lente",
+  "02b39e5e51625e55": "Aucune réponse depuis quelques secondes",
+  "3644e3c0eb77ebdf": "Répond en {milliseconds} ms",
+  "eab6c06782160c61": "Répond en {seconds} s"
 }

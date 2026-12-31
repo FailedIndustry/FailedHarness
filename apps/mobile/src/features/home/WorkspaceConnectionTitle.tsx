@@ -3,11 +3,11 @@ import { Animated, Platform, Pressable, View } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useDeadlinePassed } from "../../lib/clock";
 import { useWorkspaceState } from "../../state/workspace";
+import { WorkspaceConnectionIndicator } from "../connection/ConnectionIndicator";
 import {
   workspaceConnectionStatusPresentation,
   type WorkspaceConnectionStatusPresentation,
@@ -60,7 +60,6 @@ function StatusFadeIn(props: {
   readonly children: ReactNode;
   readonly animate: boolean;
   readonly grow?: boolean;
-  readonly maxWidth?: number;
 }) {
   const { animate } = props;
   const [opacity] = useState(() => new Animated.Value(0));
@@ -82,7 +81,7 @@ function StatusFadeIn(props: {
         {
           alignItems: "center",
           flexDirection: "row",
-          maxWidth: props.maxWidth,
+          flexShrink: 1,
           // A hidden tab never runs the fade, so its value would still be 0 when the tab returns.
           opacity: animate ? opacity : 1,
         },
@@ -94,14 +93,29 @@ function StatusFadeIn(props: {
   );
 }
 
-export function WorkspaceConnectionTitle(props: {
+interface WorkspaceConnectionTitleProps {
   readonly brand: ReactNode;
   readonly onPress?: () => void;
   readonly grow?: boolean;
   readonly size?: "navbar" | "pageTitle";
   readonly statusOffset?: number;
   readonly maxWidth?: number;
-}) {
+}
+
+/** The brand, or the connection status in its place, with the connection's quality beside it. */
+export function WorkspaceConnectionTitle(props: WorkspaceConnectionTitleProps) {
+  return (
+    <View
+      className="flex-row items-center"
+      style={[{ maxWidth: props.maxWidth }, props.grow ? { flex: 1, minWidth: 0 } : null]}
+    >
+      <BrandOrStatus {...props} />
+      <WorkspaceConnectionIndicator />
+    </View>
+  );
+}
+
+function BrandOrStatus(props: WorkspaceConnectionTitleProps) {
   const status = use(ConnectionStatusContext);
   const gt = useGT();
   const size = props.size ?? "navbar";
@@ -118,7 +132,7 @@ export function WorkspaceConnectionTitle(props: {
   }
 
   return (
-    <StatusFadeIn animate={status.fadeIn} grow={props.grow} maxWidth={props.maxWidth}>
+    <StatusFadeIn animate={status.fadeIn} grow={props.grow}>
       <Pressable
         accessibilityHint={gt("Opens environment settings")}
         accessibilityLabel={status.label}
@@ -137,14 +151,7 @@ export function WorkspaceConnectionTitle(props: {
             colorClassName={"accent-icon-muted"}
             size={Platform.OS === "android" ? Math.round(20 * scale) : "small"}
           />
-        ) : (
-          <SymbolView
-            name="wifi.slash"
-            size={Math.round((size === "pageTitle" ? 17 : 15) * scale)}
-            tintColorClassName={"accent-icon-muted"}
-            type="monochrome"
-          />
-        )}
+        ) : null}
         <Text
           className="font-t3-bold text-foreground-muted"
           numberOfLines={1}

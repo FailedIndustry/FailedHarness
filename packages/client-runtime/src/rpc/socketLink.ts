@@ -11,6 +11,8 @@ const PING_FRAME = '{"_tag":"Ping"}';
 const DEFAULT_PING_AFTER = Duration.seconds(5);
 // The server writes at least every 20 seconds, so a constrained link that works never needs a ping.
 const CONSTRAINED_PING_AFTER = Duration.seconds(25);
+/** How long a ping may go unanswered before the link counts as stalled. */
+const STALLED_AFTER = Duration.seconds(2);
 
 /**
  * Watches one socket for silence and measures its link from the traffic it carries. A frame from
@@ -19,6 +21,8 @@ const CONSTRAINED_PING_AFTER = Duration.seconds(25);
 export const makeSocketLink = Effect.fnUntraced(function* (options: {
   readonly pingInterval: Duration.Input | undefined;
   readonly onTimeout: Effect.Effect<void>;
+  /** Runs when a round trip was measured or the link stalled or recovered. */
+  readonly onHealthChange?: () => void;
 }) {
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -27,6 +31,13 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
   const unanswered = new Map<string, number>();
   let lastFrameAt = now();
   let lastRequestAt = Number.NEGATIVE_INFINITY;
+  let unansweredPingAt: number | undefined;
+  let stalled = false;
+  const setStalled = (next: boolean) => {
+    if (next === stalled) return;
+    stalled = next;
+    options.onHealthChange?.();
+  };
 
   const watch = Effect.fnUntraced(function* (writer: Socket.Writer) {
     while (true) {
@@ -42,8 +53,11 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
         continue;
       }
       const pingedAt = now();
+      unansweredPingAt = pingedAt;
       yield* writer.write(PING_FRAME);
-      yield* Effect.sleep(PING_TIMEOUT);
+      yield* Effect.sleep(STALLED_AFTER);
+      if (lastFrameAt < pingedAt) setStalled(true);
+      yield* Effect.sleep(Duration.subtract(Duration.fromInputUnsafe(PING_TIMEOUT), STALLED_AFTER));
       if (lastFrameAt < pingedAt) return;
     }
   });
@@ -75,6 +89,13 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
             pull: Effect.tap(Effect.raceFirst(reader.pull, Deferred.await(silent)), () =>
               Effect.sync(() => {
                 lastFrameAt = now();
+                if (unansweredPingAt !== undefined) {
+                  // The link was silent before the ping, so this frame answers it.
+                  roundTrips.record(lastFrameAt - unansweredPingAt);
+                  unansweredPingAt = undefined;
+                  options.onHealthChange?.();
+                }
+                setStalled(false);
               }),
             ),
           };
@@ -89,7 +110,9 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
       if (sentAt === undefined) return;
       unanswered.delete(requestId);
       roundTrips.record(now() - sentAt);
+      options.onHealthChange?.();
     },
     isConstrained: roundTrips.isConstrained,
+    health: () => ({ roundTripMs: roundTrips.recent(), stalled }),
   };
 });

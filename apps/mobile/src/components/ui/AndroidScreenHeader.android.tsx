@@ -41,6 +41,8 @@ export function AndroidHeaderIconButton(props: {
 export function AndroidScreenHeader(props: {
   readonly title: string;
   readonly titleContent?: ReactNode;
+  /** Before the actions. */
+  readonly status?: ReactNode;
   readonly subtitle?: string | null;
   readonly actions?: ReadonlyArray<AndroidHeaderAction>;
   readonly leading?: ReactNode;
@@ -132,8 +134,12 @@ export function AndroidScreenHeader(props: {
           )
         }
         actions={
-          visibleActions.length > 0 || overflowActions.length > 0 || props.trailing ? (
+          visibleActions.length > 0 ||
+          overflowActions.length > 0 ||
+          props.trailing ||
+          props.status ? (
             <View collapsable={false} className="flex-row items-center">
+              {props.status}
               {visibleActions.map((action) =>
                 action.loading ? (
                   <View
