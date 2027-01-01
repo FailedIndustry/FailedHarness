@@ -456,11 +456,7 @@ export interface OrchestratorV2Shape {
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
   readonly getThreadHistoryPage: (
-    threadId: ThreadId,
-    cursor: string,
-    throughEntryId?: string,
-    conversationOnly?: boolean,
-    workMode?: "deferred" | "work",
+    ...args: Parameters<ProjectionStoreV2["Service"]["getThreadHistoryPage"]>
   ) => Effect.Effect<OrchestrationV2ThreadHistoryPage, OrchestratorV2Error>;
   readonly getTimelinePage: (
     threadId: ThreadId,
@@ -17755,13 +17751,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
     }),
-    getThreadHistoryPage: Effect.fn("OrchestratorV2.getThreadHistoryPage")(
-      function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
-        return projectionStore
-          .getThreadHistoryPage(threadId, cursor, throughEntryId, conversationOnly, workMode)
-          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      },
-    ),
+    getThreadHistoryPage: Effect.fn("OrchestratorV2.getThreadHistoryPage")(function (
+      threadId,
+      ...args
+    ) {
+      return projectionStore
+        .getThreadHistoryPage(threadId, ...args)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    }),
     getTimelinePage: Effect.fn("OrchestratorV2.getTimelinePage")(function (threadId, options) {
       return projectionStore
         .getTimelinePage(threadId, options)

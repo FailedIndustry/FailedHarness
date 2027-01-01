@@ -57,6 +57,7 @@ import {
   makeEnvironmentServerConfigState,
   isLegacyUpdateHandoffLoss,
   recordFetchedWorkspaceSnapshot,
+  restoreWorkspaceCatalog,
   withFetchedWorkspaceSnapshots,
   matchesServerUpdateReadyEvent,
   matchesServerUpdateResumeEvent,
@@ -1285,6 +1286,19 @@ describe("server state projection", () => {
         providers,
       }) as unknown as ServerConfig;
     const claudeA = snapshot("/a", "claude");
+    const held = { ...claudeA, catalogDigest: "catalog-a" };
+    const received = {
+      ...snapshot("/b", "new"),
+      catalogDigest: "catalog-a",
+      slashCommands: [],
+      modelsPending: true,
+    };
+    expect(restoreWorkspaceCatalog(received, held)).toEqual({
+      ...received,
+      slashCommands: held.slashCommands,
+    });
+    expect(restoreWorkspaceCatalog(claudeA, held)).toBe(claudeA);
+    expect(restoreWorkspaceCatalog(received, { ...held, catalogDigest: "other" })).toBe(received);
     const record = (
       current: Parameters<typeof recordFetchedWorkspaceSnapshot>[0],
       instanceId: ProviderInstanceId,

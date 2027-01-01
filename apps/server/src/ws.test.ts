@@ -1108,6 +1108,7 @@ it.effect.each([
   "pending",
   "cached",
   "direct-pending",
+  "direct-deltas",
   "direct-cached",
   "direct-failed",
   "direct-interrupted",
@@ -1255,7 +1256,7 @@ it.effect.each([
         _tag: "Request",
         id: requestId,
         tag: WS_METHODS.subscribeServerConfig,
-        payload: {},
+        payload: discovery === "direct-deltas" ? { discoveryDeltas: true } : {},
         headers: Headers.empty,
       });
       yield* Deferred.await(discoveryStarted);
@@ -1326,7 +1327,15 @@ it.effect.each([
       }
       if (direct) {
         yield* Deferred.await(directStarted);
-        if (discovery === "direct-pending") {
+        if (discovery === "direct-deltas") {
+          yield* Deferred.succeed(finishDirect, undefined);
+          assert.deepEqual(yield* Queue.take(responses), {
+            version: 1,
+            type: "discoveryUpdated",
+            payload: { directEndpoints: endpoints },
+          });
+          yield* acknowledge;
+        } else if (discovery === "direct-pending") {
           yield* Deferred.succeed(finishDirect, undefined);
           const resolved = yield* Queue.take(responses);
           assert.equal(resolved.type, "snapshot");
@@ -1743,12 +1752,14 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         workspaceSnapshotsOnDemand: true,
         providerCatalogsOnDemand: true,
         providerCatalogDigests: true,
+        omitKeybindings: true,
         providerStatusDeltas: true,
       },
       headers: Headers.empty,
     });
     const light = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (light.type !== "snapshot") return yield* Effect.die("Missing light snapshot");
+    assert.isEmpty(light.config.keybindings);
     const digest = light.config.providers[0]?.catalogDigest;
     assert.isString(digest);
     assert.deepEqual(
@@ -1832,6 +1843,39 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       enabled: true,
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
+    // A repeat scan with the same entries sends only the cwd state, even across worktrees.
+    const refresh = Effect.fnUntraced(function* (
+      cwd: string,
+      knownWorkspaceCatalog: string | null,
+    ) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("workspace-" + cwd),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: {
+          instanceId,
+          cwd,
+          workspaceSnapshotsOnDemand: true,
+          providerCatalogsOnDemand: true,
+          knownWorkspaceCatalog,
+        },
+        headers: Headers.empty,
+      });
+      const response = (yield* Queue.take(responses)) as {
+        readonly providers: ReadonlyArray<ServerProvider>;
+      };
+      return response.providers[0]!.workspaceSnapshots![0]!;
+    });
+    const first = yield* refresh("/first", null);
+    assert.isAbove(JSON.stringify(first).length, 200_000);
+    assert.isString(first.catalogDigest);
+    const repeat = yield* refresh("/next", first.catalogDigest!);
+    assert.equal(repeat.cwd, "/next");
+    assert.equal(repeat.catalogDigest, first.catalogDigest);
+    assert.isBelow(JSON.stringify(repeat).length, 300);
+    const different = yield* refresh("/b", first.catalogDigest!);
+    assert.notEqual(different.catalogDigest, first.catalogDigest);
+    assert.deepEqual(different.slashCommands, [{ name: "b-command" }]);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
   }).pipe(
     Effect.provide(

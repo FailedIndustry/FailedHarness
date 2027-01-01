@@ -80,11 +80,14 @@ export interface RpcSessionOptions {
   readonly providerCatalogsOnDemand?: boolean;
   readonly providerCatalogDigests?: boolean;
   readonly providerStatusDeltas?: boolean;
+  readonly omitKeybindings?: boolean;
+  readonly discoveryDeltas?: boolean;
   readonly pingInterval?: Duration.Input;
   /** Asks servers for the compact format; pass `compactWireSerialization`. */
   readonly compactWire?: RpcSerialization.RpcSerialization["Service"];
   /** On a slow link, tool inputs and reasoning arrive as previews; `getTurnItem` has the rest. */
   readonly deferDetails?: boolean;
+  readonly snapshotTextBase?: boolean;
 }
 
 export class RpcSessionFactory extends Context.Service<
@@ -338,11 +341,17 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ...groupClient,
       [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
         Stream.suspend(() => {
+          const snapshotBase =
+            input.acceptTextAppends === true &&
+            (input.acceptSnapshotTextBase === true || options.snapshotTextBase === true);
           const stream = groupClient[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
             ...input,
+            ...(snapshotBase ? { acceptSnapshotTextBase: true } : {}),
             ...(options.deferDetails === true ? { acceptDeferredDetails: true } : {}),
           });
-          return input.acceptTextAppends ? Stream.map(stream, makeTextAppends("decode")) : stream;
+          return input.acceptTextAppends
+            ? Stream.map(stream, makeTextAppends("decode", snapshotBase))
+            : stream;
         }),
       [WS_METHODS.subscribeServerConfig]: (input) =>
         Stream.suspend(() =>
@@ -350,6 +359,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             ...input,
             // Config state merges the snapshots it fetches back in, so no subscriber needs them broadcast.
             workspaceSnapshotsOnDemand: true,
+            ...(options.omitKeybindings ? { omitKeybindings: true } : {}),
+            ...(options.discoveryDeltas ? { discoveryDeltas: true } : {}),
             heldSections: heldConfigs.digests(connection.environmentId),
           }).pipe(Stream.map(heldConfigs.restore(connection.environmentId))),
         ),

@@ -77,6 +77,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2SubscribeThreadInput,
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
   type ProjectFileFailure,
@@ -94,6 +95,7 @@ import {
   type RelayClientInstallProgressEvent,
   type ServerConfig as ClientServerConfig,
   type ServerConfigStreamEvent,
+  type ServerProviderWorkspaceSnapshot,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   serverProviderDeltas,
@@ -175,14 +177,17 @@ import {
 } from "./orchestration-v2/ThreadStream.ts";
 import {
   buildBoundedThreadProjection,
-  THREAD_HISTORY_PAGE_POLICY,
+  threadSnapshotWindow,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import {
   makeLiveBodyDeduper,
+  makeTextDeltas,
   projectStoredEventForWire,
   projectThreadProjectionForWire,
   deferItemDetails,
+  compactStreamItem,
+  requestedProjectionFields,
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import {
@@ -379,7 +384,15 @@ export const withLateConfigDiscovery = <E, R>(
   launcher: EditorDiscovery,
   remoteOpenTargets: RemoteOpenTargets.RemoteOpenTargets["Service"],
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
+  discoveryDeltas = false,
 ) => {
+  const discovered = (
+    config: ClientServerConfig,
+    payload: Extract<ServerConfigStreamEvent, { type: "discoveryUpdated" }>["payload"],
+  ): ServerConfigStreamEvent =>
+    discoveryDeltas
+      ? { version: 1, type: "discoveryUpdated", payload }
+      : { version: 1, type: "snapshot", config };
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
       (editors) =>
@@ -427,18 +440,18 @@ export const withLateConfigDiscovery = <E, R>(
               ...rest
             } = current;
             const next = { ...rest, ...event.editorConfig };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            return [next, [discovered(next, event.editorConfig)]];
           }
           case "remoteOpenTargetsResolved": {
             const next = { ...current, remoteOpenTargets: event.targets };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            return [next, [discovered(next, { remoteOpenTargets: event.targets })]];
           }
           case "directEndpointsResolved": {
             if (JSON.stringify(current.directEndpoints ?? []) === JSON.stringify(event.endpoints)) {
               return [current, []];
             }
             const next = { ...current, directEndpoints: event.endpoints };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            return [next, [discovered(next, { directEndpoints: event.endpoints })]];
           }
           case "keybindingsUpdated":
             return [{ ...current, ...event.payload }, [event]];
@@ -486,18 +499,25 @@ function workspaceSnapshotOrCatalog(
   provider: ServerProvider,
   cwd: string,
   catalogOnDemand: boolean,
-) {
+  held: string | null | undefined,
+): ReadonlyArray<ServerProviderWorkspaceSnapshot> {
   const snapshots = (provider.workspaceSnapshots ?? []).filter((snapshot) => snapshot.cwd === cwd);
-  if (snapshots.length > 0 || !catalogOnDemand) return snapshots;
-  return [
-    {
+  if (snapshots.length === 0 && catalogOnDemand) {
+    snapshots.push({
       cwd,
       checkedAt: provider.checkedAt,
       slashCommands: provider.slashCommands,
       slashCommandsPending: true,
       skills: provider.skills,
-    },
-  ];
+    });
+  }
+  if (held === undefined) return snapshots;
+  return snapshots.map((snapshot) => {
+    const catalogDigest = providerCatalogDigest(snapshot);
+    return catalogDigest === held
+      ? { ...snapshot, catalogDigest, slashCommands: [], skills: [] }
+      : { ...snapshot, catalogDigest };
+  });
 }
 
 // What an on-demand catalog client keeps of the machine catalog: full entries come from the
@@ -511,7 +531,7 @@ function machineCatalogNames(provider: Pick<ServerProvider, "slashCommands" | "s
 
 // Stable across restarts, so a client's cached lists stay current until the catalog changes.
 // It covers the full entries: a changed description or input hint must reach the client too.
-const machineCatalogDigest = (provider: Pick<ServerProvider, "slashCommands" | "skills">) =>
+const providerCatalogDigest = (provider: Pick<ServerProvider, "slashCommands" | "skills">) =>
   NodeCrypto.createHash("sha256")
     .update(JSON.stringify([provider.slashCommands, provider.skills]))
     .digest("hex")
@@ -531,7 +551,7 @@ function withoutWorkspaceSnapshots(
           ...provider,
           slashCommands: [],
           skills: [],
-          catalogDigest: machineCatalogDigest(provider),
+          catalogDigest: providerCatalogDigest(provider),
         }
       : { ...provider, ...machineCatalogNames(provider) };
   });
@@ -951,18 +971,7 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
 );
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: {
-    readonly threadId: ThreadId;
-    readonly afterSequence?: number;
-    readonly requestCompletionMarker?: boolean;
-    readonly acceptBoundedSnapshot?: boolean;
-    readonly acceptDeferredWork?: boolean;
-    readonly acceptCompactTurnItems?: boolean;
-    readonly acceptDedupedBodies?: boolean;
-    readonly acceptTextAppends?: boolean;
-    readonly acceptCompactIds?: boolean;
-    readonly acceptDeferredDetails?: boolean;
-  }) {
+  function* (input: OrchestrationV2SubscribeThreadInput, mobile = false) {
     const link = yield* ClientLink;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
@@ -971,15 +980,20 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       Stream.suspend(() => {
         // Asked as items leave, because a link can change while a thread is open. Whole arrays,
         // because items mapped one by one would each become a message.
-        const items = input.acceptDeferredDetails
-          ? Stream.mapArrayEffect(stream, (batch) =>
-              Effect.map(link.constrained, (slow) =>
-                slow ? Arr.map(batch, deferItemDetails) : batch,
-              ),
-            )
-          : stream;
+        const items = input.acceptCompactItemBodies
+          ? Stream.map(stream, compactStreamItem)
+          : input.acceptDeferredDetails
+            ? Stream.mapArrayEffect(stream, (batch) =>
+                Effect.map(link.constrained, (slow) =>
+                  slow ? Arr.map(batch, deferItemDetails) : batch,
+                ),
+              )
+            : stream;
         const records = dedupeBodies ? Stream.map(items, makeLiveBodyDeduper()) : items;
-        return input.acceptTextAppends ? Stream.map(records, makeTextAppends("encode")) : records;
+        if (input.acceptTextDeltas) return Stream.map(records, makeTextDeltas());
+        return input.acceptTextAppends
+          ? Stream.map(records, makeTextAppends("encode", input.acceptSnapshotTextBase))
+          : records;
       });
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
 
@@ -1049,11 +1063,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
-          ? threadManagement.getThreadSnapshotWindow(input.threadId, {
-              rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-              deferWork: input.acceptDeferredWork === true,
-              userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-            })
+          ? threadManagement.getThreadSnapshotWindow(
+              input.threadId,
+              threadSnapshotWindow(mobile, input.acceptDeferredWork === true),
+            )
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
         Effect.mapError(
@@ -1069,6 +1082,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       const snapshotItem = useBoundedSnapshot
         ? buildBoundedThreadStreamSnapshot({
             ...snapshot,
+            mobile,
+            compactItemBodies: input.acceptCompactItemBodies === true,
+            deferDetails: input.acceptDeferredDetails === true && (yield* link.constrained),
             compactTurnItems: input.acceptCompactTurnItems === true,
             dedupeBodies,
             compactIds: input.acceptCompactIds === true,
@@ -1918,10 +1934,13 @@ export const layerWsRpc = (
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
         readonly deferNetworkDiscovery: boolean;
+        readonly omitKeybindings?: boolean;
         readonly catalogsPerCwd?: ReadonlySet<string>;
         readonly catalogDigests?: boolean;
       }) {
-        const keybindingsConfig = yield* keybindings.loadConfigState;
+        const keybindingsConfig = options.omitKeybindings
+          ? { keybindings: [], issues: [] }
+          : yield* keybindings.loadConfigState;
         const currentProviders = yield* providerRegistry.getProviders;
         const commandProviders = options.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
@@ -2268,12 +2287,14 @@ export const layerWsRpc = (
                   rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
                 })
                 .pipe(
-                  Effect.map(
-                    (snapshot) =>
+                  Effect.map((snapshot) =>
+                    requestedProjectionFields(
                       buildBoundedThreadProjection({
                         projection: projectThreadProjectionForWire(snapshot.projection),
                         snapshotSequence: snapshot.snapshotSequence,
                       }).projection,
+                      input,
+                    ),
                   ),
                   Effect.mapError(
                     (cause) =>
@@ -2435,7 +2456,9 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadViewers.view(input.threadId)),
-              Effect.andThen(subscribeOrchestrationV2Thread(input)),
+              Effect.andThen(
+                subscribeOrchestrationV2Thread(input, clientAnalyticsProps.surface === "mobile"),
+              ),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
@@ -2730,8 +2753,13 @@ export const layerWsRpc = (
                     skills: catalog?.skills ?? [],
                     ...(catalog === undefined
                       ? {}
-                      : { catalogDigest: machineCatalogDigest(provider) }),
-                    workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
+                      : { catalogDigest: providerCatalogDigest(provider) }),
+                    workspaceSnapshots: workspaceSnapshotOrCatalog(
+                      provider,
+                      cwd,
+                      catalogOnDemand,
+                      input.knownWorkspaceCatalog,
+                    ),
                   };
                 }),
             };
@@ -3691,7 +3719,9 @@ export const layerWsRpc = (
                   : Effect.succeed(new Set<string>());
               const catalogDigests = input.providerCatalogDigests === true;
               // Buffer changes through discovery and the initial snapshot's send.
-              const keybindingsChanges = yield* keybindings.subscribeChanges;
+              const keybindingsChanges = input.omitKeybindings
+                ? Stream.empty
+                : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
@@ -3706,6 +3736,7 @@ export const layerWsRpc = (
                 usageLimitsCommand,
                 workspaceSnapshotsOnDemand,
                 deferNetworkDiscovery: true,
+                omitKeybindings: input.omitKeybindings === true,
                 catalogsPerCwd: yield* currentCatalogsPerCwd,
                 catalogDigests,
               });
@@ -3816,6 +3847,7 @@ export const layerWsRpc = (
                   resolveTargets: () => Fiber.join(remoteTargets),
                 },
                 { resolve: () => Fiber.join(directResult) },
+                input.discoveryDeltas === true,
               );
               const events = Stream.concat(
                 rpcInitialItems([

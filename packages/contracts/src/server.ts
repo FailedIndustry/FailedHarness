@@ -136,6 +136,8 @@ export const ServerProviderSkill = Schema.Struct({
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
+  /** An echo of the requested digest means the client restores both lists from its held snapshot. */
+  catalogDigest: Schema.optionalKey(TrimmedNonEmptyString),
   cwd: TrimmedNonEmptyString,
   checkedAt: IsoDateTime,
   slashCommands: Schema.Array(ServerProviderSlashCommand),
@@ -941,7 +943,20 @@ export const ServerConfigStreamUsageLimitSourcesUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamUsageLimitSourcesUpdatedEvent =
   typeof ServerConfigStreamUsageLimitSourcesUpdatedEvent.Type;
 
+const ServerConfigDiscoveryUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("discoveryUpdated"),
+  payload: Schema.Struct({
+    availableEditors: Schema.optionalKey(ServerConfig.fields.availableEditors),
+    shellRevealInFileManager: ServerConfig.fields.shellRevealInFileManager,
+    shellRevealInFileManagerKind: ServerConfig.fields.shellRevealInFileManagerKind,
+    remoteOpenTargets: ServerConfig.fields.remoteOpenTargets,
+    directEndpoints: ServerConfig.fields.directEndpoints,
+  }),
+});
+
 export const ServerConfigStreamEvent = Schema.Union([
+  ServerConfigDiscoveryUpdatedEvent,
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
   ServerConfigStreamProviderStatusesEvent,

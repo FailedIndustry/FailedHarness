@@ -123,6 +123,22 @@ export function applyServerConfigProjection(
         source: "live" as const,
       });
     }
+    case "discoveryUpdated":
+      return Option.map(current, (projection) => {
+        const {
+          shellRevealInFileManager: _reveal,
+          shellRevealInFileManagerKind: _kind,
+          ...rest
+        } = projection.config;
+        return {
+          config: {
+            ...(event.payload.availableEditors === undefined ? projection.config : rest),
+            ...event.payload,
+          },
+          latestEvent: event,
+          source: "live",
+        };
+      });
     case "keybindingsUpdated":
       return Option.map(current, (projection) => ({
         config: {
