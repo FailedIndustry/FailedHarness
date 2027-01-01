@@ -18,6 +18,7 @@ import {
   computeLatestLocalTurnOrdinal,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
+  MOBILE_THREAD_SNAPSHOT_POLICY,
   projectedRowBoundedSnapshotEncodedBytes,
   projectedRowEncodedBytes,
   selectHistoryPageFromCursor,
@@ -306,6 +307,16 @@ describe("threadHistoryPaging", () => {
     expect(boundedTimelineEncodedBytes(bounded.projection)).toBeLessThanOrEqual(
       THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
     );
+  });
+
+  it("opens a phone on a message behind a run of ordinary tool calls", () => {
+    const work = Array.from({ length: 12 }, (_, i) => makeRow(i + 1, { outputBytes: 4_000 }));
+    const bounded = buildBoundedThreadProjection({
+      projection: makeProjection([makeTurnStart(0, "user"), ...work]),
+      snapshotSequence: 1,
+      policy: MOBILE_THREAD_SNAPSHOT_POLICY,
+    });
+    expect(bounded.projection.visibleTurnItems[0]?.item.type).toBe("user_message");
   });
 
   it("keeps background turns with user turns, with main's 150-turn fan-out ceiling", () => {

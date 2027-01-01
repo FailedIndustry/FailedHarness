@@ -85,10 +85,8 @@ const management = Layer.unwrap(
       getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
       getThreadSnapshotWindow: (id, options) =>
         projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie),
-      getThreadHistoryPage: (id, cursor, throughEntryId, conversationOnly) =>
-        projections
-          .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly)
-          .pipe(Effect.orDie),
+      getThreadHistoryPage: (...args) =>
+        projections.getThreadHistoryPage(...args).pipe(Effect.orDie),
       streamStoredEventsFrom: (input) =>
         input?.threadId === BODIES ? Stream.fromIterable(bodiesLiveTail()) : Stream.empty,
     });
@@ -98,16 +96,18 @@ const management = Layer.unwrap(
 class OrchestrationApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.orchestration,
 ) {}
-const auth = Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
-  effect.pipe(
-    Effect.provideService(EnvironmentAuthenticatedPrincipal, {
-      sessionId: AuthSessionId.make("compact-transport"),
-      subject: "compact-transport",
-      method: "browser-session-cookie",
-      scopes: new Set([AuthOrchestrationReadScope]),
-    }),
-  ),
-);
+const auth = (mobile: boolean) =>
+  Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
+    effect.pipe(
+      Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+        deviceType: mobile ? "mobile" : "desktop",
+        sessionId: AuthSessionId.make("compact-transport"),
+        subject: "compact-transport",
+        method: "browser-session-cookie",
+        scopes: new Set([AuthOrchestrationReadScope]),
+      }),
+    ),
+  );
 
 function threadCreated(id: ThreadId, at: DateTime.Utc, forkOf?: RunId): OrchestrationV2DomainEvent {
   return {
@@ -402,12 +402,15 @@ const TestLayer = Layer.mergeAll(
   Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
 ).pipe(Layer.provideMerge(store));
 
-const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<A>) =>
+const withHttp = <A>(
+  use: (get: (path: string) => Promise<Response>) => Promise<A>,
+  mobile = false,
+) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<Layer.Success<typeof TestLayer>>();
     const appLayer = HttpApiBuilder.layer(OrchestrationApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
-      Layer.provide(auth),
+      Layer.provide(auth(mobile)),
       Layer.provide(Layer.succeedContext(context)),
       Layer.provide(NodeHttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
@@ -431,8 +434,11 @@ const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<
     );
   });
 
-const firstSnapshot = (input: Parameters<typeof subscribeOrchestrationV2Thread>[0]) =>
-  subscribeOrchestrationV2Thread(input).pipe(
+const firstSnapshot = (
+  input: Parameters<typeof subscribeOrchestrationV2Thread>[0],
+  mobile = false,
+) =>
+  subscribeOrchestrationV2Thread(input, mobile).pipe(
     Effect.flatMap((stream) => Stream.runHead(stream)),
     Effect.map((head) => {
       if (head._tag !== "Some" || head.value.kind !== "snapshot") throw new Error("No snapshot");
@@ -447,6 +453,40 @@ function itemIds(projection: OrchestrationV2ThreadProjection): string[] {
 }
 
 it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
+  it.effect(
+    "mobile HTTP fallback and WebSocket opens agree on the cursor and retained dependencies",
+    () =>
+      Effect.gen(function* () {
+        const input = {
+          threadId: LONG,
+          acceptBoundedSnapshot: true,
+          acceptCompactTurnItems: true,
+          acceptCompactItemBodies: true,
+        };
+        const desktop = (yield* firstSnapshot(input)).decoded;
+        const phone = (yield* firstSnapshot(input, true)).decoded;
+        const base = `/api/orchestration/threads/${encodeURIComponent(LONG)}`;
+        const fallback = yield* withHttp(
+          async (get) =>
+            decodeBounded(
+              await (await get(`${base}/bounded?compactTurnItems=1&compactItemBodies=1`)).text(),
+            ),
+          true,
+        );
+        assert.isBelow(
+          phone.projection.visibleTurnItems.length,
+          desktop.projection.visibleTurnItems.length,
+        );
+        assert.isNotNull(phone.historyCursor);
+        assert.equal(fallback.historyCursor, phone.historyCursor);
+        assert.deepStrictEqual(
+          boundedSnapshotProjection(fallback),
+          boundedSnapshotProjection(phone),
+        );
+        assert.include(itemIds(boundedSnapshotProjection(phone)), `turn-item:${LONG}:request`);
+      }),
+  );
+
   describe.each([
     ["fork", FORK],
     ["long run with a retained interrupt request", LONG],

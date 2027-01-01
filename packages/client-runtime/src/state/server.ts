@@ -920,6 +920,15 @@ export function withFetchedWorkspaceSnapshots(
   };
 }
 
+export function restoreWorkspaceCatalog(
+  received: ServerProviderWorkspaceSnapshot,
+  held: ServerProviderWorkspaceSnapshot,
+): ServerProviderWorkspaceSnapshot {
+  return held.catalogDigest !== undefined && received.catalogDigest === held.catalogDigest
+    ? { ...received, slashCommands: held.slashCommands, skills: held.skills }
+    : received;
+}
+
 export function recordFetchedWorkspaceSnapshot(
   current: ReadonlyArray<FetchedWorkspaceSnapshot>,
   input: { readonly instanceId: ProviderInstanceId; readonly cwd: string; readonly fresh: boolean },
@@ -1811,8 +1820,14 @@ export function createServerEnvironmentAtoms<R, E>(
             : registry
                 .get(configValueAtom(environmentId))
                 ?.providers.find((candidate) => candidate.instanceId === instanceId);
+        // Capture the actual lists at request time. A concurrent refresh can evict or replace them.
+        const snapshots = options.providerCatalogDigests ? provider?.workspaceSnapshots : undefined;
+        const held = snapshots?.find((snapshot) => snapshot.cwd === cwd) ?? snapshots?.at(-1);
         return requestGuarded(WS_METHODS.serverRefreshProviders, {
           ...input,
+          ...(options.providerCatalogDigests && cwd !== undefined && instanceId !== undefined
+            ? { knownWorkspaceCatalog: held?.catalogDigest ?? null }
+            : {}),
           workspaceSnapshotsOnDemand: true,
           ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
           ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
@@ -1822,7 +1837,23 @@ export function createServerEnvironmentAtoms<R, E>(
           provider.loadedCatalogDigest !== provider.catalogDigest
             ? { machineCatalog: true }
             : {}),
-        });
+        }).pipe(
+          Effect.map((result) => {
+            if (held?.catalogDigest === undefined) return result;
+            return {
+              providers: result.providers.map((entry) =>
+                entry.instanceId !== instanceId || !entry.workspaceSnapshots
+                  ? entry
+                  : {
+                      ...entry,
+                      workspaceSnapshots: entry.workspaceSnapshots.map((snapshot) =>
+                        restoreWorkspaceCatalog(snapshot, held),
+                      ),
+                    },
+              ),
+            };
+          }),
+        );
       },
       onSuccess: ({ environmentId, input }, registry, result, startedProvider) =>
         Effect.sync(() => {

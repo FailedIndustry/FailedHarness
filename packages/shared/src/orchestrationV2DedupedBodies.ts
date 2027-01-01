@@ -223,10 +223,18 @@ const MIN_APPEND_BASE_CHARS = 512;
  * it again. Use one encoder per subscription, after coalescing and body dedupe, so its base is what
  * the client received.
  */
-export function makeTextAppends(mode: "encode" | "decode") {
+export function makeTextAppends(mode: "encode" | "decode", snapshotBase = false) {
   let base: { key: string; sequence: number; text: string } | undefined;
   return (item: OrchestrationV2ThreadStreamItem): OrchestrationV2ThreadStreamItem => {
-    if (item.kind === "snapshot") base = undefined;
+    if (item.kind === "snapshot") {
+      const message = snapshotBase
+        ? item.projection.messages.findLast((candidate) => candidate.streaming)
+        : undefined;
+      base = message
+        ? { key: `message:${message.id}`, sequence: item.snapshotSequence, text: message.text }
+        : undefined;
+      return item;
+    }
     if (item.kind !== "event") return item;
     const growing = growingText(item);
     if (growing === null) return item;

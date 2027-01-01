@@ -31,6 +31,35 @@ describe("reuseUnchanged", () => {
   });
 });
 
+it("keeps config during endpoint discovery and clears obsolete reveal options on editor discovery", () => {
+  const providers = [] as const;
+  const config = {
+    providers,
+    shellRevealInFileManager: true,
+    availableEditors: ["vscode"],
+  } as unknown as ServerConfig;
+  const initial = applyServerConfigProjection(Option.none(), {
+    version: 1,
+    type: "snapshot",
+    config,
+  });
+  const endpoints = applyServerConfigProjection(initial, {
+    version: 1,
+    type: "discoveryUpdated",
+    payload: { directEndpoints: [] },
+  });
+  expect(Option.getOrThrow(endpoints).config.shellRevealInFileManager).toBe(true);
+  const editors = applyServerConfigProjection(endpoints, {
+    version: 1,
+    type: "discoveryUpdated",
+    payload: { availableEditors: [] },
+  });
+  const updated = Option.getOrThrow(editors).config;
+  expect(updated.providers).toBe(providers);
+  expect(updated.shellRevealInFileManager).toBeUndefined();
+  expect(updated.directEndpoints).toEqual([]);
+});
+
 describe("applyServerConfigProjection settingsUpdated", () => {
   it("keeps unchanged settings sections when one field changes", () => {
     const settings = {

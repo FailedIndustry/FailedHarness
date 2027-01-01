@@ -1,14 +1,18 @@
 import {
   EventId,
+  OrchestrationV2ProjectionRecordField,
+  type OrchestrationV2GetThreadProjectionInput,
   type CheckpointId,
   type MessageId,
   type NodeId,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -16,6 +20,7 @@ import {
   dedupeSubagentBodies,
   dedupeTurnItemBodies,
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import * as Equal from "effect/Equal";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import {
   commandIndicatesFailure,
@@ -109,6 +114,17 @@ function summarizeDynamicValue(value: unknown): unknown {
 
 type CheckpointFiles = Pick<OrchestrationV2Checkpoint, "files" | "filesTotal">;
 
+function checkpointTotals(value: CheckpointFiles) {
+  if (value.filesTotal) return value.filesTotal;
+  let additions = 0;
+  let deletions = 0;
+  for (const file of value.files) {
+    additions += file.additions;
+    deletions += file.deletions;
+  }
+  return { count: value.files.length, additions, deletions };
+}
+
 // Same input, same output object: snapshot compaction relies on shared item identity.
 const cappedCheckpointFiles = new WeakMap<object, object>();
 
@@ -118,16 +134,10 @@ function capCheckpointFiles<T extends CheckpointFiles>(value: T): T {
   }
   const cached = cappedCheckpointFiles.get(value);
   if (cached !== undefined) return cached as T;
-  let additions = 0;
-  let deletions = 0;
-  for (const file of value.files) {
-    additions += file.additions;
-    deletions += file.deletions;
-  }
   const capped = {
     ...value,
     files: value.files.slice(0, MAX_WIRE_CHECKPOINT_FILES),
-    filesTotal: { count: value.files.length, additions, deletions },
+    filesTotal: checkpointTotals(value),
   };
   cappedCheckpointFiles.set(value, capped);
   return capped;
@@ -156,7 +166,21 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
-export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+type BodyOptions = {
+  readonly compactItemBodies?: boolean;
+  readonly deferDetails?: boolean;
+};
+
+export function projectTurnItemForWire(
+  item: OrchestrationV2TurnItem,
+  options?: BodyOptions,
+): OrchestrationV2TurnItem {
+  const projected = projectItem(item);
+  if (options?.compactItemBodies) return compactItem(projected);
+  return options?.deferDetails ? previewItem(projected) : projected;
+}
+
+function projectItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "checkpoint":
       return capCheckpointFiles(item);
@@ -304,19 +328,23 @@ export function projectContextHandoffForWire(
 
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
+  options?: BodyOptions,
 ): OrchestrationV2ThreadProjection {
   const projectedById = new Map<string, OrchestrationV2TurnItem>();
   const project = (item: OrchestrationV2TurnItem) => {
     const key = `${item.threadId}:${item.id}`;
     const existing = projectedById.get(key);
     if (existing !== undefined) return existing;
-    const projected = projectTurnItemForWire(item);
+    const projected = projectTurnItemForWire(item, options);
     projectedById.set(key, projected);
     return projected;
   };
   return {
     ...projection,
     checkpoints: projection.checkpoints.map(capCheckpointFiles),
+    subagents: options?.compactItemBodies
+      ? projection.subagents.map(compactSubagent)
+      : projection.subagents,
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
@@ -324,6 +352,31 @@ export function projectThreadProjectionForWire(
       item: project(row.item),
     })),
   };
+}
+
+/** Keep the same bounded read for metadata lookups, including calls that request transcript fields. */
+export function requestedProjectionFields(
+  projection: OrchestrationV2ThreadProjection,
+  input: OrchestrationV2GetThreadProjectionInput,
+): OrchestrationV2ThreadProjection {
+  if (input.fields === undefined) return projection;
+  const requested = new Set(input.fields);
+  const reply = { ...projection, visibleTurnItems: [] };
+  for (const field of OrchestrationV2ProjectionRecordField.literals) {
+    if (!requested.has(field)) reply[field] = [];
+  }
+  if (input.subagentId !== undefined) {
+    reply.subagents = reply.subagents.filter((agent) => agent.id === input.subagentId);
+  }
+  if (input.omitCheckpointFiles) {
+    reply.checkpoints = reply.checkpoints.map((checkpoint) => ({
+      ...checkpoint,
+      files: [],
+      filesTotal: checkpointTotals(checkpoint),
+    }));
+    reply.turnItems = reply.turnItems.map(omitCheckpointFiles);
+  }
+  return reply;
 }
 
 export function projectDomainEventForWire(
@@ -424,6 +477,60 @@ function previewItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   }
 }
 
+// The shipped client fetches settled subagent and reasoning details by these markers.
+// It cannot recover a preview of a command input.
+function compactSubagent<
+  T extends Pick<OrchestrationV2Subagent, "prompt" | "result"> & { readonly status: string },
+>(value: T): T {
+  if (value.status !== "completed") return value;
+  const prompt = previewText(value.prompt);
+  const result = value.result === null ? null : previewText(value.result);
+  if (prompt === value.prompt && result === value.result) return value;
+  return {
+    ...value,
+    ...(prompt === value.prompt ? {} : { prompt, promptOmitted: true }),
+    ...(result === value.result ? {} : { result, resultOmitted: true }),
+  };
+}
+
+function omitCheckpointFiles(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  return item.type === "checkpoint" && item.files.length > 0
+    ? { ...item, files: [], filesTotal: checkpointTotals(item), filesOmitted: true }
+    : item;
+}
+
+function compactItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type === "checkpoint") return omitCheckpointFiles(item);
+  if (item.type === "subagent") return compactSubagent(item);
+  if (item.type !== "reasoning" || item.streaming || item.status !== "completed") return item;
+  const text = previewText(item.text);
+  return text === item.text ? item : { ...item, text, textOmitted: true };
+}
+
+export function compactHistoryPage(
+  page: OrchestrationV2ThreadHistoryPage,
+): OrchestrationV2ThreadHistoryPage {
+  return {
+    ...page,
+    items: page.items.map((row) => ({ ...row, item: compactItem(row.item) })),
+    ...(page.subagents ? { subagents: page.subagents.map(compactSubagent) } : {}),
+  };
+}
+
+export function compactStreamItem(
+  item: OrchestrationV2ThreadStreamItem,
+): OrchestrationV2ThreadStreamItem {
+  if (item.kind !== "event") return item;
+  const { event } = item;
+  if (event.type === "subagent.updated") {
+    const payload = compactSubagent(event.payload);
+    return payload === event.payload ? item : { ...item, event: { ...event, payload } };
+  }
+  if (event.type !== "turn-item.updated") return item;
+  const payload = compactItem(event.payload);
+  return payload === event.payload ? item : { ...item, event: { ...event, payload } };
+}
+
 /** Cuts long tool inputs and reasoning to what a collapsed row shows. */
 export function deferItemDetails(
   item: OrchestrationV2ThreadStreamItem,
@@ -431,6 +538,57 @@ export function deferItemDetails(
   if (item.kind !== "event" || item.event.type !== "turn-item.updated") return item;
   const payload = previewItem(item.event.payload);
   return payload === item.event.payload ? item : { ...item, event: { ...item.event, payload } };
+}
+
+// The shipped client addresses a streaming record by id and UTF-16 offset. Start each
+// subscription with a whole record, even when it resumes from an event cursor.
+export function makeTextDeltas() {
+  let previous:
+    | OrchestrationV2ConversationMessage
+    | Extract<OrchestrationV2TurnItem, { type: "reasoning" }>
+    | undefined;
+  return (item: OrchestrationV2ThreadStreamItem): OrchestrationV2ThreadStreamItem => {
+    if (item.kind === "snapshot") {
+      previous = item.projection.messages.findLast((message) => message.streaming);
+      return item;
+    }
+    if (item.kind !== "event") return item;
+    const { event } = item;
+    if (event.type === "thread.deleted") previous = undefined;
+    const next =
+      event.type === "message.updated"
+        ? event.payload
+        : event.type === "turn-item.updated" && event.payload.type === "reasoning"
+          ? event.payload
+          : undefined;
+    if (!next) return item;
+    const base = previous;
+    previous =
+      next.streaming && (!("status" in next) || next.status === "running") ? next : undefined;
+    if (
+      !base ||
+      base.id !== next.id ||
+      ("status" in next && !next.streaming) ||
+      !next.text.startsWith(base.text) ||
+      !Equal.equals(
+        { ...base, text: next.text, updatedAt: next.updatedAt, streaming: next.streaming },
+        next,
+      )
+    ) {
+      return item;
+    }
+    return {
+      kind: "text-delta",
+      sequence: item.sequence,
+      target: event.type === "message.updated" ? "message" : "turn-item",
+      id: next.id,
+      offset: base.text.length,
+      chunk: next.text.slice(base.text.length),
+      occurredAt: event.occurredAt,
+      updatedAt: next.updatedAt,
+      ...(next.streaming ? {} : { done: true as const }),
+    };
+  };
 }
 
 const LIVE_DEDUPE_MEMORY = 32;

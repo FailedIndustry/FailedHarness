@@ -20,9 +20,32 @@ export const THREAD_HISTORY_PAGE_POLICY = {
   maxEncodedBytes: 1_048_576,
 } as const;
 
+// A phone needs the latest screen first. Apply the row budget before loading related runs,
+// nodes and subagents, which would otherwise follow even rows cut by the byte budget.
+// The app loads more only once the user scrolls, so the bytes must reach past a run of tool calls
+// to the messages: at half this budget many threads opened without one.
+export const MOBILE_THREAD_SNAPSHOT_POLICY = {
+  ...THREAD_HISTORY_PAGE_POLICY,
+  maxItems: 24,
+  maxTurnItems: 24,
+  maxEncodedBytes: 128 * 1024,
+} as const;
+
+export const MOBILE_THREAD_HISTORY_PAGE_BYTES = 64 * 1024;
+
+export function threadSnapshotWindow(mobile: boolean, deferWork: boolean) {
+  const policy = mobile ? MOBILE_THREAD_SNAPSHOT_POLICY : THREAD_HISTORY_PAGE_POLICY;
+  return {
+    rowLimit: policy.maxItems + 2,
+    maxTurnItems: policy.maxTurnItems,
+    userTurnLimit: policy.maxUserTurns,
+    deferWork,
+  };
+}
+
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
-export const OLDER_THREAD_USER_TURN_LIMIT = 20;
+const OLDER_THREAD_USER_TURN_LIMIT = 20;
 
 export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "type">): boolean {
   return !["command_execution", "reasoning", "file_change", "dynamic_tool"].includes(item.type);

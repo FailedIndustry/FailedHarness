@@ -43,8 +43,11 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       providerCatalogsOnDemand: true,
       providerCatalogDigests: true,
       providerStatusDeltas: true,
+      omitKeybindings: true,
+      discoveryDeltas: true,
       compactWire: compactWireSerialization,
       deferDetails: true,
+      snapshotTextBase: true,
       // Halves idle pings. A silent socket is pinged after this long and closed 15 s after an
       // unanswered ping: 25 s after the last frame (20 s at the 5 s default).
       pingInterval: "10 seconds",

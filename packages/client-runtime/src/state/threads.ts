@@ -723,6 +723,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
+    if (item.kind === "text-delta") {
+      // This client negotiates sequence-based appends and cannot advance over an offset delta.
+      return yield* Effect.die("Unexpected thread text delta");
+    }
     yield* applyEventsLocked([item], false);
   });
 

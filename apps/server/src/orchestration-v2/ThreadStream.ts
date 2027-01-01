@@ -1,13 +1,11 @@
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 
 import { omitLocalVisibleTurnItems } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 
 import {
   buildBoundedThreadProjection,
+  MOBILE_THREAD_SNAPSHOT_POLICY,
   type BoundedProjectionResult,
 } from "./threadHistoryPaging.ts";
 import {
@@ -39,12 +37,7 @@ export function threadReplayEncodedBytes(
   return total;
 }
 
-type ThreadSnapshotStreamItem = Extract<
-  OrchestrationV2ThreadStreamItem,
-  { readonly kind: "snapshot" }
->;
-
-export function boundedSnapshotResponseFields(input: {
+function boundedSnapshotResponseFields(input: {
   readonly bounded: BoundedProjectionResult;
   readonly compactTurnItems: boolean;
   readonly dedupeBodies: boolean;
@@ -71,13 +64,17 @@ export function buildBoundedThreadStreamSnapshot(input: {
   readonly compactTurnItems?: boolean;
   readonly dedupeBodies?: boolean;
   readonly compactIds?: boolean;
-}): ThreadSnapshotStreamItem {
+  readonly mobile?: boolean;
+  readonly compactItemBodies?: boolean;
+  readonly deferDetails?: boolean;
+}) {
   const bounded = buildBoundedThreadProjection({
     snapshotSequence: input.snapshotSequence,
-    projection: projectThreadProjectionForWire(input.projection),
+    projection: projectThreadProjectionForWire(input.projection, input),
+    policy: input.mobile ? MOBILE_THREAD_SNAPSHOT_POLICY : undefined,
   });
   return {
-    kind: "snapshot",
+    kind: "snapshot" as const,
     snapshotSequence: input.snapshotSequence,
     ...boundedSnapshotResponseFields({
       bounded,

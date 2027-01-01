@@ -55,6 +55,8 @@ import {
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
+  threadSnapshotWindow,
+  MOBILE_THREAD_HISTORY_PAGE_BYTES,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -4499,6 +4501,40 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         (yield* humanWindow()).projection.turnItems,
         THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
       );
+      // A phone opening a thread inside a user turn also bounds the related records read from SQL.
+      const phone = yield* projectionStore.getThreadSnapshotWindow(
+        threadId,
+        threadSnapshotWindow(true, true),
+      );
+      assert.lengthOf(phone.projection.runs, 26);
+      const opening = buildBoundedThreadStreamSnapshot({ ...phone, mobile: true });
+      assert.isAtMost(opening.projection.visibleTurnItems.length, 24);
+      assert.isNotNull(opening.historyCursor);
+      const ordinals = opening.projection.visibleTurnItems.map((row) => row.item.ordinal);
+      let phoneCursor: string | null = opening.historyCursor;
+      while (phoneCursor !== null) {
+        const page: OrchestrationV2ThreadHistoryPage = yield* projectionStore.getThreadHistoryPage(
+          threadId,
+          phoneCursor,
+          undefined,
+          false,
+          "deferred",
+          MOBILE_THREAD_HISTORY_PAGE_BYTES,
+        );
+        assert.isAbove(page.items.length, 0);
+        assert.isAtMost(
+          Buffer.byteLength(JSON.stringify(page.items)),
+          MOBILE_THREAD_HISTORY_PAGE_BYTES + page.items.length + 1,
+        );
+        ordinals.unshift(...page.items.map((row) => row.item.ordinal));
+        assert.isAtMost(ordinals.length, 1_000);
+        phoneCursor = page.nextCursor;
+      }
+      assert.deepEqual(
+        ordinals,
+        Array.from({ length: 1_000 }, (_, i) => i + 1),
+      );
+
       // With the newest user turn 1,000 rows back, the window pages from inside it.
       const setNewestTurnType = (type: "command_execution" | "user_message") => sql`
         UPDATE orchestration_v2_projection_turn_items

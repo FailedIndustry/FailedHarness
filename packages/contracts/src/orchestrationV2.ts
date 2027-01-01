@@ -1974,6 +1974,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("reasoning"),
     text: Schema.String,
+    textOmitted: DedupedBodyMarker,
     streaming: Schema.Boolean,
   }),
   Schema.Struct({
@@ -4270,8 +4271,30 @@ export const OrchestrationV2DispatchCommandResult = Schema.Struct({
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
 
+export const OrchestrationV2ProjectionRecordField = Schema.Literals([
+  "runs",
+  "attempts",
+  "nodes",
+  "subagents",
+  "providerSessions",
+  "providerThreads",
+  "providerTurns",
+  "runtimeRequests",
+  "messages",
+  "plans",
+  "turnItems",
+  "checkpointScopes",
+  "checkpoints",
+  "contextHandoffs",
+  "contextTransfers",
+]);
+
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
+  /** Only the named records of the bounded projection, alongside the thread itself. */
+  fields: Schema.optionalKey(Schema.Array(OrchestrationV2ProjectionRecordField)),
+  subagentId: Schema.optionalKey(NodeId),
+  omitCheckpointFiles: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;
@@ -4408,9 +4431,15 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   /** The client restores texts sent as what they gained, see `textBaseSequence`. */
   acceptTextAppends: Schema.optionalKey(Schema.Boolean),
+  /** The last streaming message in a snapshot can also be the base for an append. */
+  acceptSnapshotTextBase: Schema.optionalKey(Schema.Boolean),
+  /** Offset-based text deltas for clients using the App Store protocol. */
+  acceptTextDeltas: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
   /** The client fetches what `detailOmitted` marks; the server uses it only on a slow link. */
   acceptDeferredDetails: Schema.optionalKey(Schema.Boolean),
+  /** Settled reasoning and subagent previews can be expanded with getTurnItem. */
+  acceptCompactItemBodies: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -4535,6 +4564,17 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       event: OrchestrationV2DomainEvent,
       /** Wire-only. The event's text continues the one this stream delivered at this sequence. */
       textBaseSequence: Schema.optionalKey(NonNegativeInt),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("text-delta"),
+      sequence: NonNegativeInt,
+      target: Schema.Literals(["message", "turn-item"]),
+      id: Schema.Union([MessageId, TurnItemId]),
+      offset: NonNegativeInt,
+      chunk: Schema.String,
+      occurredAt: Schema.DateTimeUtc,
+      updatedAt: Schema.DateTimeUtc,
+      done: Schema.optionalKey(Schema.Literal(true)),
     }),
     OrchestrationV2UnknownThreadStreamEvent,
   ]),

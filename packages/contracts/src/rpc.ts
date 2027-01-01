@@ -883,6 +883,8 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * and skills with their `catalogDigest`. Sent by a client whose held lists are not current.
      */
     machineCatalog: Schema.optional(Schema.Boolean),
+    /** Opt in with null, then name a workspace catalog the caller already holds. */
+    knownWorkspaceCatalog: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   }),
   success: ServerProviderUpdatedPayload,
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
@@ -2563,6 +2565,8 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     providerCatalogDigests: Schema.optional(Schema.Boolean),
     /** Send provider changes as `providerStatusDeltas`; older clients reject the event type. */
     providerStatusDeltas: Schema.optional(Schema.Boolean),
+    omitKeybindings: Schema.optional(Schema.Boolean),
+    discoveryDeltas: Schema.optional(Schema.Boolean),
     /** Digests of the config sections the client holds. Snapshots then leave those out. */
     heldSections: Schema.optional(ServerConfigSectionDigests),
   }),

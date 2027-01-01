@@ -24,12 +24,10 @@ import { traceLocalHandlerWork } from "../cloud/traceRelayRequest.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import {
-  buildBoundedThreadProjection,
+  threadSnapshotWindow,
+  MOBILE_THREAD_HISTORY_PAGE_BYTES,
   decodeThreadHistoryCursor,
   InvalidThreadHistoryCursorError,
-  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-  THREAD_HISTORY_PAGE_POLICY,
-  OLDER_THREAD_USER_TURN_LIMIT,
 } from "./threadHistoryPaging.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -39,8 +37,8 @@ import {
   projectIdentitiesDigest,
 } from "./ShellStream.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
-import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
-import { projectThreadProjectionForWire } from "./WireProjection.ts";
+import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
+import { compactHistoryPage, projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
 
@@ -145,45 +143,6 @@ export const layer = HttpApiBuilder.group(
       );
     });
 
-    const loadThreadSnapshotWindow = Effect.fn("http.orchestration.loadThreadSnapshotWindow")(
-      function* (
-        threadId: Parameters<typeof threadManagement.getThreadSnapshot>[0],
-        anchorItemId?: Parameters<
-          typeof threadManagement.getThreadSnapshotWindow
-        >[1]["anchorItemId"],
-        anchorThreadId?: Parameters<
-          typeof threadManagement.getThreadSnapshotWindow
-        >[1]["anchorThreadId"],
-        deferWork = false,
-      ) {
-        return yield* threadManagement
-          .getThreadSnapshotWindow(threadId, {
-            rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-            deferWork,
-            userTurnLimit:
-              anchorItemId === undefined
-                ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
-                : OLDER_THREAD_USER_TURN_LIMIT,
-            ...(anchorItemId === undefined ? {} : { anchorItemId }),
-            ...(anchorThreadId === undefined ? {} : { anchorThreadId }),
-          })
-          .pipe(
-            Effect.map((snapshot) => ({
-              ...snapshot,
-              projection: projectThreadProjectionForWire(snapshot.projection),
-            })),
-            Effect.catch(
-              Effect.fnUntraced(function* (error) {
-                if (isThreadNotFound(error)) {
-                  return yield* failEnvironmentNotFound("thread_not_found");
-                }
-                return yield* failEnvironmentInternal("orchestration_thread_history_failed", error);
-              }),
-            ),
-          );
-      },
-    );
-
     return handlers
       .handle(
         "shellSnapshot",
@@ -252,33 +211,41 @@ export const layer = HttpApiBuilder.group(
         "threadBoundedSnapshot",
         Effect.fn("environment.orchestration.threadBoundedSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          const snapshot = yield* loadThreadSnapshotWindow(
-            args.params.threadId,
-            undefined,
-            undefined,
-            args.query.deferWork === "1",
-          ).pipe(traceLocalHandlerWork);
-          const bounded = buildBoundedThreadProjection({
-            projection: snapshot.projection,
-            snapshotSequence: snapshot.snapshotSequence,
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const mobile = session.deviceType === "mobile";
+          const snapshot = yield* threadManagement
+            .getThreadSnapshotWindow(
+              args.params.threadId,
+              threadSnapshotWindow(mobile, args.query.deferWork === "1"),
+            )
+            .pipe(
+              traceLocalHandlerWork,
+              Effect.catch(
+                Effect.fnUntraced(function* (error) {
+                  if (isThreadNotFound(error))
+                    return yield* failEnvironmentNotFound("thread_not_found");
+                  return yield* failEnvironmentInternal(
+                    "orchestration_thread_history_failed",
+                    error,
+                  );
+                }),
+              ),
+            );
+          return buildBoundedThreadStreamSnapshot({
+            ...snapshot,
+            mobile,
+            compactItemBodies: args.query.compactItemBodies === "1",
+            compactTurnItems: args.query.compactTurnItems === "1",
+            dedupeBodies: args.query.dedupeBodies === "1",
+            compactIds: args.query.compactIds === "1",
           });
-          return {
-            snapshotSequence: snapshot.snapshotSequence,
-            ...boundedSnapshotResponseFields({
-              bounded,
-              compactTurnItems: args.query.compactTurnItems === "1",
-              dedupeBodies: args.query.dedupeBodies === "1",
-              compactIds: args.query.compactIds === "1",
-            }),
-          };
         }),
       )
       .handle(
         "threadHistoryPage",
         Effect.fn("environment.orchestration.threadHistoryPage")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           const decoded = Result.try(() => decodeThreadHistoryCursor(args.query.cursor));
           if (Result.isFailure(decoded)) {
             const cause = decoded.failure;
@@ -297,8 +264,15 @@ export const layer = HttpApiBuilder.group(
                 : args.query.deferWork === "1"
                   ? "deferred"
                   : undefined,
+              // A jump or an explicit work expansion needs to reach the requested entry.
+              session.deviceType === "mobile" && args.query.throughEntryId === undefined
+                ? MOBILE_THREAD_HISTORY_PAGE_BYTES
+                : undefined,
             )
             .pipe(
+              Effect.map((page) =>
+                args.query.compactItemBodies === "1" ? compactHistoryPage(page) : page,
+              ),
               Effect.map((page) =>
                 args.query.compactIds === "1" ? { ...page, idTable: true as const } : page,
               ),

@@ -29,6 +29,7 @@ import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
   deferItemDetails,
   makeLiveBodyDeduper,
+  makeTextDeltas,
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
@@ -38,6 +39,7 @@ import {
 import { threadShellFromProjection } from "./ProjectionStore.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@t3tools/shared/toolOutput";
 
+const encodeWireTurnItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem));
 const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
 const encodeTurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
 const decodeTurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
@@ -474,6 +476,35 @@ describe("deferred details", () => {
     expect(projectTurnItemForDetail(item)).toEqual(item);
   });
 
+  it("uses the shipped app's omission markers only for settled, fetchable details", () => {
+    const item = { ...common, type: "reasoning" as const, streaming: false, text: long };
+    const compact = (value: OrchestrationV2TurnItem) =>
+      projectTurnItemForWire(value, { compactItemBodies: true });
+    expect(encodeWireTurnItem(compact(item))).toMatchObject({
+      textOmitted: true,
+      text: long.slice(0, 240) + "…",
+    });
+    expect(projectTurnItemForDetail(item)).toEqual(item);
+    expect(compact({ ...item, streaming: true, status: "running" })).toMatchObject({ text: long });
+    expect(compact({ ...common, type: "command_execution", input: long })).toMatchObject({
+      input: long,
+    });
+    const child = {
+      ...common,
+      type: "subagent" as const,
+      subagentId: NodeId.make("child"),
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: null,
+      prompt: long,
+      result: long,
+    };
+    expect(compact(child)).toMatchObject({ promptOmitted: true, resultOmitted: true });
+    expect(compact({ ...child, status: "failed" })).toMatchObject({ result: long });
+    expect(projectTurnItemForDetail(child)).toMatchObject({ prompt: long, result: long });
+  });
+
   it("leaves items alone when nothing in them is long", () => {
     const { item, result } = deferred(base);
     expect(result).toBe(item);
@@ -543,6 +574,83 @@ describe("live body deduper", () => {
       [3, message(3, "ab").event.payload],
       [4, { ...reply(4, "ab").event.payload, text: "", textOmitted: true }],
     ]);
+  });
+
+  it("sends offset deltas to the shipped app only for a delivered streaming prefix", () => {
+    const send = makeTextDeltas();
+    const codec = Schema.fromJsonString(OrchestrationV2ThreadStreamItem);
+    const encode = Schema.encodeSync(codec);
+    const long = "字🙂 ".repeat(20_000);
+    const first = message(1, long);
+    expect(send(first)).toBe(first);
+    const delta = send(message(3, long + "end"));
+    expect(encode(delta).length).toBeLessThan(300);
+    expect(Schema.decodeSync(codec)(encode(delta))).toMatchObject({
+      kind: "text-delta",
+      target: "message",
+      id: messageId,
+      sequence: 3,
+      offset: long.length,
+      chunk: "end",
+    });
+    const final = message(4, long + "end");
+    if (final.event.type !== "message.updated") throw new Error();
+    expect(
+      send({
+        ...final,
+        event: { ...final.event, payload: { ...final.event.payload, streaming: false } },
+      }),
+    ).toMatchObject({ kind: "text-delta", done: true, chunk: "" });
+    const after = message(5, long + "end!");
+    expect(send(after)).toBe(after);
+    const rewrite = message(6, "different");
+    expect(send(rewrite)).toBe(rewrite);
+    const changed = message(7, "different!");
+    if (changed.event.type !== "message.updated") throw new Error();
+    const retitled = {
+      ...changed,
+      event: {
+        ...changed.event,
+        payload: { ...changed.event.payload, createdBy: "user" as const },
+      },
+    };
+    expect(send(retitled)).toBe(retitled);
+    const reasoning = (sequence: number, text: string) =>
+      event(sequence, {
+        type: "turn-item.updated",
+        payload: { ...base, status: "running", type: "reasoning", text, streaming: true },
+      });
+    const reason = reasoning(8, long);
+    expect(send(reason)).toBe(reason);
+    expect(send(reasoning(9, long + "…"))).toMatchObject({
+      target: "turn-item",
+      offset: long.length,
+      chunk: "…",
+    });
+    const resumed = message(10, long + "suffix");
+    expect(makeTextDeltas()(resumed)).toBe(resumed);
+  });
+
+  it("continues a snapshot's streaming message without sending its prefix again", () => {
+    const text = "response ".repeat(10_000);
+    const start = message(1, text);
+    if (start.event.type !== "message.updated") throw new Error();
+    const snapshot = {
+      kind: "snapshot" as const,
+      snapshotSequence: 10,
+      projection: { messages: [start.event.payload] } as unknown as OrchestrationV2ThreadProjection,
+    };
+    const next = message(11, text + "next");
+    const input = [snapshot, next];
+    expect(input.map(makeTextDeltas())[1]).toMatchObject({
+      kind: "text-delta",
+      offset: text.length,
+      chunk: "next",
+    });
+    const wire = input.map(makeTextAppends("encode", true));
+    expect(wire[1]).toMatchObject({ textBaseSequence: 10, event: { payload: { text: "next" } } });
+    expect(wire.map(makeTextAppends("decode", true))).toEqual(input);
+    expect(input.map(makeTextAppends("encode"))).toEqual(input);
   });
 
   it("sends only what a text gained since its last delivery, and whole texts otherwise", () => {

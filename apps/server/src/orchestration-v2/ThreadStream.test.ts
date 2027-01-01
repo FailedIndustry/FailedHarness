@@ -3,6 +3,7 @@ import {
   ContextTransferId,
   EventId,
   OrchestrationV2ThreadStreamItem,
+  OrchestrationV2GetThreadProjectionInput,
   ProviderThreadId,
   RunId,
   ThreadId,
@@ -26,7 +27,7 @@ import {
   THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
 } from "./ThreadStream.ts";
-import { projectDomainEventForWire } from "./WireProjection.ts";
+import { projectDomainEventForWire, requestedProjectionFields } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-09-08T00:00:00.000Z");
 const THREAD_ID = ThreadId.make("thread-stream-test");
@@ -186,6 +187,58 @@ describe("decideThreadResume", () => {
     expect(snapshot.historyCursor).not.toBeNull();
     expect(snapshot.hasMoreHistory).toBe(true);
     expect(snapshot.latestLocalTurnOrdinal).toBe(80);
+  });
+
+  it("answers a metadata lookup without the timeline and preserves old projection requests", () => {
+    const projection = timelineProjection(75);
+    const decode = Schema.decodeUnknownSync(OrchestrationV2GetThreadProjectionInput);
+    const whole = requestedProjectionFields(projection, decode({ threadId: THREAD_ID }));
+    expect(whole).toBe(projection);
+    const lookup = requestedProjectionFields(
+      projection,
+      decode({ threadId: THREAD_ID, fields: [] }),
+    );
+    expect(lookup.thread).toBe(projection.thread);
+    expect(lookup.visibleTurnItems).toHaveLength(0);
+    expect(lookup.turnItems).toHaveLength(0);
+    const selected = requestedProjectionFields(
+      projection,
+      decode({ threadId: THREAD_ID, fields: ["turnItems"] }),
+    );
+    expect(selected.turnItems).toBe(projection.turnItems);
+    expect(selected.visibleTurnItems).toHaveLength(0);
+    expect(projection.visibleTurnItems).toHaveLength(75);
+  });
+
+  it("pages phone opens by bytes and keeps an oversized newest row reachable", () => {
+    const projection = timelineProjection(8);
+    const open = (size: number, mobile: boolean, deferDetails = false) => {
+      const turnItems = projection.turnItems.map((item) => ({ ...item, input: "x".repeat(size) }));
+      return buildBoundedThreadStreamSnapshot({
+        snapshotSequence: 44,
+        mobile,
+        deferDetails,
+        projection: {
+          ...projection,
+          turnItems,
+          visibleTurnItems: projection.visibleTurnItems.map((row, i) => ({
+            ...row,
+            item: turnItems[i]!,
+          })),
+        },
+      });
+    };
+    expect(open(12_000, false).projection.visibleTurnItems).toHaveLength(8);
+    const phone = open(12_000, true);
+    expect(phone.projection.visibleTurnItems.length).toBeLessThan(8);
+    expect(phone.hasMoreHistory).toBe(true);
+    expect(phone.latestLocalTurnOrdinal).toBe(8);
+    const huge = open(80_000, true);
+    expect(huge.projection.visibleTurnItems.map((row) => row.item.ordinal)).toEqual([8]);
+    expect(huge.historyCursor).not.toBeNull();
+    const preview = open(80_000, true, true);
+    expect(preview.projection.visibleTurnItems).toHaveLength(8);
+    expect(preview.projection.visibleTurnItems[0]!.item.detailOmitted).toBe(true);
   });
 
   it("rejects a 10 MiB raw replay even when its projected form fits the wire budget", () => {

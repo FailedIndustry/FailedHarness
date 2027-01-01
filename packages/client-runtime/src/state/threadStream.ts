@@ -53,6 +53,7 @@ export function applyThreadStreamItem(
     };
   }
   if (item.kind === "synchronized" || item.sequence <= state.sequence) return state;
+  if (item.kind === "text-delta") throw new Error("Unexpected thread text delta");
   if (item.kind === "unknown-event") return { ...state, sequence: item.sequence };
   const projection =
     applyOrchestrationV2ProjectionEvent(
