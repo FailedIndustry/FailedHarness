@@ -233,6 +233,7 @@ import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
+import { truncate } from "@t3tools/shared/String";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
 import {
   attachmentRelativePath,
@@ -520,6 +521,25 @@ function workspaceSnapshotOrCatalog(
       : { ...snapshot, catalogDigest };
   });
 }
+
+/** The phone shows one line of each, and asks for these lists again whenever it opens a thread. */
+const PHONE_DESCRIPTION_CHARS = 120;
+const withShortDescriptions = <T extends { readonly description?: string | undefined }>(
+  entries: ReadonlyArray<T>,
+) =>
+  entries.map((entry) =>
+    entry.description === undefined
+      ? entry
+      : { ...entry, description: truncate(entry.description, PHONE_DESCRIPTION_CHARS) },
+  );
+
+export const phoneWorkspaceSnapshot = (
+  snapshot: ServerProviderWorkspaceSnapshot,
+): ServerProviderWorkspaceSnapshot => ({
+  ...snapshot,
+  slashCommands: withShortDescriptions(snapshot.slashCommands),
+  skills: withShortDescriptions(snapshot.skills),
+});
 
 // What an on-demand catalog client keeps of the machine catalog: full entries come from the
 // cwd snapshot it fetches, and skill names and labels keep skill links working without one.
@@ -2763,6 +2783,10 @@ export const layerWsRpc = (
                       cwd,
                       catalogOnDemand,
                       input.knownWorkspaceCatalog,
+                    ).map((snapshot) =>
+                      clientAnalyticsProps.surface === "mobile"
+                        ? phoneWorkspaceSnapshot(snapshot)
+                        : snapshot,
                     ),
                   };
                 }),
@@ -3312,6 +3336,7 @@ export const layerWsRpc = (
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {
             const path = yield* Path.Path;
+            const lossyImages = clientAnalyticsProps.surface === "mobile";
             if (
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
@@ -3323,10 +3348,11 @@ export const layerWsRpc = (
                 path.isAbsolute(input.resource.path) &&
                 !isNetworkPath(input.resource.path))
             ) {
-              return yield* issueAssetUrl({ resource: input.resource });
+              return yield* issueAssetUrl({ lossyImages, resource: input.resource });
             }
             if (input.resource._tag === "draft-workspace-file") {
               return yield* issueAssetUrl({
+                lossyImages,
                 resource: input.resource,
                 workspaceRoot: input.resource.cwd,
               });
@@ -3341,6 +3367,7 @@ export const layerWsRpc = (
                   ),
                 );
               return yield* issueAssetUrl({
+                lossyImages,
                 resource: input.resource,
                 ...(Option.isSome(type) && ReviewPacketService.isServableReviewMediaType(type.value)
                   ? { reviewMediaType: type.value }
@@ -3367,6 +3394,7 @@ export const layerWsRpc = (
               // Clone projects precede their files; clients retry asset URLs after clone completion.
               const clone = yield* projectCloneTracker.get(project.value.projectId);
               return yield* issueAssetUrl({
+                lossyImages,
                 resource: input.resource,
                 ...(project.value.faviconPath
                   ? { projectFaviconPath: project.value.faviconPath }
@@ -3402,6 +3430,7 @@ export const layerWsRpc = (
               });
             }
             return yield* issueAssetUrl({
+              lossyImages,
               resource: input.resource,
               workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
             });

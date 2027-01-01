@@ -45,7 +45,13 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
-import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  readMcpAppHtml,
+  resolveAsset,
+  type ResolvedAsset,
+} from "./assets/AssetAccess.ts";
+import { compressImageResponse } from "./assets/phoneImages.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
@@ -527,6 +533,44 @@ export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     ),
   );
 
+const assetResponse = Effect.fn("assetResponse")(function* (
+  asset: ResolvedAsset,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  if (asset.kind === "bytes") {
+    return HttpServerResponse.uint8Array(asset.bytes, {
+      contentType: asset.mimeType,
+      headers: { "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
+    });
+  }
+  if (asset.kind === "source-control-media") {
+    return yield* sourceControlMediaResponse(asset, request.headers).pipe(
+      Effect.tapError((cause) =>
+        // The URL can carry a token in its query string, and the error keeps the request it
+        // failed on; the host and the failure kind are enough to diagnose.
+        Effect.logWarning("Failed to fetch source control media.", {
+          host: URL.canParse(asset.url) ? new URL(asset.url).host : undefined,
+          reason: cause.reason._tag,
+        }),
+      ),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.empty({
+          status: 502,
+          headers: { "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
+        }),
+      ),
+    );
+  }
+  return yield* assetFileResponse(
+    asset,
+    request.method === "GET" ? request.headers.range : undefined,
+    request.headers["if-range"],
+    request.method === "HEAD" ? "HEAD" : "GET",
+  ).pipe(
+    Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+  );
+});
+
 export const layerAssetRoute = HttpRouter.add(
   "GET",
   `${ASSET_ROUTE_PREFIX}/*`,
@@ -550,36 +594,9 @@ export const layerAssetRoute = HttpRouter.add(
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
-    if (asset.kind === "bytes") {
-      return HttpServerResponse.uint8Array(asset.bytes, {
-        contentType: asset.mimeType,
-        headers: { "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
-      });
-    }
-    if (asset.kind === "source-control-media") {
-      return yield* sourceControlMediaResponse(asset, request.headers).pipe(
-        Effect.tapError((cause) =>
-          // The URL can carry a token in its query string, and the error keeps the request it
-          // failed on; the host and the failure kind are enough to diagnose.
-          Effect.logWarning("Failed to fetch source control media.", {
-            host: URL.canParse(asset.url) ? new URL(asset.url).host : undefined,
-            reason: cause.reason._tag,
-          }),
-        ),
-        Effect.orElseSucceed(() =>
-          HttpServerResponse.empty({
-            status: 502,
-            headers: { "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
-          }),
-        ),
-      );
-    }
-    return yield* assetFileResponse(
-      asset,
-      request.method === "GET" ? request.headers.range : undefined,
-      request.headers["if-range"],
-      request.method === "HEAD" ? "HEAD" : "GET",
-    ).pipe(
+    const response = yield* assetResponse(asset, request);
+    if (!asset.lossyImages) return response;
+    return yield* compressImageResponse(response).pipe(
       Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );
   }),

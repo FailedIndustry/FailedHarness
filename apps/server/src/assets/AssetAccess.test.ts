@@ -206,6 +206,11 @@ describe("AssetAccess", () => {
         mimeType: "image/png",
         bytes: Buffer.from(screenshotPng),
       });
+      const phone = yield* issueAssetUrl({ resource, lossyImages: true });
+      const [token = "", name = ""] = phone.relativeUrl
+        .slice(`${ASSET_ROUTE_PREFIX}/`.length)
+        .split("/");
+      expect(yield* resolveAsset(token, name)).toMatchObject({ lossyImages: true });
       const missing = yield* issueAssetUrl({ resource: { ...resource, index: 1 } }).pipe(
         Effect.flip,
       );
@@ -329,7 +334,11 @@ describe("AssetAccess", () => {
                 path: requested,
                 disposition: "attachment" as const,
               };
-          const result = yield* issueAssetUrl({ resource, workspaceRoot: root });
+          const result = yield* issueAssetUrl({
+            resource,
+            workspaceRoot: root,
+            lossyImages: true,
+          });
           const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
           const separator = suffix.indexOf("/");
           const token = suffix.slice(0, separator);

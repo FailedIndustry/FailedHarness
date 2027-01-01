@@ -204,6 +204,7 @@ import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
   layerWsRpc,
+  phoneWorkspaceSnapshot,
   resolveOpenDiscoveryForConfig,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
@@ -218,6 +219,19 @@ const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
   version: 1,
   type: "settingsUpdated",
   payload: { settings: settings as ServerConfig["settings"] },
+});
+
+it("sends a phone one line of each skill and command description", () => {
+  const entry = { name: "review", path: "/skills/review", enabled: true };
+  const phone = phoneWorkspaceSnapshot({
+    cwd: "/project",
+    checkedAt: "2026-10-25T00:00:00.000Z",
+    slashCommands: [{ name: "plan", description: "p".repeat(2_000) }, { name: "clear" }],
+    skills: [{ ...entry, description: "Short" }],
+  });
+  assert.isAtMost(phone.slashCommands[0]!.description!.length, 123);
+  assert.deepEqual(phone.slashCommands[1], { name: "clear" });
+  assert.deepEqual(phone.skills, [{ ...entry, description: "Short" }]);
 });
 
 it.effect("resends late editors without rolling back updates already sent", () =>

@@ -40,6 +40,8 @@ describe("shouldBundleCliDependency", () => {
       "transcribe-cpp",
       "@transcribe-cpp/win32-x64-cpu-vulkan",
       "koffi",
+      "@napi-rs/image",
+      "@napi-rs/image-linux-x64-gnu",
       "@clerk/electron-passkeys",
       "node-addon-api",
     ]) {

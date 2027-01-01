@@ -131,6 +131,9 @@ const isPreviewDependencyPath = (filePath: string, path: Path.Path) =>
   !filePath.split(/[\\/]/).some((segment) => segment.startsWith(".")) &&
   PREVIEW_ASSET_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 
+/** Set for a phone, which then gets images recompressed. Downloads never carry it. */
+const LOSSY_IMAGES = { lossyImages: Schema.optionalKey(Schema.Boolean) };
+
 const AssetClaimsSchema = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
@@ -147,6 +150,7 @@ const AssetClaimsSchema = Schema.Union([
     workspaceRoot: Schema.String,
     relativePath: Schema.String,
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
   Schema.Struct({
     version: Schema.Literal(1),
@@ -156,6 +160,7 @@ const AssetClaimsSchema = Schema.Union([
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
   Schema.Struct({
     version: Schema.Literal(1),
@@ -166,6 +171,7 @@ const AssetClaimsSchema = Schema.Union([
     mimeType: Schema.optionalKey(Schema.String),
     renderIntent: Schema.optionalKey(Schema.Literal("mcp-app")),
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
   Schema.Struct({
     version: Schema.Literal(1),
@@ -199,6 +205,7 @@ const AssetClaimsSchema = Schema.Union([
     itemId: TurnItemId,
     index: Schema.Number,
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
   Schema.Struct({
     version: Schema.Literal(1),
@@ -206,6 +213,7 @@ const AssetClaimsSchema = Schema.Union([
     sha256: Schema.String,
     mimeType: Schema.String,
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
   Schema.Struct({
     version: Schema.Literal(1),
@@ -215,6 +223,7 @@ const AssetClaimsSchema = Schema.Union([
     cwd: Schema.String,
     repository: Schema.optionalKey(Schema.String),
     expiresAt: Schema.Number,
+    ...LOSSY_IMAGES,
   }),
 ]);
 type AssetClaims = typeof AssetClaimsSchema.Type;
@@ -223,7 +232,7 @@ const AssetClaimsJson = Schema.fromJsonString(AssetClaimsSchema);
 const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
 const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
 
-export type ResolvedAsset =
+export type ResolvedAsset = { readonly lossyImages?: boolean } & (
   | {
       readonly kind: "file";
       readonly path: string;
@@ -246,7 +255,8 @@ export type ResolvedAsset =
       readonly cwd: string;
       readonly repository?: string;
       readonly expiresAt: number;
-    };
+    }
+);
 
 function decodeClaims(encodedPayload: string): AssetClaims | null {
   try {
@@ -632,6 +642,8 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   readonly projectCheckout?: "pending" | "cloned";
   /** The stored type of review media; absent when no stored packet lists it. */
   readonly reviewMediaType?: string;
+  /** The URL is for a phone: serve its images recompressed. */
+  readonly lossyImages?: boolean;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -992,6 +1004,16 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       Math.ceil(expiresAt / HTML_ATTACHMENT_TOKEN_BUCKET_MS) * HTML_ATTACHMENT_TOKEN_BUCKET_MS;
     claims = { ...claims, expiresAt };
   }
+  if (
+    input.lossyImages &&
+    (claims.kind === "workspace-file-exact" ||
+      claims.kind === "tool-output-image" ||
+      claims.kind === "review-media" ||
+      claims.kind === SOURCE_CONTROL_MEDIA_ASSET ||
+      ((claims.kind === "media-file-exact" || claims.kind === "attachment") && !claims.download))
+  ) {
+    claims = { ...claims, lossyImages: true };
+  }
   const encodedPayload = base64UrlEncode(encodeAssetClaims(claims));
   const signer = yield* AssetSigner.AssetSigner;
   const signature = yield* signer
@@ -1009,10 +1031,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   };
 });
 
-export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
-  token: string,
-  relativePath: string,
-) {
+const verifyAssetToken = Effect.fn("AssetAccess.verifyAssetToken")(function* (token: string) {
   const [encodedPayload, signature] = token.split(".");
   if (!encodedPayload || !signature) return null;
 
@@ -1024,8 +1043,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (!verified) return null;
 
   const claims = decodeClaims(encodedPayload);
-  if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
+  return claims && claims.expiresAt > (yield* Clock.currentTimeMillis) ? claims : null;
+});
 
+const resolveClaims = Effect.fn("AssetAccess.resolveClaims")(function* (
+  claims: AssetClaims,
+  relativePath: string,
+) {
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;
     const attachmentPath = resolveAttachmentPathById({
@@ -1081,7 +1105,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
 
   if (claims.kind === SOURCE_CONTROL_MEDIA_ASSET) {
-    const { version: _version, ...media } = claims;
+    const { version: _version, lossyImages: _lossyImages, ...media } = claims;
     return { ...media, kind: "source-control-media" } satisfies ResolvedAsset;
   }
 
@@ -1223,4 +1247,17 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   return workspaceFile
     ? ({ kind: "file", path: workspaceFile, renderIntent: "file-preview" } satisfies ResolvedAsset)
     : null;
+});
+
+export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
+  token: string,
+  relativePath: string,
+) {
+  const claims = yield* verifyAssetToken(token);
+  if (claims === null) return null;
+  const asset = yield* resolveClaims(claims, relativePath);
+  if (asset === null) return null;
+  const resolved: ResolvedAsset =
+    "lossyImages" in claims && claims.lossyImages ? { ...asset, lossyImages: true } : asset;
+  return resolved;
 });
