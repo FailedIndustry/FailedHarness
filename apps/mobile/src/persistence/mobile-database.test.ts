@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 const openDatabaseAsync = vi.hoisted(() => vi.fn());
@@ -55,5 +56,29 @@ describe("offline pull request cache", () => {
         "Some",
       );
     }),
+  );
+
+  it.effect("drops the threads used longest ago once they outgrow their storage", () =>
+    Effect.gen(function* () {
+      const sqlite = yield* Effect.promise(sqliteDatabase);
+      const database = yield* MobileDatabase.make;
+      const body = "x".repeat(25 * 1024 * 1024);
+      const save = (id: string) => database.saveCache(environmentId, "thread", id, 1, body);
+      const age = (id: string, updatedAt: number) =>
+        sqlite
+          .prepare("UPDATE client_cache SET updated_at = ? WHERE cache_key = ?")
+          .run(updatedAt, id);
+      yield* save("opened-again");
+      age("opened-again", 1);
+      yield* save("forgotten");
+      age("forgotten", 2);
+      yield* database.saveCache(environmentId, "shell", "snapshot", 1, "shell");
+      expect(
+        Option.isSome(yield* database.loadCache(environmentId, "thread", "opened-again")),
+      ).toBe(true);
+      yield* save("new");
+      const kept = sqlite.prepare("SELECT cache_key FROM client_cache ORDER BY cache_key").all();
+      expect(kept.map((row) => row.cache_key)).toEqual(["new", "opened-again", "snapshot"]);
+    }).pipe(TestClock.withLive),
   );
 });

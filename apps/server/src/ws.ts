@@ -167,6 +167,7 @@ import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/P
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
+  latestMissedUpdates,
 } from "./orchestration-v2/ThreadLiveEventCoalescer.ts";
 import {
   buildBoundedThreadStreamSnapshot,
@@ -985,7 +986,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           : input.acceptDeferredDetails
             ? Stream.mapArrayEffect(stream, (batch) =>
                 Effect.map(link.constrained, (slow) =>
-                  slow ? Arr.map(batch, deferItemDetails) : batch,
+                  Arr.map(batch, (item) => deferItemDetails(item, slow ? "all" : "settled")),
                 ),
               )
             : stream;
@@ -1084,7 +1085,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ...snapshot,
             mobile,
             compactItemBodies: input.acceptCompactItemBodies === true,
-            deferDetails: input.acceptDeferredDetails === true && (yield* link.constrained),
+            deferDetails: !input.acceptDeferredDetails
+              ? undefined
+              : (yield* link.constrained)
+                ? "all"
+                : "settled",
             compactTurnItems: input.acceptCompactTurnItems === true,
             dedupeBodies,
             compactIds: input.acceptCompactIds === true,
@@ -1191,9 +1196,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       }
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
-      const replay = coalesceLiveUpdatedEvents(
-        deletion === -1 ? replayed : replayed.slice(deletion),
-      );
+      const missed = deletion === -1 ? replayed : replayed.slice(deletion);
+      const replay = mobile ? latestMissedUpdates(missed) : coalesceLiveUpdatedEvents(missed);
       const plan = decideThreadResume({
         afterSequence: input.afterSequence,
         highWater,

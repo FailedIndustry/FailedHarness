@@ -21,6 +21,7 @@ import { describe, expect } from "vite-plus/test";
 import { ClientLink, makeClientLink } from "../clientLink.ts";
 import {
   coalesceLiveUpdatedEvents,
+  latestMissedUpdates,
   coalesceThreadLiveStream,
   makeThreadLiveEventCoalescer,
 } from "./ThreadLiveEventCoalescer.ts";
@@ -250,6 +251,25 @@ describe("ThreadLiveEventCoalescer", () => {
     ];
 
     expect(coalesceLiveUpdatedEvents(events).map((event) => event.sequence)).toEqual([1, 2, 3]);
+  });
+
+  it("sends a returning phone each record once, where it first appeared, at its newest version", () => {
+    const events = [
+      makeToolActivity(1, { toolCallId: "call-a" }),
+      makeToolActivity(2, { toolCallId: "call-b" }),
+      makeToolActivity(3, { toolCallId: "call-a", kind: "tool.completed" }),
+      makeToolActivity(4, { toolCallId: "call-b" }),
+    ];
+    const missed = latestMissedUpdates(events);
+    expect(missed.map(({ sequence, event }) => [sequence, event.payload])).toEqual([
+      [1, events[2]!.event.payload],
+      [2, events[3]!.event.payload],
+    ]);
+    // Cut off after the first, it still gets the other and ends at the same versions.
+    expect(latestMissedUpdates(events.slice(1)).map(({ event }) => event.payload)).toEqual([
+      events[3]!.event.payload,
+      events[2]!.event.payload,
+    ]);
   });
 
   it("does not coalesce stable tool calls across turns", () => {

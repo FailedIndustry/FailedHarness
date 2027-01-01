@@ -77,6 +77,50 @@ export function coalesceLiveUpdatedEvents(
   return events.filter((_, index) => !superseded.has(index));
 }
 
+// Clients keep only the newest version of these records, in the order they first appeared. Other
+// events also move state elsewhere, or carry over what a later version leaves out.
+const REPLACED_RECORD_EVENTS: ReadonlySet<ThreadLiveEvent["event"]["type"]> = new Set([
+  "message.updated",
+  "turn-item.updated",
+  "plan.updated",
+  "node.updated",
+  "subagent.updated",
+  "runtime-request.updated",
+]);
+
+/**
+ * What a client that missed `events` still needs: each record once, at its newest version. The
+ * version goes out where the record first appeared, under that sequence, so new rows keep their
+ * order and a client cut off midway resumes without skipping anything.
+ */
+export function latestMissedUpdates(
+  events: ReadonlyArray<ThreadLiveEvent>,
+): ReadonlyArray<ThreadLiveEvent> {
+  const result: Array<ThreadLiveEvent> = [];
+  const positions = new Map<string, number>();
+  for (const item of events) {
+    const { event } = item;
+    if (!REPLACED_RECORD_EVENTS.has(event.type) || !("id" in event.payload)) {
+      result.push(item);
+      continue;
+    }
+    const key = `${event.type}\u0000${event.payload.id}`;
+    const position = positions.get(key);
+    const first = position === undefined ? undefined : result[position];
+    if (position === undefined || first === undefined) {
+      positions.set(key, result.length);
+      result.push(item);
+      continue;
+    }
+    result[position] = {
+      ...item,
+      sequence: first.sequence,
+      event: { ...event, id: first.event.id },
+    };
+  }
+  return result;
+}
+
 export const makeThreadLiveEventCoalescer = Effect.fn(
   "ThreadLiveEventCoalescer.makeThreadLiveEventCoalescer",
 )(function* <E = never>(options?: {

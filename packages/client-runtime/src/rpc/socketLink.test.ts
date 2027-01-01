@@ -39,7 +39,13 @@ const open = Effect.gen(function* () {
       yield* answer;
       link.responseReceived("sample");
     });
-  return { link, written, answer, reading, roundTrip, timedOut: () => timedOut };
+  const secondLook = (ms: number) =>
+    Effect.gen(function* () {
+      while (written.length === 0) yield* TestClock.adjust("100 millis");
+      yield* TestClock.adjust(ms);
+      yield* answer;
+    });
+  return { link, written, answer, reading, roundTrip, secondLook, timedOut: () => timedOut };
 });
 
 describe("makeSocketLink", () => {
@@ -63,16 +69,27 @@ describe("makeSocketLink", () => {
       const socket = yield* open;
       yield* socket.roundTrip(400);
       assert.isTrue(socket.link.isConstrained());
+      yield* socket.secondLook(400);
+      assert.isTrue(socket.link.isConstrained());
       yield* TestClock.adjust("20 seconds");
       yield* socket.answer;
       yield* TestClock.adjust("20 seconds");
       yield* socket.answer;
-      assert.strictEqual(socket.written.length, 0);
+      assert.strictEqual(socket.written.length, 1);
 
       yield* TestClock.adjust("1 second");
       socket.link.requestSent("message");
       yield* TestClock.adjust("5 seconds");
-      assert.strictEqual(socket.written.length, 1);
+      assert.strictEqual(socket.written.length, 2);
+    }),
+  );
+
+  it.effect("measures a link that started slow once more when it is quiet", () =>
+    Effect.gen(function* () {
+      const socket = yield* open;
+      yield* socket.roundTrip(400);
+      yield* socket.secondLook(50);
+      assert.isFalse(socket.link.isConstrained());
     }),
   );
 

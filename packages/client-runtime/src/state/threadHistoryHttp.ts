@@ -9,6 +9,7 @@ import {
   executeAuthenticatedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
+import { ThreadDetailTitles } from "./threadDetailTitles.ts";
 
 const DEFAULT_THREAD_HISTORY_TIMEOUT_MS = 6_000;
 
@@ -29,6 +30,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
     query: {
       cursor: input.cursor,
       compactIds: "1",
+      ...((yield* ThreadDetailTitles) ? { deferDetails: "1" } : {}),
       ...(input.throughEntryId === undefined ? { deferWork: "1" } : {}),
       ...(input.view === undefined ? {} : { view: input.view }),
       ...(input.throughEntryId === undefined ? {} : { throughEntryId: input.throughEntryId }),

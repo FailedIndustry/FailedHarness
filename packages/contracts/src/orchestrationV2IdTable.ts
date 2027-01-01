@@ -13,29 +13,19 @@ const isObject = (value: unknown): value is JsonObject =>
 const isIdKey = (key: string) => key === "id" || key.endsWith("Id");
 const isIdListKey = (key: string) => key.endsWith("Ids");
 
-function internRecordIds(container: JsonObject, ids: Array<string | number>): JsonObject {
-  const index = new Map<string | number, number>();
-  const ref = (value: unknown) => {
-    if (typeof value !== "string" && typeof value !== "number") return value;
-    let position = index.get(value);
-    if (position === undefined) {
-      position = ids.length;
-      ids.push(value);
-      index.set(value, position);
-    }
-    return position;
-  };
-  // Copies each record: unknown members can pass through encoding by reference.
-  const internRecord = (record: JsonObject): JsonObject => {
+// Copies each record. The sender can pass unknown members through by reference, and the compact
+// wire decoder keeps what it read as the base for later messages.
+function mapRecordIds(container: JsonObject, mapId: (value: unknown) => unknown): JsonObject {
+  const mapRecord = (record: JsonObject): JsonObject => {
     const out: JsonObject = {};
     for (const key in record) {
       const value = record[key];
       out[key] = isIdKey(key)
-        ? ref(value)
+        ? mapId(value)
         : isIdListKey(key) && Array.isArray(value)
-          ? value.map(ref)
+          ? value.map(mapId)
           : key === "item" && isObject(value)
-            ? internRecord(value)
+            ? mapRecord(value)
             : value;
     }
     return out;
@@ -44,42 +34,30 @@ function internRecordIds(container: JsonObject, ids: Array<string | number>): Js
   for (const key in container) {
     const value = container[key];
     out[key] = Array.isArray(value)
-      ? value.map((record) => (isObject(record) ? internRecord(record) : record))
+      ? value.map((record) => (isObject(record) ? mapRecord(record) : record))
       : isObject(value)
-        ? internRecord(value)
+        ? mapRecord(value)
         : value;
   }
   return out;
 }
 
-// Mutates freshly parsed JSON in place; the client owns it and this avoids a copy.
-function expandRecordIds(container: JsonObject, ids: ReadonlyArray<unknown>): void {
-  const expandRecord = (record: JsonObject) => {
-    for (const key in record) {
-      const value = record[key];
-      if (typeof value === "number") {
-        if (isIdKey(key)) record[key] = ids[value];
-      } else if (Array.isArray(value)) {
-        if (isIdListKey(key)) {
-          for (let i = 0; i < value.length; i++) {
-            const entry = value[i];
-            if (typeof entry === "number") value[i] = ids[entry];
-          }
-        }
-      } else if (key === "item" && isObject(value)) {
-        expandRecord(value);
-      }
+function internRecordIds(container: JsonObject, ids: Array<string | number>): JsonObject {
+  const index = new Map<string | number, number>();
+  return mapRecordIds(container, (value) => {
+    if (typeof value !== "string" && typeof value !== "number") return value;
+    let position = index.get(value);
+    if (position === undefined) {
+      position = ids.length;
+      ids.push(value);
+      index.set(value, position);
     }
-  };
-  for (const key in container) {
-    const value = container[key];
-    if (Array.isArray(value)) {
-      for (const record of value) if (isObject(record)) expandRecord(record);
-    } else if (isObject(value)) {
-      expandRecord(value);
-    }
-  }
+    return position;
+  });
 }
+
+const expandRecordIds = (container: JsonObject, ids: ReadonlyArray<unknown>): JsonObject =>
+  mapRecordIds(container, (value) => (typeof value === "number" ? ids[value] : value));
 
 // `toCodecJson` turns `Schema.Unknown` into a recursive JSON check of the whole
 // tree. The input is parsed JSON and the inner codec validates it anyway.
@@ -102,13 +80,15 @@ export const withRecordIdTable = <S extends Schema.Top>(
     Schema.decodeTo(codec, {
       decode: SchemaGetter.transform((raw: unknown): Encoded => {
         if (!isObject(raw) || !Array.isArray(raw.ids)) return raw as Encoded;
-        // Consumed on the parsed object itself, so decoding it again is a no-op.
-        const ids: ReadonlyArray<unknown> = raw.ids;
-        delete raw.ids;
-        const key = container(raw);
-        const target = key === null ? raw : key === undefined ? undefined : raw[key];
-        if (isObject(target)) expandRecordIds(target, ids);
-        return raw as Encoded;
+        const { ids, ...rest } = raw;
+        const key = container(rest);
+        if (key === null) return expandRecordIds(rest, ids as ReadonlyArray<unknown>) as Encoded;
+        const target = key === undefined ? undefined : rest[key];
+        if (key === undefined || !isObject(target)) return rest as Encoded;
+        return {
+          ...rest,
+          [key]: expandRecordIds(target, ids as ReadonlyArray<unknown>),
+        } as Encoded;
       }),
       encode: SchemaGetter.transform((encoded: Encoded): unknown => {
         if (!isObject(encoded) || encoded.idTable !== true) return encoded;

@@ -212,7 +212,7 @@ describe("decideThreadResume", () => {
 
   it("pages phone opens by bytes and keeps an oversized newest row reachable", () => {
     const projection = timelineProjection(8);
-    const open = (size: number, mobile: boolean, deferDetails = false) => {
+    const open = (size: number, mobile: boolean, deferDetails?: "settled") => {
       const turnItems = projection.turnItems.map((item) => ({ ...item, input: "x".repeat(size) }));
       return buildBoundedThreadStreamSnapshot({
         snapshotSequence: 44,
@@ -236,7 +236,7 @@ describe("decideThreadResume", () => {
     const huge = open(80_000, true);
     expect(huge.projection.visibleTurnItems.map((row) => row.item.ordinal)).toEqual([8]);
     expect(huge.historyCursor).not.toBeNull();
-    const preview = open(80_000, true, true);
+    const preview = open(80_000, true, "settled");
     expect(preview.projection.visibleTurnItems).toHaveLength(8);
     expect(preview.projection.visibleTurnItems[0]!.item.detailOmitted).toBe(true);
   });

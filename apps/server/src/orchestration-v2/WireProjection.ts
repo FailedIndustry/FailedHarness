@@ -168,8 +168,11 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
 
 type BodyOptions = {
   readonly compactItemBodies?: boolean;
-  readonly deferDetails?: boolean;
+  readonly deferDetails?: DetailPreviews | undefined;
 };
+
+/** `settled` leaves reasoning whole while it streams, for a reader following it live. */
+export type DetailPreviews = "settled" | "all";
 
 export function projectTurnItemForWire(
   item: OrchestrationV2TurnItem,
@@ -177,7 +180,7 @@ export function projectTurnItemForWire(
 ): OrchestrationV2TurnItem {
   const projected = projectItem(item);
   if (options?.compactItemBodies) return compactItem(projected);
-  return options?.deferDetails ? previewItem(projected) : projected;
+  return options?.deferDetails ? previewItem(projected, options.deferDetails) : projected;
 }
 
 function projectItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
@@ -429,17 +432,22 @@ export function threadStreamEventItem(stored: OrchestrationV2StoredEvent): Threa
 }
 
 const DETAIL_PREVIEW_CHARS = 240;
+// A row's title is often the command after a long `cd … &&`, which a shorter cut would lose.
+const COMMAND_PREVIEW_CHARS = 480;
 
-function previewText(text: string): string {
-  if (text.length <= DETAIL_PREVIEW_CHARS * 2) return text;
-  const last = text.charCodeAt(DETAIL_PREVIEW_CHARS - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? DETAIL_PREVIEW_CHARS - 1 : DETAIL_PREVIEW_CHARS;
-  return `${text.slice(0, end)}…`;
+function previewText(
+  text: string,
+  maxChars = DETAIL_PREVIEW_CHARS * 2,
+  chars = DETAIL_PREVIEW_CHARS,
+) {
+  if (text.length <= maxChars) return text;
+  const last = text.charCodeAt(chars - 1);
+  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? chars - 1 : chars)}…`;
 }
 
 /** Clients unwrap `sh -lc "…"` for display, which needs its closing quote. */
 function previewCommand(command: string): string {
-  const preview = previewText(command);
+  const preview = previewText(command, COMMAND_PREVIEW_CHARS, COMMAND_PREVIEW_CHARS);
   const quote = /["']\s*$/u.exec(command)?.[0].trim();
   return preview === command || quote === undefined ? preview : `${preview}${quote}`;
 }
@@ -458,9 +466,13 @@ function previewValue(value: unknown): unknown {
     : Object.fromEntries(previews);
 }
 
-function previewItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+function previewItem(
+  item: OrchestrationV2TurnItem,
+  previews: DetailPreviews,
+): OrchestrationV2TurnItem {
   switch (item.type) {
     case "reasoning": {
+      if (item.streaming && previews === "settled") return item;
       const text = previewText(item.text);
       return text === item.text ? item : { ...item, text, detailOmitted: true };
     }
@@ -507,6 +519,15 @@ function compactItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   return text === item.text ? item : { ...item, text, textOmitted: true };
 }
 
+export function previewHistoryPage(
+  page: OrchestrationV2ThreadHistoryPage,
+): OrchestrationV2ThreadHistoryPage {
+  return {
+    ...page,
+    items: page.items.map((row) => ({ ...row, item: previewItem(row.item, "all") })),
+  };
+}
+
 export function compactHistoryPage(
   page: OrchestrationV2ThreadHistoryPage,
 ): OrchestrationV2ThreadHistoryPage {
@@ -534,9 +555,10 @@ export function compactStreamItem(
 /** Cuts long tool inputs and reasoning to what a collapsed row shows. */
 export function deferItemDetails(
   item: OrchestrationV2ThreadStreamItem,
+  previews: DetailPreviews,
 ): OrchestrationV2ThreadStreamItem {
   if (item.kind !== "event" || item.event.type !== "turn-item.updated") return item;
-  const payload = previewItem(item.event.payload);
+  const payload = previewItem(item.event.payload, previews);
   return payload === item.event.payload ? item : { ...item, event: { ...item.event, payload } };
 }
 

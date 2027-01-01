@@ -4436,7 +4436,7 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** Offset-based text deltas for clients using the App Store protocol. */
   acceptTextDeltas: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
-  /** The client fetches what `detailOmitted` marks; the server uses it only on a slow link. */
+  /** The client fetches what `detailOmitted` marks; tool rows and settled reasoning arrive as titles. */
   acceptDeferredDetails: Schema.optionalKey(Schema.Boolean),
   /** Settled reasoning and subagent previews can be expanded with getTurnItem. */
   acceptCompactItemBodies: Schema.optionalKey(Schema.Boolean),

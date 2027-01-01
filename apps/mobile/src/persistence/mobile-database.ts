@@ -9,6 +9,9 @@ import type { SQLiteDatabase } from "expo-sqlite";
 
 const DATABASE_NAME = "t3code-client.db";
 const DATABASE_SCHEMA_VERSION = 1;
+// Roughly a thousand threads. The ones untouched longest go first and load again when opened.
+const THREAD_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const TOUCH_AFTER_MS = 60 * 60_000;
 
 export const ClientCacheKind = Schema.Literals([
   "shell",
@@ -175,8 +178,8 @@ const makeAvailable = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const row = yield* Effect.tryPromise({
         try: () =>
-          database.getFirstAsync<{ readonly payload: string }>(
-            `SELECT payload
+          database.getFirstAsync<{ readonly payload: string; readonly updatedAt: number }>(
+            `SELECT payload, updated_at AS updatedAt
                      FROM client_cache
                      WHERE environment_id = ? AND kind = ? AND cache_key = ?
                        AND (kind != 'pull-request' OR updated_at >= ?)`,
@@ -187,6 +190,21 @@ const makeAvailable = Effect.gen(function* () {
           ),
         catch: databaseError("load-cache"),
       });
+      // Opening a thread counts as using it, even when nothing changed and nothing is saved.
+      if (kind === "thread" && row && row.updatedAt < now - TOUCH_AFTER_MS) {
+        yield* Effect.tryPromise({
+          try: () =>
+            database.runAsync(
+              `UPDATE client_cache SET updated_at = ?
+               WHERE environment_id = ? AND kind = ? AND cache_key = ?`,
+              now,
+              environmentId,
+              kind,
+              cacheKey,
+            ),
+          catch: databaseError("save-cache"),
+        }).pipe(Effect.ignore);
+      }
       return Option.fromNullishOr(row?.payload);
     }),
     listCache: Effect.fn("MobileDatabase.listCache")((kind) =>
@@ -225,6 +243,21 @@ const makeAvailable = Effect.gen(function* () {
                 payload,
                 Date.now(),
               );
+              if (kind === "thread") {
+                await transaction.runAsync(
+                  `DELETE FROM client_cache WHERE kind = 'thread'
+                   AND (environment_id, cache_key) IN (
+                     SELECT environment_id, cache_key FROM (
+                       SELECT environment_id, cache_key,
+                         SUM(OCTET_LENGTH(payload)) OVER (
+                           ORDER BY updated_at DESC, environment_id, cache_key
+                         ) AS total_bytes
+                       FROM client_cache WHERE kind = 'thread'
+                     ) WHERE total_bytes > ?
+                   )`,
+                  THREAD_CACHE_MAX_BYTES,
+                );
+              }
               if (kind === "pull-request") {
                 await transaction.runAsync(
                   `DELETE FROM client_cache WHERE environment_id = ? AND kind = 'pull-request'
