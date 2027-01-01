@@ -38,9 +38,10 @@ describe("record ID table", () => {
       ],
       ids: ["row:a", "row:b", 3, 0],
     });
+    const received = structuredClone(wire);
     expect(decode(wire)).toEqual(value);
-    // The table is consumed, so a second decode of the same object cannot remap numbers.
-    expect(decode(wire)).toEqual(value);
+    // The compact wire decoder reads the next message as changes to this one.
+    expect(wire).toEqual(received);
   });
 
   it("rejects an index outside the table, even in an optional slot", () => {
