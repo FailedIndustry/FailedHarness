@@ -56,7 +56,7 @@ import {
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   threadSnapshotWindow,
-  MOBILE_THREAD_SNAPSHOT_POLICY,
+  MOBILE_THREAD_HISTORY_PAGE_BYTES,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -4519,12 +4519,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           undefined,
           false,
           "deferred",
-          MOBILE_THREAD_SNAPSHOT_POLICY.maxEncodedBytes,
+          MOBILE_THREAD_HISTORY_PAGE_BYTES,
         );
         assert.isAbove(page.items.length, 0);
         assert.isAtMost(
           Buffer.byteLength(JSON.stringify(page.items)),
-          MOBILE_THREAD_SNAPSHOT_POLICY.maxEncodedBytes + page.items.length + 1,
+          MOBILE_THREAD_HISTORY_PAGE_BYTES + page.items.length + 1,
         );
         ordinals.unshift(...page.items.map((row) => row.item.ordinal));
         assert.isAtMost(ordinals.length, 1_000);

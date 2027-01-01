@@ -25,7 +25,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import {
   threadSnapshotWindow,
-  MOBILE_THREAD_SNAPSHOT_POLICY,
+  MOBILE_THREAD_HISTORY_PAGE_BYTES,
   decodeThreadHistoryCursor,
   InvalidThreadHistoryCursorError,
 } from "./threadHistoryPaging.ts";
@@ -266,7 +266,7 @@ export const layer = HttpApiBuilder.group(
                   : undefined,
               // A jump or an explicit work expansion needs to reach the requested entry.
               session.deviceType === "mobile" && args.query.throughEntryId === undefined
-                ? MOBILE_THREAD_SNAPSHOT_POLICY.maxEncodedBytes
+                ? MOBILE_THREAD_HISTORY_PAGE_BYTES
                 : undefined,
             )
             .pipe(

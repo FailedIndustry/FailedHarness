@@ -22,12 +22,16 @@ export const THREAD_HISTORY_PAGE_POLICY = {
 
 // A phone needs the latest screen first. Apply the row budget before loading related runs,
 // nodes and subagents, which would otherwise follow even rows cut by the byte budget.
+// The app loads more only once the user scrolls, so the bytes must reach past a run of tool calls
+// to the messages: at half this budget many threads opened without one.
 export const MOBILE_THREAD_SNAPSHOT_POLICY = {
   ...THREAD_HISTORY_PAGE_POLICY,
   maxItems: 24,
   maxTurnItems: 24,
-  maxEncodedBytes: 64 * 1024,
+  maxEncodedBytes: 128 * 1024,
 } as const;
+
+export const MOBILE_THREAD_HISTORY_PAGE_BYTES = 64 * 1024;
 
 export function threadSnapshotWindow(mobile: boolean, deferWork: boolean) {
   const policy = mobile ? MOBILE_THREAD_SNAPSHOT_POLICY : THREAD_HISTORY_PAGE_POLICY;
