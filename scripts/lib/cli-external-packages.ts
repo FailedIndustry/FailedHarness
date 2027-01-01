@@ -13,6 +13,7 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@transcribe-cpp/",
   "koffi",
   "@koromix/",
+  "@napi-rs/image",
   "@napi-rs/keyring",
   "@clerk/electron-passkeys",
   "node-gyp-build",

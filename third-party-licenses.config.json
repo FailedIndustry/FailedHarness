@@ -673,6 +673,13 @@
       }
     },
     {
+      "repositoryUrl": "https://github.com/Brooooooklyn/Image",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2020-present LongYinan(github@lyn.one)"]
+      }
+    },
+    {
       "repositoryUrl": "https://github.com/dmtrKovalenko/fff",
       "generatedNotice": {
         "licenseId": "MIT",
