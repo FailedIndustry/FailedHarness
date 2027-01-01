@@ -443,7 +443,7 @@ describe("deferred details", () => {
         payload,
       },
     });
-    const result = deferItemDetails(item);
+    const result = deferItemDetails(item, "settled");
     if (result.kind !== "event" || result.event.type !== "turn-item.updated") throw new Error();
     return { item, result, payload: result.event.payload };
   };
@@ -461,7 +461,7 @@ describe("deferred details", () => {
     {
       name: "a wrapped command, which still unwraps",
       item: { ...common, type: "command_execution", input: `bash -lc "${long}"` },
-      preview: { input: `bash -lc "${long.slice(0, 230)}…"` },
+      preview: { input: `bash -lc "${long.slice(0, 470)}…"` },
     },
     {
       name: "the long parts of a tool's input",
@@ -474,6 +474,13 @@ describe("deferred details", () => {
     expect(deferred(item).payload).toEqual({ ...item, ...preview, detailOmitted: true });
     // The full item is what an opened row fetches.
     expect(projectTurnItemForDetail(item)).toEqual(item);
+  });
+
+  it("keeps reasoning whole while it streams, unless the link is slow", () => {
+    const item = { ...common, type: "reasoning" as const, streaming: true, text: long };
+    const { item: event, payload } = deferred(item);
+    expect(payload).toEqual(item);
+    expect(deferItemDetails(event, "all")).not.toBe(event);
   });
 
   it("uses the shipped app's omission markers only for settled, fetchable details", () => {

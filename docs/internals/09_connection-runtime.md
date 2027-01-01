@@ -53,6 +53,8 @@ repeated byte is paid for. The `compressed` field of the
 - **The link is judged from work already on it.** Each end times the acknowledgements and answers
   it gets anyway and calls the link constrained from a 250 ms round trip. Nothing probes bandwidth,
   asks the user, or reads the OS network type, which says nothing about the path to the environment.
+  The one exception is a single ping at the first quiet moment of a connection whose loading made it
+  look slow: an idle link would otherwise keep that verdict.
 - **The server decides what to send as late as it can.** On a constrained link
   [`ClientLink`](../../apps/server/src/clientLink.ts) holds thread updates until the client has
   acknowledged the previous ones, and sidebar updates until something else leaves. Their sources

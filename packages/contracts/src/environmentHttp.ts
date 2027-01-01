@@ -765,6 +765,7 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
 });
 
 export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct({
+  deferDetails: Schema.optionalKey(Schema.String),
   compactItemBodies: Schema.optionalKey(Schema.String),
   deferWork: Schema.optionalKey(Schema.String),
   compactTurnItems: Schema.optionalKey(Schema.String),
@@ -773,6 +774,7 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
 });
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
+  deferDetails: Schema.optionalKey(Schema.String),
   compactItemBodies: Schema.optionalKey(Schema.String),
   cursor: TrimmedNonEmptyString,
   throughEntryId: Schema.optional(TrimmedNonEmptyString),

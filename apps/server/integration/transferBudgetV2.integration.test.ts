@@ -98,6 +98,7 @@ import {
 // so an opt-in added to a contract fails typecheck here until this test sends it. An omitted field
 // differs per request (a cursor, or what the client holds), so each scenario sends its own.
 const CLIENT_BOUNDED_OPT_INS = {
+  deferDetails: "1",
   compactItemBodies: "1",
   compactTurnItems: "1",
   dedupeBodies: "1",
@@ -105,6 +106,7 @@ const CLIENT_BOUNDED_OPT_INS = {
   deferWork: "1",
 } satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
 const CLIENT_HISTORY_OPT_INS = {
+  deferDetails: "1",
   compactItemBodies: "1",
   compactIds: "1",
   deferWork: "1",

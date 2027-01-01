@@ -731,10 +731,10 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
 
 it.effect.each([
   { slow: true, acceptDeferredDetails: true, previews: true },
-  { slow: false, acceptDeferredDetails: true, previews: false },
+  { slow: false, acceptDeferredDetails: true, previews: true },
   { slow: true, acceptDeferredDetails: false, previews: false },
 ])(
-  "cuts reasoning to previews only for a client that asked, on a slow link (%j)",
+  "cuts reasoning to previews on any link, only for a client that asked (%j)",
   ({ slow, acceptDeferredDetails, previews }) =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("thread:previews");

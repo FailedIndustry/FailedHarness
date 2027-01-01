@@ -11,6 +11,7 @@ import {
 import {
   capProjectionCheckpointFilesForWire,
   projectThreadProjectionForWire,
+  type DetailPreviews,
 } from "./WireProjection.ts";
 
 export const THREAD_RESUME_MAX_REPLAY_EVENTS = 128;
@@ -66,7 +67,7 @@ export function buildBoundedThreadStreamSnapshot(input: {
   readonly compactIds?: boolean;
   readonly mobile?: boolean;
   readonly compactItemBodies?: boolean;
-  readonly deferDetails?: boolean;
+  readonly deferDetails?: DetailPreviews | undefined;
 }) {
   const bounded = buildBoundedThreadProjection({
     snapshotSequence: input.snapshotSequence,

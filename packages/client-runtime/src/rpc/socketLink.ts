@@ -11,6 +11,7 @@ const PING_FRAME = '{"_tag":"Ping"}';
 const DEFAULT_PING_AFTER = Duration.seconds(5);
 // The server writes at least every 20 seconds, so a constrained link that works never needs a ping.
 const CONSTRAINED_PING_AFTER = Duration.seconds(25);
+const SECOND_LOOK_AFTER_MS = 2_000;
 
 /**
  * Watches one socket for silence and measures its link from the traffic it carries. A frame from
@@ -27,6 +28,9 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
   const unanswered = new Map<string, number>();
   let lastFrameAt = now();
   let lastRequestAt = Number.NEGATIVE_INFINITY;
+  // The first exchanges share the link and the processor with everything a new connection loads, so
+  // a good link can measure as slow and then, when idle, never be measured again.
+  let secondLook: "due" | "done" | { readonly pingedAt: number } = "due";
 
   const watch = Effect.fnUntraced(function* (writer: Socket.Writer) {
     while (true) {
@@ -37,6 +41,11 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
           ? Duration.toMillis(CONSTRAINED_PING_AFTER)
           : pingAfter;
       const quietFor = now() - lastFrameAt;
+      if (secondLook === "due" && roundTrips.isConstrained() && quietFor >= SECOND_LOOK_AFTER_MS) {
+        secondLook = { pingedAt: now() };
+        yield* writer.write(PING_FRAME);
+        continue;
+      }
       if (quietFor < allowed) {
         yield* Effect.sleep(Math.min(allowed - quietFor, pingAfter));
         continue;
@@ -75,6 +84,10 @@ export const makeSocketLink = Effect.fnUntraced(function* (options: {
             pull: Effect.tap(Effect.raceFirst(reader.pull, Deferred.await(silent)), () =>
               Effect.sync(() => {
                 lastFrameAt = now();
+                if (typeof secondLook === "object") {
+                  roundTrips.record(lastFrameAt - secondLook.pingedAt);
+                  secondLook = "done";
+                }
               }),
             ),
           };
