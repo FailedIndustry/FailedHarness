@@ -439,7 +439,8 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     );
     assert.deepEqual(
       items.flatMap((item) => (item.sequence === undefined ? [] : [item.sequence])),
-      [after!.sequence, liveSequence],
+      // The sidebar sends what a project is now, as of its last event, known or not.
+      [scope === "thread" ? after!.sequence : highWater!.sequence, liveSequence],
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 
@@ -450,6 +451,69 @@ it.effect("thread resume skips unknown types, synchronizes, and receives the liv
 // Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
 it.live("shell resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("shell"),
+);
+
+// Busy agents write this many events in minutes, so a phone is behind by more on most returns.
+it.live.each([
+  { changedThreads: 2, kinds: ["thread.updated", "project.removed", "thread.removed"] },
+  { changedThreads: 201, kinds: ["snapshot-required"] },
+])(
+  "shell resume after thousands of events sends $changedThreads changed threads as $kinds",
+  ({ changedThreads, kinds }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-10-13T00:00:00.000Z";
+      const thread = (index: number) => ThreadId.make(`thread:changed-${index}`);
+      const insert = (kind: string, streamId: string, type: string, count: number) => sql<{
+        sequence: number;
+      }>`
+        WITH RECURSIVE version(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM version WHERE n + 1 < ${count})
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        )
+        SELECT ${streamId} || n, ${kind}, ${streamId}, n, ${type}, ${now}, 'server', '{}', '{}', 2
+        FROM version
+        RETURNING sequence
+      `;
+      const [unchanged] = yield* insert("thread", "thread:unchanged", "node.updated", 1);
+      const working = yield* insert("thread", thread(0), "node.updated", 3_000);
+      yield* insert("project", "project:deleted", "project.deleted", 1);
+      for (let index = 1; index < changedThreads; index++) {
+        yield* insert("thread", thread(index), "thread.deleted", 1);
+      }
+      const stream = yield* subscribeOrchestrationV2Shell({
+        afterSequence: unchanged!.sequence,
+        httpSnapshotFallback: true,
+        requestCompletionMarker: true,
+      }).pipe(
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          getShellSnapshot: () =>
+            Effect.succeed({ threads: [{ id: thread(0), archivedAt: null }], archivedThreads: [] }),
+          listActiveSubagentThreadIds: () => Effect.succeed([]),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Effect.provideService(ProjectStore.ProjectStoreV2, {
+          listShells: () => Effect.succeed([]),
+        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        Effect.provideService(ProjectService.ProjectService, {
+          getShell: () => Effect.succeedNone,
+        } as unknown as ProjectService.ProjectService["Service"]),
+        Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+          subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
+        } as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+      );
+      const items = yield* stream.pipe(
+        Stream.takeWhile((item) => item.kind !== "synchronized"),
+        Stream.runCollect,
+      );
+      assert.deepEqual(
+        items.map((item) => item.kind),
+        kinds,
+      );
+      if (items[0]?.kind === "thread.updated") {
+        assert.equal(items[0].sequence, Math.max(...working.map((row) => row.sequence)));
+      }
+    }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
 it.effect("coalesces streaming replay before synchronization and the live tail", () =>
@@ -2575,8 +2639,8 @@ it.effect.each(["thread", "shell"] as const)(
       let gated = false;
       const gateReplayRead: Statement.Transformer = (statement) => {
         const [query] = statement.compile();
-        // The paged replay read (readApplicationRows), not the stats or high-water queries.
-        if (!gated && /^\s*SELECT\s+sequence,\s+event_id,/.test(query)) {
+        // The read of what was missed, not the stats or high-water queries.
+        if (!gated && /^\s*(SELECT\s+sequence,\s+event_id,|WITH RECURSIVE)/.test(query)) {
           gated = true;
           return Deferred.succeed(readStarted, undefined).pipe(
             Effect.andThen(Deferred.await(releaseRead)),
