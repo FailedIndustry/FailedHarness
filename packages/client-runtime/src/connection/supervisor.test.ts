@@ -261,6 +261,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
         ready: options?.ready?.(attempt) ?? Effect.void,
         probe: options?.probe?.(attempt) ?? Effect.void,
         inboundFrames: options?.inboundFrames ?? Effect.succeed(0),
+        opened: Effect.void,
         closed: Deferred.await(closed),
       } satisfies RpcSession.RpcSession),
       () =>

@@ -73,7 +73,13 @@ export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscovere
 
 export function layerWithOptions(options: RpcSession.RpcSessionOptions) {
   const layerDriver = ConnectionDriver.layer.pipe(
-    Layer.provide(Layer.mergeAll(ConnectionResolver.layer, RpcSession.layer(options))),
+    Layer.provide(
+      Layer.mergeAll(
+        ConnectionResolver.layer,
+        RpcSession.layer(options),
+        Layer.succeed(ConnectionDriver.OpensHeldRoutes, options.socketHeaders === true),
+      ),
+    ),
   );
   const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));

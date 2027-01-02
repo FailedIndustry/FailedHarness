@@ -1,6 +1,7 @@
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
@@ -65,6 +66,16 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 // wait the full probe timeout for a LAN the device has already left. A route
 // that misses it connects over relay, then upgrades with a second reconnect.
 const ROUTE_CHECK_HEAD_START_MS = 500;
+
+// How long a socket that opens with no check before it has alone. Opening takes about three round
+// trips, so a link with a second of delay still makes it.
+const HELD_ROUTE_PATIENCE_MS = 3_000;
+
+/** Whether sockets can set headers, which opening a route without any request before it takes. */
+export const OpensHeldRoutes = Context.Reference<boolean>(
+  "@t3tools/client-runtime/connection/driver/OpensHeldRoutes",
+  { defaultValue: () => false },
+);
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -169,6 +180,51 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   );
 });
 
+/**
+ * Opens the preferred route at once and starts checking routes only if it fails or is slow to
+ * open. The slow one stays in the race: it may be the link, and then nothing else is faster.
+ */
+export const openHeldFirst = Effect.fnUntraced(function* <R>(
+  openHeld: (
+    onOpened: Effect.Effect<unknown>,
+  ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
+  checked: Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, R | Scope.Scope>,
+): Effect.fn.Return<EnvironmentConnectionLease, ConnectionAttemptError, R | Scope.Scope> {
+  const attemptScope = yield* Scope.Scope;
+  const heldScope = yield* Scope.fork(attemptScope);
+  const checkedScope = yield* Scope.fork(attemptScope);
+  const opened = yield* Deferred.make<void>();
+  const held = yield* openHeld(Deferred.succeed(opened, undefined)).pipe(
+    Effect.map((connection): EnvironmentConnectionLease => ({
+      ...connection,
+      refusedRouteIds: [],
+    })),
+    Scope.provide(heldScope),
+    Effect.forkIn(heldScope),
+  );
+  const heldWins = (orElse: Effect.Effect<never, ConnectionAttemptError>) =>
+    Fiber.await(held).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isSuccess(exit) ? Effect.as(Scope.close(checkedScope, Exit.void), exit.value) : orElse,
+      ),
+    );
+  const heldFailed = Fiber.await(held).pipe(
+    Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.never : Effect.void)),
+  );
+  const slow = Effect.sleep(HELD_ROUTE_PATIENCE_MS).pipe(
+    Effect.flatMap(() => (Deferred.isDoneUnsafe(opened) ? Effect.never : Effect.void)),
+  );
+  return yield* Effect.raceFirst(
+    heldWins(Effect.never),
+    Effect.raceFirst(heldFailed, slow).pipe(
+      Effect.andThen(checked.pipe(Scope.provide(checkedScope))),
+      Effect.tap(() => Scope.close(heldScope, Exit.void)),
+      // The checked routes can fail while the slow one is still opening.
+      Effect.catch((error) => heldWins(Effect.fail(error))),
+    ),
+  );
+});
+
 export const preflightRoute = (
   check: Effect.Effect<RouteCheck>,
   prepare: Effect.Effect<unknown, ConnectionAttemptError>,
@@ -194,6 +250,7 @@ export const make = Effect.gen(function* () {
   const sessions = yield* RpcSession.RpcSessionFactory;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
   const httpClient = yield* HttpClient.HttpClient;
+  const opensHeldRoutes = yield* OpensHeldRoutes;
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
@@ -250,36 +307,52 @@ export const make = Effect.gen(function* () {
       "connection.route.count": connectionRoutes(entry).length,
     });
     yield* reportProgress({ stage: "preparing" });
-    return yield* connectOverRoutes(
+    const open = Effect.fnUntraced(function* (
+      prepared: PreparedConnection,
+      onOpened: Effect.Effect<unknown> = Effect.void,
+    ) {
+      yield* reportProgress({ stage: "opening", prepared });
+      const session = yield* sessions.connect(prepared);
+      yield* reportProgress({ stage: "synchronizing", prepared });
+      yield* session.opened.pipe(Effect.andThen(onOpened));
+      yield* session.ready;
+      // The server closes a socket when its session expires, unless the same key renewed it.
+      if (prepared.httpAuthorization?._tag === "Dpop") {
+        yield* remote
+          .renewDpopBeforeExpiry({
+            expectedEnvironmentId: prepared.environmentId,
+            expiresAtEpochMs: prepared.httpAuthorization.expiresAtEpochMs,
+            ...(prepared.httpAuthorization.directConnection
+              ? { directConnection: prepared.httpAuthorization.directConnection }
+              : {}),
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not renew the connection's credential.", { error }),
+            ),
+            Effect.forkScoped,
+          );
+      }
+      return { prepared, session } satisfies RouteConnection;
+    });
+    const checked = connectOverRoutes(
       entry,
       (route) => checkRoute(entry, route),
       Effect.fnUntraced(function* (route) {
         yield* reportProgress({ stage: "preparing" });
-        const prepared = yield* resolver.prepare(routeEntry(entry, route));
-        yield* reportProgress({ stage: "opening", prepared });
-        const session = yield* sessions.connect(prepared);
-        yield* reportProgress({ stage: "synchronizing", prepared });
-        yield* session.ready;
-        // The server closes a socket when its session expires, unless the same key renewed it.
-        if (prepared.httpAuthorization?._tag === "Dpop") {
-          yield* remote
-            .renewDpopBeforeExpiry({
-              expectedEnvironmentId: prepared.environmentId,
-              expiresAtEpochMs: prepared.httpAuthorization.expiresAtEpochMs,
-              ...(prepared.httpAuthorization.directConnection
-                ? { directConnection: prepared.httpAuthorization.directConnection }
-                : {}),
-            })
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("Could not renew the connection's credential.", { error }),
-              ),
-              Effect.forkScoped,
-            );
-        }
-        return { prepared, session } satisfies RouteConnection;
+        return yield* open(yield* resolver.prepare(routeEntry(entry, route)));
       }),
     );
+    const first = opensHeldRoutes ? usableRoutes(entry)[0] : undefined;
+    // Whatever keeps it from signing in at once, the checked routes meet too and explain.
+    const held =
+      first === undefined
+        ? Option.none()
+        : yield* resolver
+            .prepareHeld(routeEntry(entry, first))
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isNone(held)) return yield* checked;
+    return yield* openHeldFirst((onOpened) => open(held.value, onOpened), checked);
   });
 
   const prepare = (entry: ConnectionCatalogEntry) =>

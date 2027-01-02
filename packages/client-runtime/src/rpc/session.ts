@@ -66,6 +66,8 @@ export interface RpcSession {
   readonly subscribeServerConfig: (
     input?: ServerConfigSubscriptionInput,
   ) => ServerConfigSubscription;
+  /** The server accepted the socket; `ready` waits for its first answer too. */
+  readonly opened: Effect.Effect<void, ConnectionAttemptError>;
   readonly ready: Effect.Effect<void, ConnectionAttemptError>;
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   /** Frames received so far: proof the socket is alive that needs no reply. */
@@ -83,6 +85,8 @@ export interface RpcSessionOptions {
   readonly omitKeybindings?: boolean;
   readonly discoveryDeltas?: boolean;
   readonly pingInterval?: Duration.Input;
+  /** The platform's sockets can set headers, so a socket can open with no request before it. */
+  readonly socketHeaders?: boolean;
   /** Asks servers for the compact format; pass `compactWireSerialization`. */
   readonly compactWire?: RpcSerialization.RpcSerialization["Service"];
   /** On a slow link, tool inputs and reasoning arrive as previews; `getTurnItem` has the rest. */
@@ -283,6 +287,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       Layer.provide(
         Socket.layerWebSocket(socketUrl.toString(), {
           openTimeout: SOCKET_OPEN_TIMEOUT,
+          ...(connection.socketHeaders ? { headers: connection.socketHeaders } : {}),
         }),
       ),
       Layer.provide(Layer.succeed(Socket.WebSocketConstructor, countingWebSocketConstructor)),
@@ -597,6 +602,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       client: protocolClient,
       initialConfig,
       subscribeServerConfig,
+      opened: Deferred.await(connected).pipe(Effect.raceFirst(Deferred.await(disconnected))),
       ready: initialConfig.pipe(Effect.asVoid),
       probe,
       inboundFrames: Effect.sync(() => inboundFrames),

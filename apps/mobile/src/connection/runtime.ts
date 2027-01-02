@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
+import { Platform } from "react-native";
 
 import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
@@ -53,6 +54,8 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       // Halves idle pings. A silent socket is pinged after this long and closed 15 s after an
       // unanswered ping: 25 s after the last frame (20 s at the 5 s default).
       pingInterval: "10 seconds",
+      // The iOS socket module takes no headers.
+      socketHeaders: Platform.OS === "android",
     }),
   ),
   Layer.provideMerge(

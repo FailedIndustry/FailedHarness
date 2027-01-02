@@ -34,7 +34,7 @@ vi.mock("expo-crypto", () => ({
 
 const secureStore = new Map<string, string>();
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: (key: string) => Promise.resolve(secureStore.get(key) ?? null),
+  getItem: (key: string) => secureStore.get(key) ?? null,
   setItemAsync: (key: string, value: string) => {
     secureStore.set(key, value);
     return Promise.resolve();

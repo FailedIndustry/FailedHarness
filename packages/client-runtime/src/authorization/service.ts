@@ -12,6 +12,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import {
   exchangeRemoteDpopAccessToken,
+  resolveDirectDpopWebSocketConnection,
   type RemoteEnvironmentAuthError,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
@@ -58,6 +59,7 @@ export interface AuthorizedRemoteEnvironment {
   readonly label: string;
   readonly httpBaseUrl: string;
   readonly socketUrl: string;
+  readonly socketHeaders?: Readonly<Record<string, string>>;
   readonly httpAuthorization: PreparedHttpAuthorization;
   readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
@@ -95,6 +97,18 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly httpBaseUrl: string;
       readonly wsBaseUrl: string;
     }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
+    /**
+     * The same address with the token this device already holds and no request first, or none when
+     * the token needs a renewal. The caller must know that the address keeps its host: nothing
+     * has shown yet who answers there.
+     */
+    readonly authorizeHeldDpop: (input: {
+      readonly expectedEnvironmentId: EnvironmentId;
+      readonly label: string;
+      readonly connectionId: string;
+      readonly httpBaseUrl: string;
+      readonly wsBaseUrl: string;
+    }) => Effect.Effect<Option.Option<AuthorizedRemoteEnvironment>, ConnectionAttemptError>;
     readonly authorizeDirectDpopHttp: (
       connection: DirectDpopConnection,
       rejectedAccessToken?: string,
@@ -666,6 +680,46 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const authorizeHeldDpop = Effect.fn("clientRuntime.connection.remote.authorizeHeldDpop")(
+    function* (
+      input: Parameters<RemoteEnvironmentAuthorization["Service"]["authorizeHeldDpop"]>[0],
+    ) {
+      const stored = yield* credentials.get(input.connectionId);
+      if (
+        Option.isNone(stored) ||
+        stored.value._tag !== "DpopConnectionCredential" ||
+        stored.value.expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS <=
+          (yield* Clock.currentTimeMillis)
+      ) {
+        return Option.none();
+      }
+      const credential = stored.value;
+      const socket = yield* resolveDirectDpopWebSocketConnection({
+        wsBaseUrl: input.wsBaseUrl,
+        accessToken: credential.accessToken,
+        createProof: (proof) =>
+          signer
+            .createProof(proof)
+            .pipe(
+              Effect.mapError(
+                proofError(msg("Could not create the websocket authorization proof.")),
+              ),
+            ),
+        clientMetadata: presentation.metadata,
+      });
+      return Option.some({
+        ...socket,
+        environmentId: input.expectedEnvironmentId,
+        label: input.label,
+        httpBaseUrl: input.httpBaseUrl,
+        httpAuthorization: directHttpAuthorization(
+          { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl },
+          credential,
+        ),
+      });
+    },
+  );
+
   const httpAuthorization = (
     token: TokenStore.RemoteDpopAccessToken,
     httpBaseUrl = token.endpoint.httpBaseUrl,
@@ -767,6 +821,7 @@ export const make = Effect.gen(function* () {
       return authorizeDpop(input);
     }),
     authorizeDirectDpop,
+    authorizeHeldDpop,
     authorizeDirectDpopHttp: Effect.fn("environment.authorization.directHttp")(
       function* (connection, rejectedAccessToken) {
         const credential = yield* directDpopToken(connection, rejectedAccessToken);

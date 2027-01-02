@@ -62,7 +62,7 @@ import {
 import { AMBIENT_MODEL, type AgentPlan, LIVE_MODEL, noise } from "./workload-agent.ts";
 
 /** One-way delay, so a round trip costs twice this. Rates are per direction. */
-interface LinkProfile {
+export interface LinkProfile {
   readonly delayMs: number;
   readonly kbit: number;
   readonly lossPercent: number;
@@ -78,7 +78,7 @@ type Compression = "on" | "off";
 type Format = "json" | "compact";
 type Surface = "web" | "mobile";
 
-const IN_NAMESPACE = "T3_LINK_METRICS_NAMESPACE";
+export const IN_NAMESPACE = "T3_LINK_METRICS_NAMESPACE";
 /** A directory for the server's logs, whose timeline records this simulated link like a real one. */
 const KEEP_LOGS = "T3_LINK_METRICS_KEEP_LOGS";
 const REPLAY_AGENT = new URL("../../../apps/server/scripts/dev-replay-agent.ts", import.meta.url);
@@ -113,15 +113,16 @@ interface LinkTraffic {
   readonly up: Traffic;
 }
 
-const tc = (args: string) =>
+export const tc = (args: string) =>
   run("tc", args.split(" ")).pipe(
     Effect.mapError((cause) => new MetricsError({ message: `tc ${args}`, cause })),
   );
 
+export const netem = ({ delayMs, kbit, lossPercent }: LinkProfile) =>
+  `netem delay ${delayMs}ms rate ${Math.max(1, Math.round(kbit))}kbit loss ${lossPercent}% limit 1000`;
+
 /** Shapes only the server's port, each direction on its own queue, at a real link's packet size. */
 const shapeLink = Effect.fn("linkMetrics.shapeLink")(function* (port: number, link: LinkProfile) {
-  const netem = ({ delayMs, kbit, lossPercent }: LinkProfile) =>
-    `netem delay ${delayMs}ms rate ${Math.max(1, Math.round(kbit))}kbit loss ${lossPercent}% limit 1000`;
   yield* tc(
     "qdisc replace dev lo root handle 1: prio bands 3 priomap 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2",
   );
@@ -185,7 +186,7 @@ const percentile = (values: ReadonlyArray<number>, share: number) => {
  * A server with one finished thread, whose agent replays a turn that streams for many minutes, or
  * the recorded updates in `planFile`.
  */
-const startServer = Effect.fn("linkMetrics.startServer")(function* (
+export const startServer = Effect.fn("linkMetrics.startServer")(function* (
   checkout: string,
   planFile?: string,
 ) {
@@ -328,6 +329,7 @@ const startServer = Effect.fn("linkMetrics.startServer")(function* (
     project,
     stop,
     logs: path.join(baseDir, "userdata/logs"),
+    cli,
     token: yield* cli("auth", "session", "issue", "--token-only"),
     startStreaming: thread,
   };
@@ -489,7 +491,7 @@ const timed = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, 
   };
 });
 
-const prepareLoopback = Effect.gen(function* () {
+export const prepareLoopback = Effect.gen(function* () {
   yield* run("ip", ["link", "set", "lo", "mtu", "1500", "up"]);
   // Offloads would merge segments and count one packet where a real link carries many.
   yield* run("ethtool", ["-K", "lo", "tso", "off", "gso", "off", "gro", "off"]);
@@ -601,8 +603,8 @@ const charsFor = (bytes: number, compact: boolean) =>
   );
 
 /** Moves the link through the recorded steps and outages, one change after the other. */
-const followTrace = Effect.fn("linkMetrics.followTrace")(function* (
-  link: Effect.Success<ReturnType<typeof shapeLink>>,
+export const followTrace = Effect.fn("linkMetrics.followTrace")(function* (
+  link: Pick<Effect.Success<ReturnType<typeof shapeLink>>, "set">,
   steps: LinkTrace["steps"],
   outages: LinkTrace["outages"],
   startAt: number,
@@ -630,7 +632,9 @@ const followTrace = Effect.fn("linkMetrics.followTrace")(function* (
   }
 });
 
-const readServerTimeline = Effect.fn("linkMetrics.readServerTimeline")(function* (logs: string) {
+export const readServerTimeline = Effect.fn("linkMetrics.readServerTimeline")(function* (
+  logs: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const names = (yield* fs.readDirectory(logs)).filter((name) =>
@@ -782,7 +786,7 @@ const replay = Effect.fn("linkMetrics.replay")(function* (
 });
 
 const decodeTrace = decodeJson(LinkTrace);
-const readTrace = Effect.fn("linkMetrics.readTrace")(function* (file: string) {
+export const readTrace = Effect.fn("linkMetrics.readTrace")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readFileString(file).pipe(Effect.flatMap(decodeTrace));
 });
@@ -797,10 +801,11 @@ const workloadOf = (trace: LinkTrace) =>
       )
     : Effect.succeed(trace.workload);
 
-/** Runs this script on a checkout in a network of its own and returns the report it printed. */
-const runInNamespace = Effect.fn("linkMetrics.runInNamespace")(function* (
+/** Runs a script here on a checkout in a network of its own and returns the report it printed. */
+export const runInNamespace = Effect.fn("linkMetrics.runInNamespace")(function* (
   checkout: string,
   flags: ReadonlyArray<string>,
+  script = "link-metrics.ts",
 ) {
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -815,7 +820,7 @@ const runInNamespace = Effect.fn("linkMetrics.runInNamespace")(function* (
         yield* HostProcess.ExecutablePath,
         "--import",
         path.join(import.meta.dirname, "checkout-modules.ts"),
-        path.join(import.meta.dirname, "link-metrics.ts"),
+        path.join(import.meta.dirname, script),
         "--checkout",
         checkout,
         ...flags,
@@ -839,7 +844,9 @@ const runInNamespace = Effect.fn("linkMetrics.runInNamespace")(function* (
   return printed.trim();
 }, Effect.scoped);
 
-const ownCheckout = Effect.map(Path.Path, (path) => path.resolve(import.meta.dirname, "../../.."));
+export const ownCheckout = Effect.map(Path.Path, (path) =>
+  path.resolve(import.meta.dirname, "../../.."),
+);
 const assumeKbitFlag = Flag.Int("assume-kbit").pipe(
   Flag.withDescription(
     "Rate to replay where the recording only has a lower bound; by default the nearest measured one.",

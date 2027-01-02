@@ -18,6 +18,10 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   removal closes the scope and clears credentials, caches, and drafts. Cloud-account changes apply
   only to relay registrations and must never discard directly paired environments.
 
+- Where sockets can set headers, a saved HTTPS route opens at once with the token the device holds,
+  and the checks before a route start only if that fails or is slow. They cost three round trips.
+  Keep this to HTTPS: a token must not reach whoever holds a saved LAN address on another network.
+
 ## HTTP authorization vs. socket lifetime
 
 RPC sockets authenticate at upgrade, while HTTP requests pull current credentials from the

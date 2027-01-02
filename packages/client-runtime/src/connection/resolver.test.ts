@@ -14,6 +14,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
   BearerConnectionCredential,
+  BearerConnectionProfile,
   type ConnectionCatalogEntry,
   SshConnectionProfile,
   type ConnectionCredential,
@@ -21,6 +22,7 @@ import {
 } from "./catalog.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import {
+  BearerConnectionTarget,
   ConnectionTransientError,
   PrimaryConnectionTarget,
   SshConnectionTarget,
@@ -60,6 +62,7 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
   readonly authorizeBearer?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeBearer"];
   readonly authorizeDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDpop"];
   readonly primaryBearerToken?: string;
+  readonly authorizeHeldDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeHeldDpop"];
   readonly prepareSsh?: ClientCapabilities.SshEnvironmentGateway["Service"]["prepare"];
   readonly descriptorProtocolVersion?: number | null | undefined;
 }) => {
@@ -109,6 +112,7 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
         })),
     authorizeDpopHttp: () => Effect.die("unused"),
     authorizeDirectDpop: () => Effect.die("unused"),
+    authorizeHeldDpop: options?.authorizeHeldDpop ?? (() => Effect.succeedNone),
     authorizeDirectDpopHttp: () => Effect.die("unused"),
     rememberCheckedDescriptor: () => Effect.void,
     renewDpopBeforeExpiry: () => Effect.die("unused"),
@@ -218,6 +222,55 @@ describe("ConnectionResolver", () => {
           capabilities: { repositoryIdentity: true },
         },
       });
+    }),
+  );
+
+  // A plain address can belong to another machine on this network, which would get the token.
+  it.effect.each([
+    { httpBaseUrl: "https://environment.example.test", authorization: undefined, held: true },
+    { httpBaseUrl: "http://192.168.1.10:3773", authorization: undefined, held: false },
+    {
+      httpBaseUrl: "https://environment.example.test",
+      authorization: "t3-connect" as const,
+      held: false,
+    },
+  ])("opens $httpBaseUrl ($authorization) before checking it: $held", (route) =>
+    Effect.gen(function* () {
+      const wsBaseUrl = route.httpBaseUrl.replace(/^http/, "ws");
+      const layerBroker = yield* makeDependencies({
+        authorizeHeldDpop: (input) =>
+          Effect.succeedSome({
+            environmentId: input.expectedEnvironmentId,
+            label: input.label,
+            httpBaseUrl: input.httpBaseUrl,
+            socketUrl: `${input.wsBaseUrl}/ws`,
+            socketHeaders: { authorization: "DPoP held-token" },
+            httpAuthorization: { _tag: "Bearer", token: "unused" },
+          }),
+      });
+      const broker = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layerBroker));
+      const target = new BearerConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Saved",
+        connectionId: "direct-1",
+      });
+      const profile = new BearerConnectionProfile({
+        connectionId: target.connectionId,
+        environmentId: ENVIRONMENT_ID,
+        label: target.label,
+        httpBaseUrl: route.httpBaseUrl,
+        wsBaseUrl,
+        ...(route.authorization ? { authorization: route.authorization } : {}),
+      });
+
+      const held = yield* broker.prepareHeld(catalogEntry(target, Option.some(profile)));
+
+      expect(Option.isSome(held)).toBe(route.held);
+      if (Option.isNone(held)) return;
+      expect(held.value.socketUrl).toContain(
+        `orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}`,
+      );
+      expect(held.value.socketHeaders).toEqual({ authorization: "DPoP held-token" });
     }),
   );
 

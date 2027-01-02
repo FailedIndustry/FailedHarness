@@ -66,6 +66,7 @@
     "@formatjs/intl-pluralrules": "5.4.6",
     "@legendapp/list": "catalog:",
     "@material/material-color-utilities": "0.3.0",
+    "@noble/hashes": "catalog:",
     "@pierre/diffs": "catalog:",
     "@pierre/highlights": "catalog:",
     "@react-native-menu/menu": "^2.0.0",

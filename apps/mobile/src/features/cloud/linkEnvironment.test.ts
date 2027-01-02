@@ -56,7 +56,7 @@ vi.mock("react-native", () => ({
 
 vi.mock("expo-secure-store", () => ({
   deleteItemAsync: vi.fn(),
-  getItemAsync: vi.fn(),
+  getItem: vi.fn(),
   setItemAsync: vi.fn(),
 }));
 

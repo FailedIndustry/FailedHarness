@@ -91,6 +91,26 @@ ends; without it, loss and usually the rate stay unknown.
 - To check the converter, record a simulated link: `T3_LINK_METRICS_KEEP_LOGS=<dir>` keeps the
   server's timeline of a run whose settings you know.
 
+### Opening the Android app over a recorded link
+
+`report:link` runs the client code in Node, so it cannot see what an app start adds. This opens two
+builds of the real app in an emulator, cold and from the background, over the same traces:
+
+```sh
+vp run report:link:android before.apk after.apk --trace phone.json --assume-kbit 2500 \
+  --sdk ~/Android/Sdk --avd <google_apis image> --caddy <caddy> --out <directory>
+```
+
+- Build both as the `preview` variant for `x86_64`. The emulator's image is never changed.
+- Read `tapToContentMs` first. The other times count from the first packet, so a change that only
+  delays that packet looks like a gain in them.
+- At a cold start the first render blocks JS for about a second here (the emulator draws in software, a
+  phone is likely quicker). Anything that has to leave before it must not wait on native calls.
+- Going to the background freezes the app, which is what Android does by itself after a while. Without
+  that the old socket survives and a warm opening measures nothing.
+- The emulator forwards connections through the host, so loss recovery is the host's TCP, not Android's.
+  T3 Connect takes a cloud sign-in and is not simulated.
+
 ## Server process metrics
 
 `report:server` measures server CPU, wakeups, RSS, heap, and first-request latency against a fake

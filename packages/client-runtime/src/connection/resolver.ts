@@ -60,6 +60,13 @@ export class ConnectionResolver extends Context.Service<
       entry: ConnectionCatalogEntry,
     ) => Effect.Effect<PreparedConnection, ConnectionAttemptError>;
     /**
+     * Signs in with what this device holds, sending nothing first, or none where that takes a
+     * request. The session itself checks that the right environment answered.
+     */
+    readonly prepareHeld: (
+      entry: ConnectionCatalogEntry,
+    ) => Effect.Effect<Option.Option<PreparedConnection>, ConnectionAttemptError>;
+    /**
      * Authorizes a socket without the orchestration protocol gate, for hosts
      * too old to connect normally. Only update RPCs may run over it.
      */
@@ -285,6 +292,7 @@ export const make = Effect.gen(function* () {
   const relay = yield* makeRelayBroker();
   const ssh = yield* makeSshBroker();
   const httpClient = yield* HttpClient.HttpClient;
+  const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
 
   const authorize = Effect.fn("clientRuntime.connection.broker.authorize")(function* (
     entry: ConnectionCatalogEntry,
@@ -341,7 +349,36 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  return ConnectionResolver.of({ prepare, prepareForUpdate: authorize });
+  const prepareHeld = Effect.fn("clientRuntime.connection.broker.prepareHeld")(function* (
+    entry: ConnectionCatalogEntry,
+  ) {
+    const { target } = entry;
+    const profile = Option.getOrUndefined(entry.profile);
+    if (
+      target._tag !== "BearerConnectionTarget" ||
+      !isBearerProfile(profile) ||
+      profile.environmentId !== target.environmentId ||
+      profile.authorization === "t3-connect" ||
+      // Any other address can be another machine's on this network.
+      !profile.httpBaseUrl.startsWith("https:")
+    ) {
+      return Option.none();
+    }
+    const held = yield* remote.authorizeHeldDpop({
+      expectedEnvironmentId: target.environmentId,
+      label: target.label,
+      connectionId: credentialConnectionId(target.connectionId),
+      httpBaseUrl: profile.httpBaseUrl,
+      wsBaseUrl: profile.wsBaseUrl,
+    });
+    return Option.map(held, (authorized) => ({
+      ...authorized,
+      socketUrl: appendOrchestrationProtocol(authorized.socketUrl),
+      target,
+    }));
+  });
+
+  return ConnectionResolver.of({ prepare, prepareHeld, prepareForUpdate: authorize });
 });
 
 export const layer = Layer.effect(ConnectionResolver, make);
