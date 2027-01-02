@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { type RelayEnvironmentConnectResponse } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -386,6 +387,45 @@ describe("RemoteEnvironmentAuthorization", () => {
         `${ENDPOINT.httpBaseUrl}/api/auth/websocket-ticket/rpc`,
         `${ENDPOINT.httpBaseUrl}/ws`,
       ]);
+    }),
+  );
+
+  it.effect.each([
+    { name: "signs a socket in with a held token and no request", expiresInMs: 600_000 },
+    { name: "leaves a held token that needs renewal to the checked path", expiresInMs: 1_000 },
+  ])("$name", ({ expiresInMs }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        responses: [],
+        credentials: [
+          [
+            "direct-1",
+            new DpopConnectionCredential({
+              accessToken: "held-token",
+              expiresAtEpochMs: (yield* Clock.currentTimeMillis) + expiresInMs,
+            }),
+          ],
+        ],
+      });
+
+      const held = yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        return yield* remote.authorizeHeldDpop({
+          expectedEnvironmentId: ENVIRONMENT_ID,
+          label: "Saved",
+          connectionId: "direct-1",
+          ...ENDPOINT,
+        });
+      }).pipe(Effect.provide(harness.layer));
+
+      expect(harness.fetch.calls).toHaveLength(0);
+      if (expiresInMs < 60_000) return expect(Option.isNone(held)).toBe(true);
+      const { socketUrl, socketHeaders } = Option.getOrThrow(held);
+      expect(socketUrl).not.toContain("held-token");
+      expect(socketHeaders).toEqual({
+        authorization: "DPoP held-token",
+        dpop: `proof:${ENDPOINT.httpBaseUrl}/ws`,
+      });
     }),
   );
 

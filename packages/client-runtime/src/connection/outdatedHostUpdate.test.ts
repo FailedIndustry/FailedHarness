@@ -70,6 +70,7 @@ describe("describeOutdatedHost", () => {
           ConnectionResolver.ConnectionResolver,
           ConnectionResolver.ConnectionResolver.of({
             prepare: () => Effect.die(new Error("normal sessions reject this protocol")),
+            prepareHeld: () => Effect.succeedNone,
             prepareForUpdate: (entry) =>
               Effect.succeed({
                 descriptor: expected,
@@ -199,6 +200,7 @@ describe("updateOutdatedHost", () => {
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
       const resolver = ConnectionResolver.ConnectionResolver.of({
         prepare: () => Effect.die(new Error("The update must bypass the protocol gate.")),
+        prepareHeld: () => Effect.succeedNone,
         prepareForUpdate: () =>
           Effect.sync(() => served).pipe(
             Effect.map((current) => ({
@@ -290,6 +292,7 @@ describe("updateOutdatedHost", () => {
               ConnectionResolver.ConnectionResolver,
               ConnectionResolver.ConnectionResolver.of({
                 prepare: () => Effect.die(new Error("unused")),
+                prepareHeld: () => Effect.succeedNone,
                 prepareForUpdate: () =>
                   Effect.succeed({
                     descriptor: manual,
@@ -369,6 +372,7 @@ describe("updateOutdatedHost", () => {
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
       const resolver = ConnectionResolver.ConnectionResolver.of({
         prepare: () => Effect.die(new Error("The update must bypass the protocol gate.")),
+        prepareHeld: () => Effect.succeedNone,
         prepareForUpdate: () =>
           Effect.sync(() => served).pipe(
             Effect.map((current) => ({

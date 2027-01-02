@@ -1,9 +1,11 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { TestClock } from "effect/testing";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -104,6 +106,76 @@ describe("ConnectionDriver", () => {
       // A refusal does not retry, so the silent route still gets its chance to connect.
       expect(attempted).toHaveLength(2);
       expect(error).toBe(refused);
+    }),
+  );
+
+  const connection = (name: string) =>
+    ({ prepared: { label: name }, session: {} }) as ConnectionDriver.RouteConnection;
+  const checked = (starts: Array<string>) =>
+    Effect.sync(() => {
+      starts.push("checked");
+      return { ...connection("checked"), refusedRouteIds: [] };
+    });
+  const unreachable = new ConnectionTransientError({ reason: "transport", detail: "Refused." });
+
+  it.effect("a held route that opens is the only connection, however slow its first answer", () =>
+    Effect.gen(function* () {
+      const starts: Array<string> = [];
+      const connecting = yield* ConnectionDriver.openHeldFirst(
+        Effect.fnUntraced(function* (onOpened) {
+          yield* Effect.sleep("2 seconds");
+          yield* onOpened;
+          yield* Effect.sleep("5 seconds");
+          return connection("held");
+        }),
+        checked(starts),
+      ).pipe(Effect.scoped, Effect.forkChild);
+      yield* TestClock.adjust("7 seconds");
+      expect((yield* Fiber.join(connecting)).prepared.label).toBe("held");
+      expect(starts).toEqual([]);
+    }),
+  );
+
+  it.effect("a refused held route leaves the checked routes to connect at once", () =>
+    Effect.gen(function* () {
+      const connected = yield* ConnectionDriver.openHeldFirst(
+        () => Effect.fail(unreachable),
+        checked([]),
+      ).pipe(Effect.scoped);
+      expect(connected.prepared.label).toBe("checked");
+    }),
+  );
+
+  it.effect("a silent held route closes once a checked route connects", () =>
+    Effect.gen(function* () {
+      const starts: Array<string> = [];
+      const connecting = yield* ConnectionDriver.openHeldFirst(
+        () =>
+          Effect.acquireRelease(Effect.void, () => Effect.sync(() => starts.push("closed"))).pipe(
+            Effect.andThen(Effect.never),
+          ),
+        checked(starts),
+      ).pipe(
+        Effect.tap(() => Effect.sync(() => starts.push("connected"))),
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("2999 millis");
+      expect(starts).toEqual([]);
+      yield* TestClock.adjust("1 millis");
+      expect((yield* Fiber.join(connecting)).prepared.label).toBe("checked");
+      expect(starts).toEqual(["checked", "closed", "connected"]);
+    }),
+  );
+
+  it.effect("a slow held route still wins when no checked route connects", () =>
+    Effect.gen(function* () {
+      const connecting = yield* ConnectionDriver.openHeldFirst(
+        () => Effect.as(Effect.sleep("6 seconds"), connection("held")),
+        Effect.fail(unreachable),
+      ).pipe(Effect.scoped, Effect.forkChild);
+      yield* TestClock.adjust("6 seconds");
+      expect((yield* Fiber.join(connecting)).prepared.label).toBe("held");
     }),
   );
 });
