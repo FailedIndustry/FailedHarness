@@ -40,8 +40,9 @@ import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
 
 type ShellDelta = Extract<OrchestrationV2ShellStreamItem, { readonly sequence: number }>;
 
-// Each changed thread costs about as much as its row in a snapshot, which leaves old ones out.
-const SHELL_RESUME_MAX_CHANGES = 200;
+// A changed row costs as much here as in a snapshot, and a snapshot leaves out idle subagents and
+// older settled threads. Past about the rows a snapshot has, it is the smaller answer.
+const SHELL_RESUME_MAX_CHANGES = 64;
 
 /**
  * What changed after a shell cursor, or undefined when the client has to load a snapshot. However

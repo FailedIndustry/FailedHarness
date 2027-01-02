@@ -456,7 +456,7 @@ it.live("shell resume skips unknown types, synchronizes, and receives the live t
 // Busy agents write this many events in minutes, so a phone is behind by more on most returns.
 it.live.each([
   { changedThreads: 2, kinds: ["thread.updated", "project.removed", "thread.removed"] },
-  { changedThreads: 201, kinds: ["snapshot-required"] },
+  { changedThreads: 64, kinds: ["snapshot-required"] },
 ])(
   "shell resume after thousands of events sends $changedThreads changed threads as $kinds",
   ({ changedThreads, kinds }) =>
