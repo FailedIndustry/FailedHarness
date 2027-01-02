@@ -41,11 +41,12 @@ class T3NativeControlsModule : Module() {
 
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
-    AsyncFunction("dpopKeyMatches") { privateKey: ByteArray, publicKey: ByteArray ->
+    // Synchronous, so signing in at start does not wait behind the first render for its turn in JS.
+    Function("dpopKeyMatches") { privateKey: ByteArray, publicKey: ByteArray ->
       T3DpopKeys.matches(privateKey, publicKey)
     }
 
-    AsyncFunction("signDpop") { key: ByteArray, input: ByteArray -> T3DpopKeys.sign(key, input) }
+    Function("signDpop") { key: ByteArray, input: ByteArray -> T3DpopKeys.sign(key, input) }
 
     AsyncFunction("openFile") { uri: String, mimeType: String, promise: Promise ->
       check(filePreviewPromise == null) { "A document viewer is already open." }

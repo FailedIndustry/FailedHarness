@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -47,9 +48,13 @@ function toExpoDigestAlgorithm(algorithm: Digest.Algorithm): ExpoCrypto.CryptoDi
   }
 }
 
+const SYNC_DIGEST_MAX_BYTES = 16_384;
+
 // Hermes has no SubtleCrypto, so Effect's WebCrypto layers cannot back these services.
 const digest = (algorithm: Digest.Algorithm, data: Uint8Array) =>
   Effect.promise(async () => {
+    // A trip to native code waits until JS is free again, which at start is after the first render.
+    if (algorithm.name === "SHA-256" && data.length <= SYNC_DIGEST_MAX_BYTES) return sha256(data);
     const input = new Uint8Array(data.length);
     input.set(data);
     return new Uint8Array(await ExpoCrypto.digest(toExpoDigestAlgorithm(algorithm), input));
@@ -80,9 +85,9 @@ const DPOP_PROOF_KEY_STORAGE_KEY = "t3code.cloud.dpop-proof-key";
 interface NativeDpopKeys {
   /** A 32-byte private scalar followed by its 65-byte uncompressed public point. */
   generateDpopKey(): Promise<Uint8Array>;
-  dpopKeyMatches(privateKey: Uint8Array, publicKey: Uint8Array): Promise<boolean>;
+  dpopKeyMatches(privateKey: Uint8Array, publicKey: Uint8Array): boolean | Promise<boolean>;
   /** ES256 over the signing input, as the raw 64-byte `r‖s` pair. */
-  signDpop(privateKey: Uint8Array, signingInput: Uint8Array): Promise<Uint8Array>;
+  signDpop(privateKey: Uint8Array, signingInput: Uint8Array): Uint8Array | Promise<Uint8Array>;
 }
 
 // Platform crypto: in Hermes, @noble/curves blocks JS for about a second on its first P-256 key.
@@ -146,7 +151,7 @@ export const generateDpopProofKeyPair = Effect.fn("dpop.generateDpopProofKeyPair
 export const loadOrCreateDpopProofKeyPair = Effect.fn("dpop.loadOrCreateDpopProofKeyPair")(
   function* (): Effect.fn.Return<DpopProofKeyPair, CloudDpopError> {
     const stored = yield* Effect.tryPromise({
-      try: () => SecureStore.getItemAsync(DPOP_PROOF_KEY_STORAGE_KEY),
+      try: async () => SecureStore.getItem(DPOP_PROOF_KEY_STORAGE_KEY),
       catch: cloudDpopError(m(msg("Could not read the DPoP proof key."))),
     });
     if (stored) {
