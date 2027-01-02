@@ -38,6 +38,10 @@ import {
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
 export const EVENT_LOG_PRUNE_MARK = "event-log-prune-mark";
 
+export type ChangedAggregate =
+  | { readonly kind: "thread"; readonly id: ThreadId; readonly sequence: number }
+  | { readonly kind: "project"; readonly id: ProjectId; readonly sequence: number };
+
 export type UnsequencedProjectEvent = ApplicationProjectEvent extends infer Event
   ? Event extends ApplicationProjectEvent
     ? Omit<Event, "sequence">
@@ -81,16 +85,13 @@ export class OrchestrationEventStore extends Context.Service<
       OrchestrationEventStoreError
     >;
 
-    readonly getReplayStats: (input: {
-      readonly afterSequence: number;
-      readonly throughSequence: number;
-    }) => Effect.Effect<
-      {
-        readonly eventCount: number;
-        readonly rawPayloadBytes: number;
-      },
-      OrchestrationEventStoreError
-    >;
+    /**
+     * Each project and thread with an event after the cursor, with its latest event, in order.
+     * Read from indexes, so the events between cost nothing.
+     */
+    readonly listChangedSince: (
+      afterSequence: number,
+    ) => Effect.Effect<ReadonlyArray<ChangedAggregate>, OrchestrationEventStoreError>;
 
     readonly latestAgentSequence: (
       threadId?: ThreadId,
@@ -638,25 +639,59 @@ const makeEventStore = Effect.gen(function* () {
       })),
     );
 
-  const getReplayStats: OrchestrationEventStore["Service"]["getReplayStats"] = (input) =>
-    sql<{ readonly eventCount: number; readonly rawPayloadBytes: number }>`
-      SELECT
-        COUNT(*) AS "eventCount",
-        COALESCE(SUM(octet_length(${restoredPayloadJson})), 0) AS "rawPayloadBytes"
-      FROM orchestration_events INDEXED BY idx_orchestration_events_application_high_water
-      WHERE sequence > ${input.afterSequence}
-        AND sequence <= ${input.throughSequence}
-        AND (
-          aggregate_kind = 'project'
-          OR (application_event_version = 2 AND aggregate_kind = 'thread')
+  const listChangedSince: OrchestrationEventStore["Service"]["listChangedSince"] = (
+    afterSequence,
+  ) =>
+    // Steps from one stream to the next in the index, so its cost follows the number of streams.
+    sql<ChangedAggregate>`
+      WITH RECURSIVE
+        threads(id) AS (
+          SELECT MIN(stream_id)
+          FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+          WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+          UNION ALL
+          SELECT (
+            SELECT MIN(stream_id)
+            FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+            WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+              AND stream_id > threads.id
+          )
+          FROM threads WHERE threads.id IS NOT NULL
+        ),
+        projects(id) AS (
+          SELECT MIN(stream_id)
+          FROM orchestration_events INDEXED BY idx_orch_events_stream_sequence
+          WHERE aggregate_kind = 'project'
+          UNION ALL
+          SELECT (
+            SELECT MIN(stream_id)
+            FROM orchestration_events INDEXED BY idx_orch_events_stream_sequence
+            WHERE aggregate_kind = 'project' AND stream_id > projects.id
+          )
+          FROM projects WHERE projects.id IS NOT NULL
+        ),
+        latest(kind, id, sequence) AS (
+          SELECT 'thread', id, (
+            SELECT MAX(sequence)
+            FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+            WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+              AND stream_id = threads.id
+          )
+          FROM threads WHERE id IS NOT NULL
+          UNION ALL
+          SELECT 'project', id, (
+            SELECT MAX(sequence)
+            FROM orchestration_events INDEXED BY idx_orch_events_stream_sequence
+            WHERE aggregate_kind = 'project' AND stream_id = projects.id
+          )
+          FROM projects WHERE id IS NOT NULL
         )
+      SELECT kind, id, sequence FROM latest
+      WHERE sequence > ${afterSequence}
+      ORDER BY sequence
     `.pipe(
       NodeSqliteClient.readOnly,
-      Effect.mapError(toPersistenceSqlError("OrchestrationEventStore.getReplayStats:query")),
-      Effect.map((rows) => ({
-        eventCount: rows[0]?.eventCount ?? 0,
-        rawPayloadBytes: rows[0]?.rawPayloadBytes ?? 0,
-      })),
+      Effect.mapError(toPersistenceSqlError("OrchestrationEventStore.listChangedSince:query")),
     );
 
   const latestAgentSequence: OrchestrationEventStore["Service"]["latestAgentSequence"] = (
@@ -779,7 +814,7 @@ const makeEventStore = Effect.gen(function* () {
     appendAgentEvents,
     readAgentEvents,
     getAgentReplayStats,
-    getReplayStats,
+    listChangedSince,
     latestAgentSequence,
     latestApplicationSequence,
     prunedThroughSequence,

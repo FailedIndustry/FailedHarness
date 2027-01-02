@@ -207,11 +207,6 @@ layer("OrchestrationEventStore", (it) => {
         maxEvents: events.length,
       });
       assert.isAbove(stats.rawPayloadBytes, prompt.length * 6);
-      const applicationStats = yield* store.getReplayStats({
-        afterSequence,
-        throughSequence: yield* store.latestApplicationSequence,
-      });
-      assert.isAbove(applicationStats.rawPayloadBytes, prompt.length * 6);
     }),
   );
 
@@ -454,14 +449,18 @@ layer("OrchestrationEventStore", (it) => {
         rawPayloadBytes: 0,
         hasCreateEvent: false,
       });
+      // Each thread once, at its latest event; an event of an older version is not one.
+      const changed = yield* store.listChangedSince(baseline);
       assert.deepEqual(
-        yield* store.getReplayStats({ afterSequence: baseline, throughSequence: head }),
-        {
-          eventCount: 3,
-          rawPayloadBytes:
-            Buffer.byteLength(unicodePayload) + 2 * Buffer.byteLength(oversizedPayload),
-        },
+        changed.map(({ kind, id }) => [kind, id]),
+        [
+          ["thread", "other-replay-thread"],
+          ["thread", threadId],
+        ],
       );
+      assert.equal(changed[1]?.sequence, later);
+      assert.deepEqual(yield* store.listChangedSince(head), [changed[1]!]);
+      assert.deepEqual(yield* store.listChangedSince(later), []);
     }),
   );
 

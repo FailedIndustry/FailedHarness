@@ -40,43 +40,37 @@ import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
 
 type ShellDelta = Extract<OrchestrationV2ShellStreamItem, { readonly sequence: number }>;
 
-// Replaying each intervening event costs a shell refetch; past this gap a
-// single O(active-threads) snapshot is cheaper and bounded.
-const SHELL_RESUME_MAX_GAP = 1_000;
-// Row counts do not bound large tool payloads; sum stored JSON bytes in SQL and snapshot above budget.
-const SHELL_REPLAY_PAYLOAD_BUDGET_BYTES = 8 * 1024 * 1024;
+// A changed row costs as much here as in a snapshot, and a snapshot leaves out idle subagents and
+// older settled threads. Past about the rows a snapshot has, it is the smaller answer.
+const SHELL_RESUME_MAX_CHANGES = 64;
 
 /**
- * Whether the events after a shell cursor can be replayed. The socket resume and the HTTP
- * snapshot's `resumeFrom` ask the same question, so a client the route tells to resume is not
- * refused by the socket.
+ * What changed after a shell cursor, or undefined when the client has to load a snapshot. However
+ * many events it missed, each thread and project goes out once, as it is now. The socket resume and
+ * the HTTP snapshot's `resumeFrom` ask the same question, so a client the route tells to resume is
+ * not refused by the socket.
  */
-export const canResumeShellFrom = Effect.fnUntraced(function* (
+export const shellChangesSince = Effect.fnUntraced(function* (
   events: Pick<
     OrchestrationEventStore.OrchestrationEventStore["Service"],
-    "prunedThroughSequence" | "getReplayStats"
+    "prunedThroughSequence" | "listChangedSince"
   >,
   afterSequence: number,
   headSequence: number,
 ) {
   // A cursor at the head missed nothing, even where pruning has passed the head.
-  if (afterSequence === headSequence) return true;
-  const replayGap = headSequence - afterSequence;
-  if (replayGap < 0 || replayGap > SHELL_RESUME_MAX_GAP) return false;
-  if (afterSequence < (yield* events.prunedThroughSequence)) return false;
-  const stats = yield* events.getReplayStats({ afterSequence, throughSequence: headSequence });
-  if (stats.rawPayloadBytes > SHELL_REPLAY_PAYLOAD_BUDGET_BYTES) {
-    yield* Effect.logDebug("orchestration replay replaced by snapshot", {
-      afterSequence,
-      headSequence,
-      replayGap,
-      eventCount: stats.eventCount,
-      payloadBytes: stats.rawPayloadBytes,
-      payloadBudgetBytes: SHELL_REPLAY_PAYLOAD_BUDGET_BYTES,
-    });
-    return false;
-  }
-  return true;
+  if (afterSequence === headSequence) return [];
+  if (afterSequence > headSequence) return undefined;
+  const changes = yield* events.listChangedSince(afterSequence);
+  // Read last: pruning moves its boundary before it deletes, so a boundary still below the cursor
+  // means the list is whole.
+  if (afterSequence < (yield* events.prunedThroughSequence)) return undefined;
+  if (changes.length > SHELL_RESUME_MAX_CHANGES) return undefined;
+  return changes.map((change): ShellApplicationEvent =>
+    change.kind === "thread"
+      ? { sequence: change.sequence, event: { threadId: change.id } }
+      : { sequence: change.sequence, aggregateKind: "project", aggregateId: change.id },
+  );
 });
 
 /**
@@ -86,18 +80,18 @@ export const canResumeShellFrom = Effect.fnUntraced(function* (
 export const loadShellUnlessResumable = Effect.fnUntraced(function* <A, E, R>(input: {
   readonly events: Pick<
     OrchestrationEventStore.OrchestrationEventStore["Service"],
-    "prunedThroughSequence" | "getReplayStats" | "latestApplicationSequence"
+    "prunedThroughSequence" | "listChangedSince" | "latestApplicationSequence"
   >;
   readonly resumeFrom: number | undefined;
   readonly loadSnapshot: Effect.Effect<A, E, R>;
 }) {
   if (
     input.resumeFrom !== undefined &&
-    (yield* canResumeShellFrom(
+    (yield* shellChangesSince(
       input.events,
       input.resumeFrom,
       yield* input.events.latestApplicationSequence,
-    ))
+    )) !== undefined
   ) {
     return { resumable: true as const };
   }
@@ -524,7 +518,7 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
 export type ShellApplicationEvent =
   | Pick<
       Extract<ApplicationStoredEvent, { readonly aggregateKind: "project" }>,
-      "aggregateKind" | "aggregateId" | "type" | "sequence"
+      "aggregateKind" | "aggregateId" | "sequence"
     >
   | {
       readonly sequence: number;
@@ -566,7 +560,6 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
     ? {
         aggregateKind: stored.aggregateKind,
         aggregateId: stored.aggregateId,
-        type: stored.type,
         sequence: stored.sequence,
       }
     : { sequence: stored.sequence, event: { threadId: stored.event.threadId } };
@@ -751,10 +744,10 @@ export function shellStreamItemsFromResumeSnapshot(input: {
 const sameThreadShell = Schema.toEquivalence(ThreadShellSchema);
 
 /**
- * An unchanged shell still goes out this many events after the last update, so a client that loses
- * its connection can resume instead of loading everything again.
+ * An unchanged shell still goes out this many events after the last update, so a client's cursor
+ * keeps ahead of pruning and a resume lists few changes it already has.
  */
-const RESUME_CURSOR_MAX_LAG = SHELL_RESUME_MAX_GAP / 2;
+const RESUME_CURSOR_MAX_LAG = 500;
 
 /**
  * Whether a sidebar shows both the same. While a run streams, only its timestamp, counts and latest
